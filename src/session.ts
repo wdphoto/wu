@@ -1,8 +1,8 @@
 /** Both frontends use this session. Wu selects the environment and prompt;
  * Durable owns the loop, recorded tool calls, retries and conversation. */
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { lockSession } from "./storage.js";
+import { lockSession, type SessionSummary, verifySelection } from "./storage.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import {
@@ -39,7 +39,7 @@ export const live = (view: Pick<ConversationView, "docs">) =>
   (view.docs["pi.live"] ?? {}) as LiveState;
 
 export async function openSession(
-  file: string,
+  target: string | SessionSummary,
   cwd: string,
   models: Models,
   model?: { provider: string; modelId: string },
@@ -71,8 +71,10 @@ export async function openSession(
     }),
   );
 
+  const file = typeof target === "string" ? target : target.file;
   const unlock = lockSession(file);
   try {
+    if (typeof target !== "string") verifySelection(target);
     const storage = await openNodeSqliteStorage(file);
 
     const harness = await Harness.open(
@@ -120,22 +122,6 @@ export async function openSession(
           const ticket = generation;
           const submission = await ordered(async () => {
             if (ticket !== generation) throw Error("aborted");
-            const title = file + ".title";
-            let created = false;
-            try {
-              await writeFile(title, content.replace(/\s+/g, " ").slice(0, 80), {
-                flag: "wx",
-                mode: 0o600,
-              });
-              created = true;
-            } catch (err) {
-              if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-            }
-            if (ticket !== generation) {
-              // Only undo a title this admission created, never an older session's.
-              if (created) await rm(title, { force: true });
-              throw Error("aborted");
-            }
             return root.submit({ type: "input", content }, ctx);
           });
           const result = await submission.wait(ctx);

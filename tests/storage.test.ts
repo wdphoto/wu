@@ -1,10 +1,225 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { utimes } from "node:fs/promises";
+import { copyFile, link, rename, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { childEnv, fixture } from "./fixtures.ts";
+import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { openSession } from "../dist/session.js";
+import { latest, project } from "../dist/storage.js";
+import {
+  childEnv,
+  cli,
+  crash,
+  fauxSession,
+  fixture,
+  runCli,
+  withHome,
+  workspace,
+} from "./fixtures.ts";
+import { runTerminal } from "./terminal.ts";
+
+const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };
+
+async function conversation(cwd: string, file: string, prompt?: string) {
+  const { fake, open } = fauxSession(cwd, file);
+  fake.setResponses([reply("done")]);
+  const session = await open();
+  try {
+    if (prompt) await session.send(prompt);
+  } finally {
+    await session.close();
+  }
+}
+
+test("same basename, separate session lists", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const file = (await project("/a/app")).fresh();
+    await conversation(cwd, file, "a prompt");
+    assert.equal((await project("/a/app")).sessions.length, 1);
+    assert.equal((await project("/b/app")).sessions.length, 0);
+  });
+});
+
+test("a prompt committed during selection invalidates the picker snapshot", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const history = await project(cwd);
+    const file = history.fresh();
+    await conversation(cwd, file, "first");
+    const selected = history.sessions[0];
+    assert.ok(selected);
+    await conversation(cwd, file, "second");
+    await assert.rejects(openSession(selected, cwd, createModels()), /changed.*wu -r/);
+    assert.equal(history.sessions[0]?.preview, "second");
+    await conversation(cwd, file, "still usable");
+  });
+});
+
+test("a different session can become latest while -c waits to open", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const history = await project(cwd);
+    await conversation(cwd, history.fresh(), "first");
+    const automatic = latest(history.sessions);
+    await conversation(cwd, history.fresh(), "second");
+    await assert.rejects(
+      openSession(automatic, cwd, createModels()).then((session) => session.close()),
+      /wu -r/,
+    );
+  });
+});
+
+test("aliases cannot open a second writer for the same database", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const history = await project(cwd);
+    const file = history.fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([reply("active")]);
+    const writer = await open();
+    try {
+      await writer.send("original");
+      for (const alias of [symlink, link]) {
+        const other = history.fresh();
+        await alias(file, other);
+        assert.throws(() => latest(history.sessions), /wu -r/);
+        const choice = history.sessions.find((item) => item.file === other);
+        assert.ok(choice);
+        await assert.rejects(
+          openSession(choice, cwd, createModels()).then((s) => s.close()),
+          /linked|unavailable/,
+        );
+      }
+    } finally {
+      await writer.close();
+    }
+  });
+});
+
+test("even an identical copy cannot replace a picked file", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const history = await project(cwd);
+    const file = history.fresh();
+    await conversation(cwd, file, "original");
+    const selected = history.sessions[0];
+    assert.ok(selected);
+    await copyFile(file, file + ".copy");
+    await rename(file + ".copy", file);
+    await assert.rejects(
+      openSession(selected, cwd, createModels()).then((s) => s.close()),
+      /changed/,
+    );
+  });
+});
+
+test("an unsupported schema is not mistaken for an empty conversation", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const history = await project(cwd);
+    await conversation(cwd, history.fresh(), "older");
+    const file = history.fresh();
+    await conversation(cwd, file);
+    const db = new DatabaseSync(file);
+    try {
+      db.exec("UPDATE durable_schema SET version = version + 1");
+    } finally {
+      db.close();
+    }
+    assert.throws(() => latest(history.sessions), /wu -r/);
+  });
+});
+
+test("a title left before admission is not a conversation", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const file = (await project(cwd)).fresh();
+    await conversation(cwd, file);
+    await writeFile(file + ".title", "never submitted");
+    assert.deepEqual((await project(cwd)).sessions, []);
+    await conversation(cwd, file, "real prompt");
+    assert.equal((await project(cwd)).sessions[0]?.preview, "real prompt");
+  });
+});
+
+test("the newest committed prompt may still be in a crashed writer's WAL", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const { fresh } = await project(cwd);
+    const older = fresh();
+    const newer = fresh();
+    await conversation(cwd, older, "older");
+    await crash(cwd, newer);
+    assert.ok((await stat(newer + "-wal")).size > 0);
+    // Simulate a checkpoint older than the other session, with newer WAL frames.
+    await utimes(newer, 1, 1);
+    const sessions = (await project(cwd)).sessions;
+    assert.equal(sessions[0]?.file, newer);
+    assert.equal(sessions[0]?.preview, "run the command once");
+    assert.match(runCli(cwd, ["-c", "-p", "next"], env).stderr, /Interrupted work/);
+  });
+});
+
+test("tied prompt times need an explicit choice, never a filename tiebreak", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const { fresh } = await project(cwd);
+    const now = Date.now();
+    const clock = t.mock.method(Date, "now", () => now);
+    try {
+      await conversation(cwd, fresh(), "alpha");
+      await conversation(cwd, fresh(), "beta");
+    } finally {
+      clock.mock.restore();
+    }
+    const result = runCli(cwd, ["-c", "-p", "next"], env);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /wu -r/);
+    const [first, second] = (await project(cwd)).sessions;
+    assert.ok(first && second);
+    await runTerminal(cwd, cli, env, async (tty, expect) => {
+      await expect("gpt-5.4");
+      tty.write("/resume\r");
+      await expect(first.preview);
+      await expect(second.preview);
+      await expect("Session (Enter to exit)");
+      tty.write("2\r");
+      await expect(second.preview);
+      tty.write("/quit\r");
+    });
+  });
+});
+
+test("a busy latest session never redirects -c to an older one", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const { fresh } = await project(cwd);
+    await conversation(cwd, fresh(), "older");
+    const { fake, open } = fauxSession(cwd, fresh());
+    fake.setResponses([reply("latest")]);
+    const writer = await open();
+    try {
+      await writer.send("active");
+      assert.match(runCli(cwd, ["-c", "-p", "next"], env).stderr, /Session in use/);
+    } finally {
+      await writer.close();
+    }
+  });
+});
+
+test("an unreadable candidate prevents silently choosing another session", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const { fresh } = await project(cwd);
+    await conversation(cwd, fresh(), "older");
+    await writeFile(fresh(), "not a database");
+    assert.match(runCli(cwd, ["-c", "-p", "next"], env).stderr, /wu -r/);
+  });
+});
 
 test("a suspended scheduler cannot lose its session to a second writer", async (t) => {
   const { cwd, file, open } = await fixture(t);

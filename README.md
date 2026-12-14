@@ -2,7 +2,7 @@
 
 A terminal coding agent built to be read. [Tau](https://github.com/huggingface/tau) inspired the teaching approach; [Pi](https://github.com/earendil-works/pi) supplies the terminal, model providers and [Durable runtime](https://github.com/earendil-works/pi/tree/main/packages/durable).
 
-**Prototype for offline development.** Start with [the offline checks](#development). Don't use a real Pi login or API key yet. Interrupted sessions can still be misidentified. The commands below describe the interface under development.
+**Prototype for offline development.** Start with [the offline checks](#development). Don't use a real Pi login or API key yet. Recovery of interrupted work is still under development. The commands below describe the interface under development.
 
 ## CLI reference
 
@@ -22,7 +22,7 @@ Bash inherits only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR
 ```sh
 wu --help
 wu -p 'Read README.md and explain the project in two sentences.'
-wu -c                   # continue the latest session in this directory
+wu -c                   # continue the session with the latest committed prompt
 wu -r                   # choose by number
 wu                      # start fresh
 wu --model gpt-5.4      # new sessions; WU_MODEL also sets this default
@@ -37,7 +37,9 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 - `/new`, `/resume`, `/earlier`, `/compact`, `/help`, `/quit` manage the conversation. The footer estimates recent context from the last response, not a live token count.
 - A paused writer keeps its session. After a crash, the OS releases the lock immediately. Use `wu -c` or `wu -r`. Inspect the transcript, then `/continue` to resume pending execution or Escape to abort it. This is not a daemon. Interrupted external effects are not transactional: inspect the actual files before retrying a command.
 
-Wu uses one SQLite file per conversation under `~/.wu/sessions/<project hash>/` (override with `WU_HOME`). The empty `.writer` file beside each database holds a SQLite lock while Wu runs. Leave it in place, use local storage, and close old Wu versions before upgrading. A `.title` sidecar holds the beginning of the first prompt for the picker. Empty sessions are hidden. Pi's session history is separate.
+Wu uses one SQLite file per conversation under `~/.wu/sessions/<project hash>/` (override with `WU_HOME`). The empty `.writer` file beside each database holds a SQLite lock while Wu runs. Leave it in place, use local storage, and close old Wu versions before upgrading. Pi's session history is separate.
+
+The picker shows the latest committed user prompt in each conversation. Wu reads SQLite directly, including uncheckpointed commits in the write-ahead log (WAL). Empty conversations are hidden and old `.title` files are ignored. Keep the original database names: Wu rejects symlinks, hard links and unsupported database versions. If the newest prompt times tie or a database can't be inspected, `-c` asks you to choose with `wu -r`. Wu won't switch to another session if your choice is busy or changes while you pick.
 
 ## Development
 
@@ -54,7 +56,7 @@ Node 24 runs the TypeScript tests directly. They import the same `dist/` modules
 ## Read the code in stages
 
 1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.ts`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
-2. **Follow the shell command.** `src/cli.ts` chooses a session via `src/storage.ts`, connects the provider via `src/models.ts` and guarantees close on exit. `src/print.ts` is the shortest path from prompt to output. Look for the difference between a partial snapshot and a text delta.
+2. **Follow the shell command.** `src/cli.ts` chooses a session via `src/storage.ts` (read-only previews and writer ownership), connects the provider via `src/models.ts` and guarantees close on exit. `src/print.ts` is the shortest path from prompt to output. Look for the difference between a partial snapshot and a text delta.
 3. **Find the agent loop.** `src/session.ts` assembles it rather than implementing it. Durable owns submission, model requests, tool rounds and persistence. Wu configures the Bash environment, installs the coding tools and adds its prompt, cwd and the single `AGENTS.md` in the launch directory. There is no parent search or Pi plugin loader.
 4. **Follow a tool call.** `src/transcript.ts` joins call arguments to their later results by call ID. `src/tui.ts` folds the joined row without changing what the model sees. Durable's watch feeds both old entries and live updates to this view.
 5. **Break it.** `tests/crash.ts` deliberately kills its own child process mid-generation. Its parent test reopens the database, resumes the turn and checks that an already completed shell command ran once. This does not prove exactly-once execution for commands interrupted before their result was recorded.

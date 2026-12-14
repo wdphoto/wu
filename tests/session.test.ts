@@ -11,7 +11,7 @@ import { rows } from "../dist/transcript.js";
 import { project } from "../dist/storage.js";
 import { print } from "../dist/print.js";
 import { crash, fixture, runCli, workspace, withHome } from "./fixtures.ts";
-import { barrier, holdTitle } from "./gates.ts";
+import { barrier } from "./gates.ts";
 
 test("hello world: one recorded turn, no network", async (t) => {
   const { fake, open } = await fixture(t);
@@ -118,10 +118,10 @@ test("print streams a multi-step turn once, without tool output", async (t) => {
   assert.equal(output, "Final answer.\n");
 });
 
-test("abort during title creation cancels admission and preserves the next title", {
+test("abort before admission cancels the prompt but not the next one", {
   timeout: 3000,
 }, async (t) => {
-  const { fake, file, open } = await fixture(t);
+  const { fake, open } = await fixture(t);
   let calls = 0;
   fake.setResponses([
     () => {
@@ -130,28 +130,31 @@ test("abort during title creation cancels admission and preserves the next title
     },
   ]);
   const session = await open();
-  const gate = holdTitle(t, file);
   try {
     const cancelled = assert.rejects(session.send("cancel immediately"), /aborted|withdrawn/);
-    await gate.started;
-    const abort = session.abort();
-    gate.release();
-    await Promise.all([abort, cancelled]);
+    await Promise.all([session.abort(), cancelled]);
     assert.equal(calls, 0);
     assert.equal(await session.send("try again"), "ready");
-    assert.equal(await readFile(file + ".title", "utf8"), "try again");
   } finally {
-    gate.restore();
     await session.close();
   }
 });
 
-test("simultaneous sends preserve admission order across slow title I/O", {
+test("simultaneous sends preserve order across slow admission", {
   timeout: 3000,
 }, async (t) => {
-  const { fake, file, open } = await fixture(t);
+  const { fake, open } = await fixture(t);
   const session = await open();
-  const gate = holdTitle(t, file);
+  const gate = barrier();
+  const submit = session.root.submit.bind(session.root);
+  const admission = t.mock.method(
+    session.root,
+    "submit",
+    async (...args: Parameters<typeof submit>) => {
+      await gate.pause();
+      return submit(...args);
+    },
+  );
   fake.setResponses([reply("one"), reply("two")]);
   try {
     const first = session.send("first");
@@ -159,13 +162,12 @@ test("simultaneous sends preserve admission order across slow title I/O", {
     const second = session.send("second");
     const both = Promise.all([first, second]);
     await Promise.resolve();
-    const duringWrite = [...gate.writes];
+    const pending = admission.mock.callCount();
     gate.release();
     assert.deepEqual(await both, ["one", "two"]);
-    assert.deepEqual(duringWrite, ["first"]);
-    assert.equal(await readFile(file + ".title", "utf8"), "first");
+    assert.equal(pending, 1);
   } finally {
-    gate.restore();
+    gate.release();
     await session.close();
   }
   const reopened = await open();
@@ -261,15 +263,4 @@ test("a broken new-session default does not mask pending recovery", {
   const file = await withHome(cwd, async () => (await project(cwd)).fresh());
   await crash(cwd, file);
   assert.match(run("-c", "-p", "next").stderr, /Interrupted work/);
-});
-
-test("same basename, separate session lists", async (t) => {
-  const cwd = await workspace(t);
-  await withHome(cwd, async () => {
-    const file = (await project("/a/app")).fresh();
-    await writeFile(file, "");
-    await writeFile(file + ".title", "a prompt");
-    assert.equal((await project("/a/app")).sessions.length, 1);
-    assert.equal((await project("/b/app")).sessions.length, 0);
-  });
 });

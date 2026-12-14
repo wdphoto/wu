@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /** Start here. Select a project and session, give it to one frontend, then
  * release its database before switching sessions or returning to the shell. */
+import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import manifest from "../package.json" with { type: "json" };
 import { connect } from "./models.js";
-import { project } from "./storage.js";
+import { latest, project, type SessionSummary } from "./storage.js";
 import { openSession } from "./session.js";
 import { print } from "./print.js";
 import { clean } from "./transcript.js";
@@ -16,7 +17,7 @@ const help = `wu ${manifest.version} — a local Durable coding agent
 
   wu                 start a new conversation
   wu -p "question"   stream a single turn to stdout
-  wu -c              continue the last project session
+  wu -c              continue the latest prompt (use -r if ambiguous)
   wu -r              pick a project session
   wu --model ID      choose the OpenAI model for new sessions
 
@@ -46,36 +47,37 @@ async function main() {
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
 
   while (mode !== "quit") {
-    const { sessions, fresh } = await project(cwd);
-    let file = fresh();
-    if (mode !== "new") {
+    const history = await project(cwd);
+    let target: string | SessionSummary;
+    if (mode === "new") target = history.fresh();
+    else if (mode === "continue") target = latest(history.sessions);
+    else {
+      const sessions = history.sessions;
       if (!sessions.length) throw Error("No sessions here yet. Start with wu.");
-      let choice = 1;
-      if (mode === "resume") {
-        for (const [index, session] of sessions.entries()) {
-          console.log(
-            index + 1,
-            new Date(session.mtimeMs).toLocaleString(),
-            clean(session.preview),
-          );
-        }
-        const picker = createInterface({ input: stdin, output: stdout });
-        try {
-          choice = Number(await picker.question("Session (Enter to exit): "));
-        } finally {
-          picker.close();
-        }
-        if (!choice) return;
+      for (const [index, session] of sessions.entries()) {
+        console.log(
+          index + 1,
+          basename(session.file).slice(0, 8),
+          session.time === undefined ? "unknown time" : new Date(session.time).toLocaleString(),
+          clean(session.preview),
+        );
       }
-      const selected = sessions[choice - 1];
-      if (!selected) throw Error("No such session");
-      file = selected.file;
+      const picker = createInterface({ input: stdin, output: stdout });
+      try {
+        const choice = (await picker.question("Session (Enter to exit): ")).trim();
+        if (!choice) return;
+        const selected = sessions[Number(choice) - 1];
+        if (!selected) throw Error("No such session");
+        target = selected;
+      } finally {
+        picker.close();
+      }
     }
     // Reopening uses the saved agent, even when today's default is invalid.
     const model = mode === "new" ? { provider: "openai", modelId } : undefined;
     if (model && !models.getModel(model.provider, modelId))
       throw Error("Unknown OpenAI model: " + modelId);
-    const session = await openSession(file, cwd, models, model);
+    const session = await openSession(target, cwd, models, model);
     try {
       if (values.print) return await print(session, values.print);
       mode = await interactive(session);
