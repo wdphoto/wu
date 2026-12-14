@@ -28,6 +28,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
+    "@lydell/node-pty": "1.2.0-beta.18",
     "@types/node": "24.19.5",
     "@types/proper-lockfile": "4.1.4",
     "typescript": "5.9.3"

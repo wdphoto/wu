@@ -43,7 +43,12 @@ export async function withHome<T>(cwd: string, action: () => Promise<T>) {
 export const cli = join(import.meta.dirname, "../dist/cli.js");
 
 export function childEnv(cwd: string) {
-  return { HOME: cwd, PI_CODING_AGENT_DIR: cwd, WU_HOME: cwd };
+  return {
+    HOME: cwd,
+    PI_CODING_AGENT_DIR: cwd,
+    WU_HOME: cwd,
+    NODE_OPTIONS: `--import=${new URL("./offline.ts", import.meta.url).href}`,
+  };
 }
 
 export function runCli(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}) {

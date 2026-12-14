@@ -43,7 +43,11 @@ Use Node 24+ and run `npm ci` in the checkout. No model login is needed for thes
 
 - `npm run format` formats source, tests and project configuration with Biome (two spaces, 100 columns).
 - `npm run check` checks formatting and lint, builds Wu and type-checks the tests against the compiled modules.
-- `npm test` rebuilds the CLI and runs the offline tests. Run both checks before sharing a change.
+- `npm test` rebuilds the CLI, checks the test types and runs the offline tests. Run both `npm run check` and `npm test` before sharing a change.
+
+Node 24 runs the TypeScript tests directly. They import the same `dist/` modules as the CLI. `tests/fixtures.ts` gives each test a temporary project and a separate model queue. `tests/gates.ts` pauses work at known boundaries so a test can reproduce a race without guessing a delay.
+
+`tests/terminal.test.ts` drives a real pseudo-terminal (PTY). It uses `@lydell/node-pty`'s prebuilt binaries, so keep optional dependencies enabled and allow PTY access. Tested on macOS arm64; Linux binaries are available but unverified. Test children preload `tests/offline.ts` to reject provider fetches. The CLI test sends only local commands; `tests/interactive.ts` uses a faux provider to test Escape mid-request.
 
 ## Read the code in stages
 
