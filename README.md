@@ -35,9 +35,9 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 - Enter submits. During work another message queues a follow-up. Escape cancels work; Ctrl+C exits when idle.
 - `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long details show a bounded tail; edit diffs come from the tool, not a second filesystem scan.
 - `/new`, `/resume`, `/earlier`, `/compact`, `/help`, `/quit` manage the conversation. The footer estimates recent context from the last response, not a live token count.
-- After a crash, allow about ten seconds for the writer lock to expire. Use `wu -c` or `wu -r`. Inspect the transcript, then `/continue` to resume pending execution or Escape to abort it. This is not a daemon. Interrupted external effects are not transactional: inspect the actual files before retrying a command.
+- A paused writer keeps its session. After a crash, the OS releases the lock immediately. Use `wu -c` or `wu -r`. Inspect the transcript, then `/continue` to resume pending execution or Escape to abort it. This is not a daemon. Interrupted external effects are not transactional: inspect the actual files before retrying a command.
 
-Wu uses one SQLite file per conversation under `~/.wu/sessions/<project hash>/` (override with `WU_HOME`). A `.title` sidecar holds the beginning of the first prompt for the picker. Empty sessions are hidden. Pi's session history is separate.
+Wu uses one SQLite file per conversation under `~/.wu/sessions/<project hash>/` (override with `WU_HOME`). The empty `.writer` file beside each database holds a SQLite lock while Wu runs. Leave it in place, use local storage, and close old Wu versions before upgrading. A `.title` sidecar holds the beginning of the first prompt for the picker. Empty sessions are hidden. Pi's session history is separate.
 
 ## Development
 

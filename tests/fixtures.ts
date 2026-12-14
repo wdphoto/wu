@@ -1,7 +1,7 @@
 /** Share the recipe, not the state. Each test gets its own files and model queue. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, realpath, rm, utimes } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -72,6 +72,4 @@ export async function crash(cwd: string, file: string) {
   });
   assert.ifError(result.error);
   assert.equal(result.signal, "SIGKILL", result.stderr);
-  // Age only the abandoned test lock instead of sleeping for ten seconds.
-  await utimes(file + ".lock", 0, 0);
 }

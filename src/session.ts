@@ -2,7 +2,7 @@
  * Durable owns the loop, recorded tool calls, retries and conversation. */
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import lockfile from "proper-lockfile";
+import { lockSession } from "./storage.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import {
@@ -71,15 +71,7 @@ export async function openSession(
     }),
   );
 
-  // SQLite coordinates database writes, not two independent agent schedulers.
-  const unlock = await lockfile
-    .lock(file, { realpath: false, stale: 10000 })
-    .catch((err: unknown) => {
-      if (err instanceof Error && "code" in err && err.code === "ELOCKED") {
-        err.message = "Session in use; close the other writer or retry in 10s.";
-      }
-      throw err;
-    });
+  const unlock = lockSession(file);
   try {
     const storage = await openNodeSqliteStorage(file);
 
@@ -166,7 +158,7 @@ export async function openSession(
       throw err;
     }
   } catch (err) {
-    await unlock();
+    unlock();
     throw err;
   }
 }
