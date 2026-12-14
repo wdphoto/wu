@@ -12,6 +12,10 @@
   "scripts": {
     "build": "tsc && chmod +x dist/cli.js",
     "prepare": "npm run build",
+    "format": "biome format --write",
+    "format:check": "biome format",
+    "lint": "biome lint --diagnostic-level=warn --error-on-warnings",
+    "check": "npm run format:check && npm run lint && tsc --noEmit",
     "test": "npm run build && node --test tests/*.test.mjs"
   },
   "dependencies": {
@@ -22,9 +26,9 @@
     "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@types/node": "24.19.5",
     "@types/proper-lockfile": "4.1.4",
-    "prettier": "3.10.3",
     "typescript": "5.9.3"
   }
 }

@@ -15,6 +15,7 @@ export async function print(
   function append(raw: string, partial = false) {
     // An incomplete terminal escape can look like printable text. Wait for
     // the committed message before sanitizing any snapshot containing one.
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and C1 can start terminal sequences.
     if (partial && /[\x1b\x80-\x9f]/.test(raw)) return;
     const text = clean(raw);
     if (!text.startsWith(printed)) {

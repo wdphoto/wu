@@ -155,74 +155,70 @@ function holdTitle(t, file) {
   return { started: started.promise, release: gate.resolve, writes, restore };
 }
 
-test(
-  "abort during title creation cancels admission and preserves the next title",
-  { timeout: 3000 },
-  async (t) => {
-    const { fake, file, open } = await fixture(t);
-    let calls = 0;
-    fake.setResponses([
-      () => {
-        calls++;
-        return reply("ready");
-      },
-    ]);
-    const session = await open();
-    const gate = holdTitle(t, file);
-    try {
-      const cancelled = assert.rejects(session.send("cancel immediately"), /aborted|withdrawn/);
-      await gate.started;
-      const abort = session.abort();
-      gate.release();
-      await Promise.all([abort, cancelled]);
-      assert.equal(calls, 0);
-      assert.equal(await session.send("try again"), "ready");
-      assert.equal(await readFile(file + ".title", "utf8"), "try again");
-    } finally {
-      gate.restore();
-      await session.close();
-    }
-  },
-);
+test("abort during title creation cancels admission and preserves the next title", {
+  timeout: 3000,
+}, async (t) => {
+  const { fake, file, open } = await fixture(t);
+  let calls = 0;
+  fake.setResponses([
+    () => {
+      calls++;
+      return reply("ready");
+    },
+  ]);
+  const session = await open();
+  const gate = holdTitle(t, file);
+  try {
+    const cancelled = assert.rejects(session.send("cancel immediately"), /aborted|withdrawn/);
+    await gate.started;
+    const abort = session.abort();
+    gate.release();
+    await Promise.all([abort, cancelled]);
+    assert.equal(calls, 0);
+    assert.equal(await session.send("try again"), "ready");
+    assert.equal(await readFile(file + ".title", "utf8"), "try again");
+  } finally {
+    gate.restore();
+    await session.close();
+  }
+});
 
-test(
-  "simultaneous sends preserve admission order across slow title I/O",
-  { timeout: 3000 },
-  async (t) => {
-    const { fake, file, open } = await fixture(t);
-    const session = await open();
-    const gate = holdTitle(t, file);
-    fake.setResponses([reply("one"), reply("two")]);
-    try {
-      const first = session.send("first");
-      await gate.started;
-      const second = session.send("second");
-      const both = Promise.all([first, second]);
-      await Promise.resolve();
-      const duringWrite = [...gate.writes];
-      gate.release();
-      assert.deepEqual(await both, ["one", "two"]);
-      assert.deepEqual(duringWrite, ["first"]);
-      assert.equal(await readFile(file + ".title", "utf8"), "first");
-    } finally {
-      gate.restore();
-      await session.close();
-    }
-    const reopened = await open();
-    try {
-      const transcript = new ConversationTranscript((q, n, c) =>
-        reopened.root.entries(q, n, undefined, c),
-      );
-      const { output } = rows(transcript.merge(reopened.watch.value));
-      assert.deepEqual(
-        output.filter((r) => r.kind === "user").map((r) => r.text),
-        ["first", "second"],
-      );
-    } finally {
-      await reopened.close();
-    }
-  },
-);
+test("simultaneous sends preserve admission order across slow title I/O", {
+  timeout: 3000,
+}, async (t) => {
+  const { fake, file, open } = await fixture(t);
+  const session = await open();
+  const gate = holdTitle(t, file);
+  fake.setResponses([reply("one"), reply("two")]);
+  try {
+    const first = session.send("first");
+    await gate.started;
+    const second = session.send("second");
+    const both = Promise.all([first, second]);
+    await Promise.resolve();
+    const duringWrite = [...gate.writes];
+    gate.release();
+    assert.deepEqual(await both, ["one", "two"]);
+    assert.deepEqual(duringWrite, ["first"]);
+    assert.equal(await readFile(file + ".title", "utf8"), "first");
+  } finally {
+    gate.restore();
+    await session.close();
+  }
+  const reopened = await open();
+  try {
+    const transcript = new ConversationTranscript((q, n, c) =>
+      reopened.root.entries(q, n, undefined, c),
+    );
+    const { output } = rows(transcript.merge(reopened.watch.value));
+    assert.deepEqual(
+      output.filter((r) => r.kind === "user").map((r) => r.text),
+      ["first", "second"],
+    );
+  } finally {
+    await reopened.close();
+  }
+});
 
 test("a busy session delivers follow-ups in order", { timeout: 3000 }, async (t) => {
   const { fake, open } = await fixture(t);
@@ -297,31 +293,29 @@ test("print never loses a committed answer when ANSI arrives split", async () =>
   assert.equal(output, "Hello\n");
 });
 
-test(
-  "a broken new-session default does not mask pending recovery",
-  { timeout: 10000 },
-  async (t) => {
-    const { cwd } = await fixture(t);
-    const env = { WU_HOME: cwd, WU_AUTH: "api-key", OPENAI_API_KEY: "unused", WU_MODEL: "bogus" };
-    const cli = join(process.cwd(), "dist/cli.js");
-    const run = (...args) =>
-      spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8", timeout: 3000 });
-    assert.match(run("-p", "test").stderr, /Unknown OpenAI model/);
-    const old = process.env.WU_HOME;
-    process.env.WU_HOME = cwd;
-    let file;
-    try {
-      file = (await project(cwd)).fresh();
-    } finally {
-      if (old === undefined) delete process.env.WU_HOME;
-      else process.env.WU_HOME = old;
-    }
-    const child = spawnSync(process.execPath, ["tests/crash.mjs", cwd, file], { timeout: 3000 });
-    assert.equal(child.signal, "SIGKILL");
-    await utimes(file + ".lock", 0, 0);
-    assert.match(run("-c", "-p", "next").stderr, /Interrupted work/);
-  },
-);
+test("a broken new-session default does not mask pending recovery", {
+  timeout: 10000,
+}, async (t) => {
+  const { cwd } = await fixture(t);
+  const env = { WU_HOME: cwd, WU_AUTH: "api-key", OPENAI_API_KEY: "unused", WU_MODEL: "bogus" };
+  const cli = join(process.cwd(), "dist/cli.js");
+  const run = (...args) =>
+    spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8", timeout: 3000 });
+  assert.match(run("-p", "test").stderr, /Unknown OpenAI model/);
+  const old = process.env.WU_HOME;
+  process.env.WU_HOME = cwd;
+  let file;
+  try {
+    file = (await project(cwd)).fresh();
+  } finally {
+    if (old === undefined) delete process.env.WU_HOME;
+    else process.env.WU_HOME = old;
+  }
+  const child = spawnSync(process.execPath, ["tests/crash.mjs", cwd, file], { timeout: 3000 });
+  assert.equal(child.signal, "SIGKILL");
+  await utimes(file + ".lock", 0, 0);
+  assert.match(run("-c", "-p", "next").stderr, /Interrupted work/);
+});
 
 test("same basename, separate session lists", async (t) => {
   const { cwd } = await fixture(t);

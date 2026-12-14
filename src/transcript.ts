@@ -5,6 +5,7 @@ import type { TranscriptView } from "@earendil-works/pi-durable";
 import { live, textOf } from "./session.js";
 
 export const clean = (text: string) =>
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
   stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 export type Row = {
   kind: "user" | "answer" | "note" | "tool";

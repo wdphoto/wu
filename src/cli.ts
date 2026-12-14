@@ -51,9 +51,13 @@ async function main() {
       if (!sessions.length) throw Error("No sessions here yet. Start with wu.");
       let choice = 1;
       if (mode === "resume") {
-        sessions.forEach((s, i) =>
-          console.log(i + 1, new Date(s.mtimeMs).toLocaleString(), clean(s.preview)),
-        );
+        for (const [index, session] of sessions.entries()) {
+          console.log(
+            index + 1,
+            new Date(session.mtimeMs).toLocaleString(),
+            clean(session.preview),
+          );
+        }
         const picker = createInterface({ input: stdin, output: stdout });
         try {
           choice = Number(await picker.question("Session (Enter to exit): "));

@@ -144,8 +144,9 @@ export async function interactive(session: CodingSession): Promise<Exit> {
         );
       }
     } else if (cmd === "/thinking") {
-      const ref = (await root.agent(ctx)).model!;
-      const model = models.getModel(ref.provider, ref.modelId)!;
+      const { model: ref } = await root.agent(ctx);
+      const model = ref && models.getModel(ref.provider, ref.modelId);
+      if (!model) throw Error("Choose an available model with /model first.");
       const levels = getSupportedThinkingLevels(model);
       const thinkingLevel = levels.find((level) => level === arg);
       if (!thinkingLevel) note = levels.join(" · ");

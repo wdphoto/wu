@@ -35,6 +35,14 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 
 Wu uses one SQLite file per conversation under `~/.wu/sessions/<project hash>/` (override with `WU_HOME`). A `.title` sidecar holds the beginning of the first prompt for the picker. Empty sessions are hidden. Pi's session history is separate.
 
+## Development
+
+Use Node 24+ and run `npm ci` in the checkout. No model login is needed for these commands:
+
+- `npm run format` formats source, tests and project configuration with Biome (two spaces, 100 columns).
+- `npm run check` checks formatting, lints and type-checks without writing build output.
+- `npm test` rebuilds the CLI and runs the offline tests. Run both checks before sharing a change.
+
 ## Read the code in stages
 
 1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.mjs`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
