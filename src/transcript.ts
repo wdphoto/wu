@@ -17,12 +17,13 @@ export type Row = {
 export function rows(view: TranscriptView) {
   const output: Row[] = [];
   const tools = new Map<string, Row>();
-  let tokens = 0;
+  let usage: { model: string; provider: string; tokens: number } | undefined;
   for (const item of view.items) {
     if (item.kind !== "entry") {
       output.push({ kind: "note", text: "… /earlier to load more" });
       continue;
     }
+    if (CompactionEntry.is(item.entry)) usage = undefined;
     for (const msg of item.entry.model ?? []) {
       if (msg.role === "user") {
         const text = clean(textOf(msg.content));
@@ -32,7 +33,7 @@ export function rows(view: TranscriptView) {
             : { kind: "user", text },
         );
       } else if (msg.role === "assistant") {
-        tokens = msg.usage.totalTokens;
+        usage = { model: msg.model, provider: msg.provider, tokens: msg.usage.totalTokens };
         for (const part of msg.content) {
           if (part.type === "text") output.push({ kind: "answer", text: clean(part.text) });
           if (part.type !== "toolCall") continue;
@@ -78,5 +79,5 @@ export function rows(view: TranscriptView) {
   }
   const partial = live(view).generation?.message;
   if (partial) output.push({ kind: "answer", text: clean(textOf(partial.content)) });
-  return { output, tokens };
+  return { output, usage };
 }

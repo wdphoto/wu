@@ -11,7 +11,7 @@ import { latest, project, type SessionSummary } from "./storage.js";
 import { openSession } from "./session.js";
 import { print, PrintInterrupted } from "./print.js";
 import { clean } from "./transcript.js";
-import { interactive, type Exit } from "./tui.js";
+import { interactive, positiveIndex, type Exit } from "./tui.js";
 
 const help = `wu ${manifest.version} — a local Durable coding agent
 
@@ -66,7 +66,7 @@ async function main() {
       try {
         const choice = (await picker.question("Session (Enter to exit): ")).trim();
         if (!choice) return;
-        const selected = sessions[Number(choice) - 1];
+        const selected = sessions[positiveIndex(choice) - 1];
         if (!selected) throw Error("No such session");
         target = selected;
       } finally {

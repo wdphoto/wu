@@ -2,13 +2,18 @@
  * both startup history and live updates. Only presentation choices live here. */
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
-import { matchesKey } from "@earendil-works/pi-tui";
+import { isKeyRepeat, isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import { screen } from "./screen.js";
 
 const help =
   "/new · /continue · /resume · /model [id] · /thinking [level] · /compact · /earlier · /fold N · Ctrl+O all tools · Esc abort · /quit";
+// Number() alone also accepts exponents, hex and fractional forms.
+export function positiveIndex(value: string) {
+  const n = Number(value);
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(n) ? n : 0;
+}
+
 export type Exit = "quit" | "new" | "resume";
 const exitCommands = new Map<string, Exit>([
   ["/quit", "quit"],
@@ -54,11 +59,12 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
   const toggled = new Set<number>();
   const running = new Set<Promise<void>>();
   const { ui, editor, render: paint } = screen(session, exit.reject);
+  let toolCount = 0;
   let stopped = false;
   function render() {
     if (stopped) return;
     try {
-      paint(view, note, expandAll, toggled, running.size);
+      toolCount = paint(view, note, expandAll, toggled);
     } catch (error) {
       exit.reject(error);
     }
@@ -68,49 +74,47 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
     const state = live(view);
     return state.run || state.compactions?.length || hasQueuedWrite(view.docs["pi.inbox"]);
   }
-  async function submit(text: string) {
+  async function command(text: string) {
     note = "";
-    const [cmd, arg] = text.split(/\s+/, 2);
+    const [cmd, arg, extra] = text.split(/\s+/, 3);
     if (!cmd) return;
     const next = exitCommands.get(cmd);
-    const foldIndex = cmd === "/fold" ? Number(arg) : 0;
+    if (cmd.startsWith("/") && (extra || (arg && !["/fold", "/model", "/thinking"].includes(cmd))))
+      throw Error("Unexpected argument. See /help.");
     if (next) {
       if (running.size > 1 || (!session.recovery && busy())) throw Error("Esc to stop work first");
       exit.resolve(next);
     } else if (cmd === "/help") note = help;
-    else if (foldIndex > 0) {
+    else if (cmd === "/fold") {
+      const foldIndex = positiveIndex(arg ?? "");
+      if (!foldIndex || foldIndex > toolCount)
+        throw Error("Use /fold N with a displayed tool number.");
       if (!toggled.delete(foldIndex)) toggled.add(foldIndex);
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
       toggled.clear();
+    } else if (cmd === "/model") {
+      if (!arg)
+        note =
+          models
+            .getModels("openai")
+            .map((m) => m.id)
+            .join(" · ") || "No OpenAI models available.";
+      else {
+        await session.setModel(arg);
+        note = "Model set: " + arg;
+      }
     } else if (session.recovery) {
       if (text !== "/continue") throw Error("Resolve interrupted work first");
       await session.resume();
     } else if (cmd === "/compact") note = await session.compact();
-    else if (cmd === "/model") {
-      if (!arg)
-        note = models
-          .getModels("openai")
-          .map((m) => m.id)
-          .join(" · ");
-      else {
-        if (!models.getModel("openai", arg)) throw Error("Unknown model; see /model");
-        await root.configure(
-          { model: { provider: "openai", modelId: arg }, thinkingLevel: null },
-          ctx,
-        );
-      }
-    } else if (cmd === "/thinking") {
-      const { model: ref } = await root.agent(ctx);
-      const model = ref && models.getModel(ref.provider, ref.modelId);
-      if (!model) throw Error("Choose an available model with /model first.");
-      const levels = getSupportedThinkingLevels(model);
-      const thinkingLevel = levels.find((level) => level === arg);
-      if (!thinkingLevel) note = levels.join(" · ");
-      else await root.configure({ thinkingLevel }, ctx);
-    } else if (cmd.startsWith("/")) note = help;
-    else await session.send(text);
+    else if (cmd === "/thinking") {
+      const { levels, thinkingLevel } = await session.thinking(arg);
+      note = thinkingLevel
+        ? "Thinking set: " + thinkingLevel
+        : (arg ? "Unknown thinking level. " : "") + levels.join(" · ");
+    } else note = help;
   }
 
   function run(action: () => Promise<void>) {
@@ -126,6 +130,11 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
     running.add(work);
     render();
   }
+  // A newer draft may have been typed and then deliberately erased.
+  let revision = 0;
+  editor.onChange = () => {
+    revision++;
+  };
   editor.onSubmit = (value) => {
     const text = value.trim();
     if (!text) return;
@@ -137,9 +146,31 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
     }
     editor.addToHistory(text);
     editor.setText("");
-    run(() => submit(text));
+    const ticket = revision;
+    if (text.startsWith("/")) return run(() => command(text));
+    note = "";
+    run(async () => {
+      // Only restore rejected input. Once Durable accepts a prompt, putting
+      // it back in the editor could replay tools on the next Enter.
+      let admitted = false;
+      try {
+        await session.send(text, () => {
+          admitted = true;
+        });
+      } catch (error) {
+        if (!admitted && ticket === revision && !editor.getText()) editor.setText(value);
+        throw error;
+      }
+    });
   };
   ui.addInputListener((data) => {
+    // Pi filters releases for the editor after calling input listeners.
+    if (isKeyRelease(data)) return { consume: true };
+    if (
+      isKeyRepeat(data) &&
+      (matchesKey(data, "ctrl+o") || matchesKey(data, "ctrl+c") || matchesKey(data, "escape"))
+    )
+      return { consume: true };
     if (matchesKey(data, "ctrl+o")) {
       expandAll = !expandAll;
       toggled.clear();

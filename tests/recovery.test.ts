@@ -232,7 +232,9 @@ test("offline review precedes login; failed continuation leaves Escape available
       await expect("aborted");
       tty.write("new request\r");
       await expect("Invalid Pi auth.json");
-      tty.write("/quit\r");
+      tty.write(" again");
+      await expect("new request again");
+      tty.write("\x15/quit\r");
     },
     ["-c"],
   );

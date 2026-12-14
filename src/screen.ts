@@ -72,11 +72,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     note: string,
     expandAll: boolean,
     toggled: ReadonlySet<number>,
-    pending: number,
   ) {
     body.clear();
     let index = 0;
-    const { output, tokens } = rows(view);
+    const { output, usage: measured } = rows(view);
     for (const row of output) {
       if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
       else if (row.kind === "tool") {
@@ -95,7 +94,17 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const ref = agent.model;
     const model = ref && models.getModel(ref.provider, ref.modelId);
     const state = live(view);
-    const queued = pending > 1 && state.run ? pending - 1 + " queued" : "";
+    const inbox = view.docs["pi.inbox"];
+    const queued =
+      inbox && typeof inbox === "object" && "items" in inbox && Array.isArray(inbox.items)
+        ? inbox.items.filter(
+            (item) =>
+              item &&
+              typeof item === "object" &&
+              "mode" in item &&
+              (item.mode === "steer" || item.mode === "followUp"),
+          ).length
+        : 0;
     const activity =
       session.recovery ??
       (state.generation?.retry
@@ -105,16 +114,23 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
           : state.compactions?.length
             ? "Compacting…"
             : state.runFailure?.reason);
+    const tokens =
+      measured && measured.model === ref?.modelId && measured.provider === ref.provider
+        ? measured.tokens
+        : 0;
     const usage =
-      model && tokens ? "~" + Math.ceil((tokens / model.contextWindow) * 100) + "% context" : "";
+      model && Number.isFinite(model.contextWindow) && model.contextWindow > 0 && tokens > 0
+        ? "~" + Math.ceil((tokens / model.contextWindow) * 100) + "% context"
+        : "";
     status.setText(
       dim(
         [
-          ref?.modelId,
+          ref && clean(ref.modelId),
+          !model && "Model unavailable · choose /model",
           agent.thinkingLevel,
           usage,
           activity,
-          queued,
+          queued && !session.recovery && queued + " queued",
           hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
           state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
           session.warning,
@@ -125,6 +141,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       ),
     );
     ui.requestRender();
+    return index;
   }
 
   return { ui, editor, render };

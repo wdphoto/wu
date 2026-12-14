@@ -1,0 +1,208 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { watch } from "node:fs/promises";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { cli, workspace, fauxSession, withHome } from "./fixtures.ts";
+import { runTerminal } from "./terminal.ts";
+import { project } from "../dist/storage.js";
+
+const script = join(import.meta.dirname, "interactive.ts");
+const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };
+const leave = "\x1b[?2004l";
+
+test("Kitty Ctrl+C release does not quit after cancellation", async (t) => {
+  await runTerminal(await workspace(t), script, {}, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("wait\r");
+    await expect("[provider started]");
+    tty.write("\x1b[99;5:1u");
+    await expect("[provider cancelled]");
+    await expect("aborted");
+    tty.write("\x1b[99;5:2u\x1b[99;5:3u");
+    tty.write("again\r");
+    await expect("Ready again.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("Kitty Ctrl+O toggles once and invalid folds leave the transcript alone", async (t) => {
+  await runTerminal(await workspace(t), script, { TOOL_TEST: "short" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("run\r");
+    await expect("Tool done.");
+    // Three unfiltered toggles would look just like one. Check pairs separately.
+    tty.write("\x1b[111;5:1u\x1b[111;5:3u");
+    await expect("⌄ 1");
+    tty.write("\x1b[111;5:1u\x1b[111;5:2u");
+    await expect("› 1");
+    for (const arg of ["2", "1.5", "1e0", "0", "01", "-1", "Infinity", ""]) {
+      tty.write("/fold " + arg + "\r");
+      await expect("Use /fold");
+      tty.write("/help\r");
+      await expect("/earlier");
+    }
+    tty.write("/fold 1\r");
+    await expect("⌄ 1");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("clearing a newer draft during preflight prevents restoration", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, { PREFLIGHT_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("old prompt\r");
+    await expect("[authorizing]");
+    tty.write("new draft");
+    await expect("new draft");
+    tty.write("\x15");
+    tty.resize(98, 29);
+    await expect("\x1b[2J");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("login failed");
+    tty.write("replacement\r");
+    await expect("Accepted.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+  const session = await fauxSession(cwd).open();
+  try {
+    assert.deepEqual(
+      session.watch.value.entries
+        .flatMap((e) => e.model ?? [])
+        .filter((m) => m.role === "user")
+        .map((m) => m.content),
+      ["replacement"],
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("one queued follow-up does not consume the next draft", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, { QUEUE_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("second\r");
+    await expect("1 queued");
+    tty.write("third draft");
+    await expect("third draft");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Follow-up done.");
+    tty.write("\r");
+    await expect("Draft done.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+  const session = await fauxSession(cwd).open();
+  try {
+    assert.deepEqual(
+      session.watch.value.entries
+        .flatMap((e) => e.model ?? [])
+        .filter((m) => m.role === "user")
+        .map((m) => m.content),
+      ["first", "second", "third draft"],
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("Escape interrupts a running command without losing a draft", async (t) => {
+  const cwd = await workspace(t);
+  const files = watch(cwd, { signal: AbortSignal.timeout(4000) });
+  await runTerminal(cwd, script, { TOOL_TEST: "wait" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("run\r");
+    for await (const event of files) if (event.filename === "started") break;
+    tty.write("keep this");
+    await expect("keep this");
+    tty.write("\x1b");
+    await expect("check for partial effects");
+    tty.write("\r");
+    await expect("Tool done.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+async function retired(cwd: string) {
+  const file = await withHome(cwd, async () => (await project(cwd)).fresh());
+  const { open, fake } = fauxSession(cwd, file);
+  const session = await open();
+  try {
+    const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
+    fake.setResponses([fauxAssistantMessage("saved")]);
+    await session.send("old prompt");
+    await session.root.configure({ model: { provider: "openai", modelId: "retired-model" } }, ctx);
+  } finally {
+    await session.close();
+  }
+}
+
+test("an unavailable model rejects a prompt before admission", async (t) => {
+  const cwd = await workspace(t);
+  await retired(cwd);
+  const file = await withHome(cwd, async () => (await project(cwd)).sessions[0]?.file);
+  assert.ok(file);
+  const session = await fauxSession(cwd, file).open();
+  try {
+    await assert.rejects(session.send("not admitted"), /unavailable/);
+    const page = await session.root.entries({}, 20, undefined, ctx);
+    assert.doesNotMatch(JSON.stringify(page.items), /not admitted/);
+  } finally {
+    await session.close();
+  }
+});
+
+test("picker rejects non-decimal session numbers", async (t) => {
+  const cwd = await workspace(t);
+  await retired(cwd);
+  for (const choice of ["1e0", "01", "+1", "0x1", "1.0", "1junk"])
+    await runTerminal(
+      cwd,
+      cli,
+      env,
+      async (tty, expect) => {
+        await expect("Session (Enter to exit)");
+        tty.write(choice + "\r");
+        await expect("No such session");
+      },
+      ["-r"],
+      1,
+    );
+});
+
+test("a retired saved model can be replaced without quitting", async (t) => {
+  const cwd = await workspace(t);
+  await retired(cwd);
+  await runTerminal(
+    cwd,
+    cli,
+    env,
+    async (tty, expect) => {
+      await expect("retired-model");
+      await expect("unavailable");
+      tty.write("/quit extra\r");
+      await expect("Unexpected argument");
+      tty.write("/thinking\r");
+      await expect("Error: Model unavailable");
+      tty.write("/model\r");
+      await expect("gpt-5.4");
+      tty.write("/model gpt-5.4\r");
+      await expect("Model set");
+      tty.write("/thinking\r");
+      await expect("high");
+      tty.write("/thinking high\r");
+      await expect("Thinking set");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+    ["-c"],
+  );
+});

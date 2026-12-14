@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { inspectRecovery } from "./recovery.js";
 import { lockSession, type SessionSummary, verifySelection } from "./storage.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import type { Models } from "@earendil-works/pi-ai/models";
+import { getSupportedThinkingLevels, type Models } from "@earendil-works/pi-ai/models";
 import {
   AssistantEntry,
   createRegistry,
@@ -145,12 +145,20 @@ export async function openSession(
         return result;
       }
 
+      async function currentModel() {
+        const { model: ref } = await root.agent(ctx);
+        const selected = ref && models.getModel(ref.provider, ref.modelId);
+        if (!selected) throw Error("Model unavailable. Use /model.");
+        return selected;
+      }
+
       function admit<T>(action: () => Promise<T>, continuing = false) {
         const ticket = generation;
         return ordered(async () => {
           if (continuing) recovery.canResume();
           else recovery.ready();
           await preflight();
+          await currentModel();
           if (ticket !== generation) throw Error("aborted");
           return action();
         });
@@ -193,8 +201,26 @@ export async function openSession(
           generation++;
           return ordered(recovery.abort);
         },
-        async send(content: string) {
+        setModel(modelId: string) {
+          return ordered(async () => {
+            if (!models.getModel("openai", modelId)) throw Error("Unknown model; see /model");
+            await root.configure(
+              { model: { provider: "openai", modelId }, thinkingLevel: null },
+              ctx,
+            );
+          });
+        },
+        thinking(arg?: string) {
+          return ordered(async () => {
+            const levels = getSupportedThinkingLevels(await currentModel());
+            const thinkingLevel = levels.find((level) => level === arg);
+            if (thinkingLevel) await root.configure({ thinkingLevel }, ctx);
+            return { thinkingLevel, levels };
+          });
+        },
+        async send(content: string, onAdmitted?: () => void) {
           const submission = await admit(() => root.submit({ type: "input", content }, ctx));
+          onAdmitted?.();
           const result = await submission.wait(ctx);
           if (result.status !== "done" || result.type !== "input")
             throw Error([result.reason, result.detail].filter(Boolean).join(": "));

@@ -1,7 +1,7 @@
 /** PTY child: run the real editor and Durable scheduler with a controllable model. */
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Markdown } from "@earendil-works/pi-tui";
 import { interactive } from "../dist/tui.js";
 import { fauxSession } from "./fixtures.ts";
@@ -21,7 +21,40 @@ fake.setResponses([
   reply("Ready again."),
 ]);
 
-const session = await open();
+if (process.env.QUEUE_TEST) {
+  fake.setResponses([
+    async () => {
+      const release = once(process, "SIGUSR2");
+      process.stderr.write("[waiting]");
+      await release;
+      return reply("First done.");
+    },
+    reply("Follow-up done."),
+    reply("Draft done."),
+  ]);
+}
+if (process.env.TOOL_TEST) {
+  const command =
+    process.env.TOOL_TEST === "wait" ? "touch started; sleep 15" : "echo hidden-output";
+  fake.setResponses([
+    reply(fauxToolCall("bash", { command }), { stopReason: "toolUse" }),
+    reply("Tool done."),
+  ]);
+}
+let first = true;
+const session = await open(
+  process.env.PREFLIGHT_TEST
+    ? async () => {
+        if (!first) return;
+        first = false;
+        const release = once(process, "SIGUSR2");
+        process.stderr.write("[authorizing]");
+        await release;
+        throw Error("login failed");
+      }
+    : undefined,
+);
+if (process.env.PREFLIGHT_TEST) fake.setResponses([reply("Accepted.")]);
 if (process.env.FAIL_WATCH) {
   const start = session.watch.start.bind(session.watch);
   session.watch.start = () =>

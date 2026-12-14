@@ -32,12 +32,12 @@ wu --model gpt-5.4      # new sessions; WU_MODEL also sets this default
 
 Print mode (`wu -p`) streams assistant text to stdout, leaving tool details in the session. If a retry replaces visible text, the new attempt starts on a fresh line. Diagnostics go to stderr. Success exits 0, ordinary errors exit 1, Ctrl+C exits 130, and a broken output pipe cancels outstanding work and exits 141 without a diagnostic. If cancellation fails, Wu reports it instead; use `wu -r` to inspect the session. Cancellation can’t undo tool effects.
 
-Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of account access. `/model ID` changes the current session. `/thinking` lists supported levels; `/thinking high` selects one if available.
+Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of account access. `/model ID` changes the current session, including when a saved model is unavailable. It doesn’t rewrite interrupted requests. Use positive decimal numbers for `/fold N` and the session picker. `/thinking` lists supported levels; `/thinking high` selects one if available.
 
 ## In the terminal
 
 - Sending SIGINT or SIGTERM to the process closes Wu and preserves unfinished work for review. A keyboard Ctrl+C in the editor is different.
-- Enter submits. During work another message queues a follow-up. Escape cancels work; Ctrl+C exits when idle.
+- Enter submits. During work another message queues a follow-up. If a prompt fails before admission, Wu restores it unless you’ve started another draft. Ctrl+U clears the line. Escape cancels work; Ctrl+C exits when idle.
 - `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long details show a bounded tail; edit diffs come from the tool, not a second filesystem scan.
 - Durable summarizes older turns as context fills. Use `/compact` to request a summary sooner. Recent turns stay verbatim; if there’s too little history, Wu reports “Nothing to compact”. During a turn, the summary waits for a turn boundary. A summary changes what the model sees, not the saved history. Look for “Summary:” in the transcript and failures in the footer.
 - `/new`, `/resume`, `/earlier`, `/help`, `/quit` manage the conversation. The footer estimates recent context from the last response, not a live token count.
