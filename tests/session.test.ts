@@ -1,37 +1,18 @@
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
-import {
-  fauxAssistantMessage as reply,
-  fauxProvider,
-  fauxToolCall,
-} from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import manifest from "../package.json" with { type: "json" };
-import { openSession, live } from "../dist/session.js";
+import { live } from "../dist/session.js";
 import { rows } from "../dist/transcript.js";
 import { piLogin } from "../dist/models.js";
 import { project } from "../dist/storage.js";
 import { print } from "../dist/print.js";
-import fs, { utimes } from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
-
-async function fixture(t: TestContext) {
-  // On macOS a child process resolves /var to /private/var in process.cwd().
-  const cwd = await fs.realpath(await mkdtemp(join(tmpdir(), "wu-test-")));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-  const models = createModels();
-  const fake = fauxProvider();
-  models.setProvider(fake.provider);
-  const file = join(cwd, "test.sqlite");
-  const open = () => openSession(file, cwd, models, { provider: "faux", modelId: "faux-1" });
-  return { cwd, file, fake, open };
-}
+import { crash, fixture, runCli, workspace, withHome } from "./fixtures.ts";
+import { barrier, holdTitle } from "./gates.ts";
 
 test("hello world: one recorded turn, no network", async (t) => {
   const { fake, open } = await fixture(t);
@@ -43,6 +24,29 @@ test("hello world: one recorded turn, no network", async (t) => {
   } finally {
     await session.close();
   }
+});
+
+test("two projects can run independently", async (t) => {
+  const left = await fixture(t);
+  const right = await fixture(t);
+  assert.notEqual(left.cwd, right.cwd);
+  left.fake.setResponses([reply("left")]);
+  right.fake.setResponses([reply("right")]);
+  // A failure in either branch must not start cleanup while the other is still writing.
+  const results = await Promise.allSettled(
+    [left, right].map(async ({ open }) => {
+      const session = await open();
+      try {
+        return await session.send("which project?");
+      } finally {
+        await session.close();
+      }
+    }),
+  );
+  assert.deepEqual(results, [
+    { status: "fulfilled", value: "left" },
+    { status: "fulfilled", value: "right" },
+  ]);
 });
 
 test("edit a fixture, run a check and reconstruct folded rows after restart", async (t) => {
@@ -89,30 +93,26 @@ test("edit a fixture, run a check and reconstruct folded rows after restart", as
   }
 });
 
-const cli = join(process.cwd(), "dist/cli.js");
-
 test("CLI version and help match the package outside the checkout", async (t) => {
-  const { cwd } = await fixture(t);
-  const opts = { cwd, encoding: "utf8" as const, env: { PI_CODING_AGENT_DIR: cwd } };
-  const version = spawnSync(process.execPath, [cli, "--version"], opts);
+  const cwd = await workspace(t);
+  const version = runCli(cwd, ["--version"]);
   assert.equal(version.status, 0);
   assert.equal(version.stdout.trim(), manifest.version);
-  const help = spawnSync(process.execPath, [cli, "-h"], opts);
+  const help = runCli(cwd, ["-h"]);
   assert.equal(help.status, 0);
   assert.ok(help.stdout.startsWith(`wu ${manifest.version} `));
 });
 
 test("unauthenticated print fails closed", async (t) => {
-  const { cwd } = await fixture(t);
-  const opts = { cwd, encoding: "utf8" as const, env: { PI_CODING_AGENT_DIR: cwd, WU_HOME: cwd } };
-  const result = spawnSync(process.execPath, [cli, "-p", "hi"], opts);
+  const cwd = await workspace(t);
+  const result = runCli(cwd, ["-p", "hi"]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /login openai/);
   assert.equal(result.stdout, "");
 });
 
 test("refresh retains unrelated logins", async (t) => {
-  const { cwd } = await fixture(t);
+  const cwd = await workspace(t);
   const path = join(cwd, "auth.json");
   await writeFile(
     path,
@@ -145,31 +145,6 @@ test("print streams a multi-step turn once, without tool output", async (t) => {
   }
   assert.equal(output, "Final answer.\n");
 });
-
-// Hold the first title write after creation. This opens the exact race
-// window without sleeps, real network requests, or changes to the harness.
-function holdTitle(t: TestContext, file: string) {
-  const started = Promise.withResolvers<void>();
-  const gate = Promise.withResolvers<void>();
-  const writes: string[] = [];
-  const original = fs.writeFile;
-  const mock = t.mock.method(fs, "writeFile", async (...args: Parameters<typeof original>) => {
-    if (args[0] !== file + ".title") return original(...args);
-    assert.ok(typeof args[1] === "string");
-    writes.push(args[1]);
-    await original(...args);
-    started.resolve();
-    await gate.promise;
-  });
-  syncBuiltinESMExports();
-
-  function restore() {
-    gate.resolve();
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
-  return { started: started.promise, release: gate.resolve, writes, restore };
-}
 
 test("abort during title creation cancels admission and preserves the next title", {
   timeout: 3000,
@@ -238,12 +213,10 @@ test("simultaneous sends preserve admission order across slow title I/O", {
 
 test("a busy session delivers follow-ups in order", { timeout: 3000 }, async (t) => {
   const { fake, open } = await fixture(t);
-  const started = Promise.withResolvers<void>();
-  const finish = Promise.withResolvers<void>();
+  const gate = barrier();
   fake.setResponses([
     async () => {
-      started.resolve();
-      await finish.promise;
+      await gate.pause();
       return reply("one");
     },
     reply("two"),
@@ -251,24 +224,19 @@ test("a busy session delivers follow-ups in order", { timeout: 3000 }, async (t)
   const session = await open();
   try {
     const first = session.send("first");
-    await started.promise;
+    await gate.started;
     const second = session.send("follow-up");
-    finish.resolve();
+    gate.release();
     assert.deepEqual(await Promise.all([first, second]), ["one", "two"]);
   } finally {
+    gate.release();
     await session.close();
   }
 });
 
 test("a crashed turn waits for explicit resume and keeps completed work", async (t) => {
   const { cwd, file, fake, open } = await fixture(t);
-  const result = spawnSync(process.execPath, ["tests/crash.ts", cwd, file], {
-    timeout: 6000,
-    encoding: "utf8",
-  });
-  assert.equal(result.signal, "SIGKILL", result.stderr);
-  // Advance only the abandoned test lock, instead of sleeping for ten seconds.
-  await utimes(file + ".lock", 0, 0);
+  await crash(cwd, file);
   fake.setResponses([reply("Recovered.")]);
   const session = await open();
   try {
@@ -314,38 +282,22 @@ test("print never loses a committed answer when ANSI arrives split", async (t) =
 test("a broken new-session default does not mask pending recovery", {
   timeout: 10000,
 }, async (t) => {
-  const { cwd } = await fixture(t);
-  const env = { WU_HOME: cwd, WU_AUTH: "api-key", OPENAI_API_KEY: "unused", WU_MODEL: "bogus" };
-  const run = (...args: string[]) =>
-    spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8", timeout: 3000 });
+  const cwd = await workspace(t);
+  const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused", WU_MODEL: "bogus" };
+  const run = (...args: string[]) => runCli(cwd, args, env);
   assert.match(run("-p", "test").stderr, /Unknown OpenAI model/);
-  const old = process.env.WU_HOME;
-  process.env.WU_HOME = cwd;
-  let file: string;
-  try {
-    file = (await project(cwd)).fresh();
-  } finally {
-    if (old === undefined) delete process.env.WU_HOME;
-    else process.env.WU_HOME = old;
-  }
-  const child = spawnSync(process.execPath, ["tests/crash.ts", cwd, file], { timeout: 3000 });
-  assert.equal(child.signal, "SIGKILL");
-  await utimes(file + ".lock", 0, 0);
+  const file = await withHome(cwd, async () => (await project(cwd)).fresh());
+  await crash(cwd, file);
   assert.match(run("-c", "-p", "next").stderr, /Interrupted work/);
 });
 
 test("same basename, separate session lists", async (t) => {
-  const { cwd } = await fixture(t);
-  const old = process.env.WU_HOME;
-  process.env.WU_HOME = cwd;
-  try {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
     const file = (await project("/a/app")).fresh();
     await writeFile(file, "");
     await writeFile(file + ".title", "a prompt");
     assert.equal((await project("/a/app")).sessions.length, 1);
     assert.equal((await project("/b/app")).sessions.length, 0);
-  } finally {
-    if (old === undefined) delete process.env.WU_HOME;
-    else process.env.WU_HOME = old;
-  }
+  });
 });

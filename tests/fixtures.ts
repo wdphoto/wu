@@ -1,0 +1,72 @@
+/** Share the recipe, not the state. Each test gets its own files and model queue. */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, realpath, rm, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { openSession } from "../dist/session.js";
+
+export async function workspace(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "wu-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // On macOS the child sees /private/var, not /var. Session keys need identical paths.
+  return realpath(dir);
+}
+
+export function fauxSession(cwd: string, file = join(cwd, "test.sqlite")) {
+  const models = createModels();
+  const fake = fauxProvider();
+  models.setProvider(fake.provider);
+  const open = () => openSession(file, cwd, models, { provider: "faux", modelId: "faux-1" });
+  return { cwd, file, fake, open };
+}
+
+export async function fixture(t: TestContext) {
+  return fauxSession(await workspace(t));
+}
+
+// Only for serial storage tests. CLI children get an isolated environment instead.
+export async function withHome<T>(cwd: string, action: () => Promise<T>) {
+  const old = process.env.WU_HOME;
+  process.env.WU_HOME = cwd;
+  try {
+    return await action();
+  } finally {
+    if (old === undefined) delete process.env.WU_HOME;
+    else process.env.WU_HOME = old;
+  }
+}
+
+export const cli = join(import.meta.dirname, "../dist/cli.js");
+
+export function childEnv(cwd: string) {
+  return { HOME: cwd, PI_CODING_AGENT_DIR: cwd, WU_HOME: cwd };
+}
+
+export function runCli(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}) {
+  const result = spawnSync(process.execPath, [cli, ...args], {
+    cwd,
+    env: { ...childEnv(cwd), ...env },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+export async function crash(cwd: string, file: string) {
+  const script = join(import.meta.dirname, "crash.ts");
+  const result = spawnSync(process.execPath, [script, cwd, file], {
+    cwd,
+    env: childEnv(cwd),
+    timeout: 6000,
+    encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, "SIGKILL", result.stderr);
+  // Age only the abandoned test lock instead of sleeping for ten seconds.
+  await utimes(file + ".lock", 0, 0);
+}
