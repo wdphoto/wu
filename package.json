@@ -1,0 +1,30 @@
+{
+  "name": "wu",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "wu": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x dist/cli.js",
+    "prepare": "npm run build",
+    "test": "npm run build && node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
+    "proper-lockfile": "4.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/proper-lockfile": "4.1.4",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3"
+  }
+}

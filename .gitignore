@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.kaiju/
+.env
+.env.*
+!.env.example
+.wu/
+auth.json
+*.sqlite*
+.DS_Store

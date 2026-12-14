@@ -1,0 +1,46 @@
+# Wu — 0.0.1 · hello world
+
+A terminal coding agent built to be read. [Tau](https://github.com/huggingface/tau) inspired the teaching approach; [Pi](https://github.com/earendil-works/pi) supplies the terminal, model providers and [Durable runtime](https://github.com/earendil-works/pi/tree/main/packages/durable).
+
+## Try it
+
+Use Node 24+ and npm. `npm ci` installs the pinned packages and builds `dist/cli.js`. Rebuild after changing TypeScript with `npm run build`. For a user-local command on macOS or Linux, put `~/.local/bin` on PATH and link once:
+
+```sh
+mkdir -p ~/.local/bin
+ln -s "$PWD/dist/cli.js" ~/.local/bin/wu
+```
+
+**Run only in trusted directories.** Wu gives the model local file and shell tools with your permissions, without approval prompts or a sandbox. The working directory isn't a security boundary. Project instructions and tool output may be sent to your provider. Session files contain prompts and tool results in plaintext.
+
+Wu uses Pi's OpenAI OAuth login by default. In Pi, run `/login openai` first. Wu reads `auth.json` under `PI_CODING_AGENT_DIR` or `~/.pi/agent` and can refresh that login under a file lock. It never falls back to billing an exported key. For API billing, explicitly set `WU_AUTH=api-key` and provide `OPENAI_API_KEY` instead.
+
+```sh
+wu --help
+wu -p 'Read README.md and explain the project in two sentences.'
+wu -c                   # continue the latest session in this directory
+wu -r                   # choose by number
+wu                      # start fresh
+wu --model gpt-5.4      # new sessions; WU_MODEL also sets this default
+```
+
+Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of account access. `/model ID` changes the current session. `/thinking` lists supported levels; `/thinking high` selects one if available.
+
+## In the terminal
+
+- Enter submits. During work another message queues a follow-up. Escape cancels work; Ctrl+C exits when idle.
+- `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long details show a bounded tail; edit diffs come from the tool, not a second filesystem scan.
+- `/new`, `/resume`, `/earlier`, `/compact`, `/help`, `/quit` manage the conversation. The footer estimates recent context from the last response, not a live token count.
+- After a crash, allow about ten seconds for the writer lock to expire. Use `wu -c` or `wu -r`. Inspect the transcript, then `/continue` to resume pending execution or Escape to abort it. This is not a daemon. Interrupted external effects are not transactional: inspect the actual files before retrying a command.
+
+Wu uses one SQLite file per conversation under `~/.wu/sessions/<project hash>/` (override with `WU_HOME`). A `.title` sidecar holds the beginning of the first prompt for the picker. Empty sessions are hidden. Pi's session history is separate.
+
+## Read the code in stages
+
+1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.mjs`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
+2. **Follow the shell command.** `src/cli.ts` chooses a session via `src/storage.ts`, connects the provider via `src/models.ts` and guarantees close on exit. `src/print.ts` is the shortest path from prompt to output. Look for the difference between a partial snapshot and a text delta.
+3. **Find the agent loop.** `src/session.ts` assembles it rather than implementing it. Durable owns submission, model requests, tool rounds and persistence. Wu installs the coding tools and adds its prompt, cwd and the single `AGENTS.md` in the launch directory. There is no parent search or Pi plugin loader.
+4. **Follow a tool call.** `src/transcript.ts` joins call arguments to their later results by call ID. `src/tui.ts` folds the joined row without changing what the model sees. Durable's watch feeds both old entries and live updates to this view.
+5. **Break it.** `tests/crash.mjs` deliberately kills its own child process mid-generation. Its parent test reopens the database, resumes the turn and checks that an already completed shell command ran once. This does not prove exactly-once execution for commands interrupted before their result was recorded.
+
+Upstream reading: [Durable examples](https://github.com/earendil-works/pi/tree/e5f16d57a36b477ccdb2b3b7f835a511d65628ec/packages/durable/test/examples) 05 (harness), 12 (recovery), 15 (streaming), 25 (coding tools) and 31 (transcript). Wu pins the experimental packages to 1.10.0. Check the installed types before following examples from newer revisions.
