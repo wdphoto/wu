@@ -26,6 +26,27 @@ test("hello world: one recorded turn, no network", async (t) => {
   }
 });
 
+test("malformed tool arguments cannot break transcript rendering", async (t) => {
+  const { open, fake } = await fixture(t);
+  fake.setResponses([
+    reply(fauxToolCall("read", { path: { toString: null } }), { stopReason: "toolUse" }),
+    reply("done"),
+  ]);
+  const session = await open();
+  try {
+    await session.send("read");
+    const transcript = new ConversationTranscript((query, limit, context) =>
+      session.root.entries(query, limit, undefined, context),
+    );
+    const watch = await session.root.watch(ctx);
+    const { output } = rows(transcript.merge(watch.value));
+    await watch.stop();
+    assert.ok(output.some((row) => row.kind === "tool" && row.text.includes("read")));
+  } finally {
+    await session.close();
+  }
+});
+
 test("two projects can run independently", async (t) => {
   const left = await fixture(t);
   const right = await fixture(t);

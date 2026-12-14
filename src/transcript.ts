@@ -36,8 +36,10 @@ export function rows(view: TranscriptView) {
         for (const part of msg.content) {
           if (part.type === "text") output.push({ kind: "answer", text: clean(part.text) });
           if (part.type !== "toolCall") continue;
-          const target = part.arguments.path ?? part.arguments.command ?? "";
-          const label = clean(String(target)).replace(/\s+/g, " ").slice(0, 96);
+          const target = part.arguments?.path ?? part.arguments?.command;
+          const label = clean(typeof target === "string" ? target : "")
+            .replace(/\s+/g, " ")
+            .slice(0, 96);
           const row: Row = { kind: "tool", text: part.name + " " + label };
           tools.set(part.id, row);
           output.push(row);

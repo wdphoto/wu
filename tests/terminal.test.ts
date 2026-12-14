@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir } from "node:fs/promises";
 import test from "node:test";
 import { join } from "node:path";
-import { cli, workspace } from "./fixtures.ts";
+import { cli, workspace, fauxSession } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
 // Pi enables bracketed paste on entry and restores the terminal on exit. These
@@ -30,6 +30,96 @@ test("CLI redraws on resize, switches sessions and restores the terminal", async
     tty.write("/quit\r");
     await expect(leave);
   });
+});
+
+for (const [signal, code] of [
+  ["SIGTERM", 143],
+  ["SIGINT", 130],
+] as const) {
+  test(signal + " restores terminal modes and leaves active work recoverable", async (t) => {
+    const cwd = await workspace(t);
+    await runTerminal(
+      cwd,
+      join(import.meta.dirname, "interactive.ts"),
+      {},
+      async (tty, expect) => {
+        await expect("faux-1");
+        tty.write("wait for signal\r");
+        await expect("[provider started]");
+        process.kill(tty.pid, signal);
+        await expect(leave);
+        await expect("[cooked]");
+      },
+      [],
+      code,
+    );
+    const reopened = await fauxSession(cwd).open();
+    try {
+      assert.match(reopened.recovery ?? "", /Interrupted work/);
+      await reopened.abort();
+    } finally {
+      await reopened.close();
+    }
+  });
+}
+
+test("a deferred widget failure takes the normal shutdown path", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FAIL_DRAW: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("trigger\r");
+      await expect(leave);
+      await expect("broken markdown");
+      await expect("[cooked]");
+    },
+    [],
+    1,
+  );
+  const session = await fauxSession(cwd).open();
+  await session.close();
+});
+
+test("a second process signal cannot cut off the session close", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { GATE_CLOSE: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      process.kill(tty.pid, "SIGTERM");
+      await expect("[closing]");
+      process.kill(tty.pid, "SIGINT");
+      tty.write("finish\r");
+      await expect("[closed]");
+    },
+    [],
+    143,
+  );
+});
+
+test("listener failure restores the terminal, reports the cause and releases the lock", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FAIL_WATCH: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("trigger\r");
+      await expect(leave);
+      await expect("broken observer");
+      await expect("[cooked]");
+    },
+    [],
+    1,
+  );
+  const session = await fauxSession(cwd).open();
+  await session.close();
 });
 
 // Both sessions are blank, so neither appears in the picker.

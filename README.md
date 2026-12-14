@@ -36,6 +36,7 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 
 ## In the terminal
 
+- Sending SIGINT or SIGTERM to the process closes Wu and preserves unfinished work for review. A keyboard Ctrl+C in the editor is different.
 - Enter submits. During work another message queues a follow-up. Escape cancels work; Ctrl+C exits when idle.
 - `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long details show a bounded tail; edit diffs come from the tool, not a second filesystem scan.
 - Durable summarizes older turns as context fills. Use `/compact` to request a summary sooner. Recent turns stay verbatim; if there’s too little history, Wu reports “Nothing to compact”. During a turn, the summary waits for a turn boundary. A summary changes what the model sees, not the saved history. Look for “Summary:” in the transcript and failures in the footer.
@@ -70,9 +71,9 @@ Node 24 runs the TypeScript tests directly. They import the same `dist/` modules
 ## Read the code in stages
 
 1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.ts`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
-2. **Follow the shell command.** `src/cli.ts` chooses a session via `src/storage.ts` (read-only previews and writer ownership), loads the local provider catalog via `src/models.ts` and guarantees close on exit. `src/print.ts` is the shortest path from prompt to output. Look for the difference between a partial snapshot and a text delta.
+2. **Follow the shell command.** `src/cli.ts` chooses a session via `src/storage.ts` (read-only previews and writer ownership), loads the local provider catalog via `src/models.ts` and hands the session to the selected frontend. The CLI closes print sessions; the interactive frontend keeps signal handlers installed through session close. `src/print.ts` is the shortest path from prompt to output. Look for the difference between a partial snapshot and a text delta.
 3. **Find the agent loop.** `src/session.ts` assembles it rather than implementing it. Durable owns submission, model requests, tool rounds and persistence. `src/recovery.ts` inspects unfinished tasks and submissions before enabling scheduling. Notice why discard marks them before calling `abort()`. Wu configures the Bash environment, installs the coding tools and adds its prompt, cwd and the single `AGENTS.md` in the launch directory. There is no parent search or Pi plugin loader.
-4. **Follow a tool call.** `src/transcript.ts` joins call arguments to their later results by call ID. `src/tui.ts` folds the joined row without changing what the model sees. Durable's watch feeds both old entries and live updates to this view.
+4. **Follow a tool call.** `src/transcript.ts` joins call arguments to their later results by call ID. `src/screen.ts` draws those rows and the status line. `src/tui.ts` handles keys and commands, merges watch updates and restores the terminal on exit.
 5. **Break it.** `tests/crash.ts` kills the fixture process at known boundaries. Compare the completed command in `tests/session.test.ts` with the crash between a shell effect and its recorded result in `tests/recovery.test.ts`. Notice why the saved task checkpoint matters more than the latest progress display.
 
 Upstream reading: [Durable examples](https://github.com/earendil-works/pi/tree/e5f16d57a36b477ccdb2b3b7f835a511d65628ec/packages/durable/test/examples) 05 (harness), 12 (recovery), 15 (streaming), 25 (coding tools) and 31 (transcript). Wu pins the experimental packages to 1.10.0. Check the installed types before following examples from newer revisions.

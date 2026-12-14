@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
+import { Markdown } from "@earendil-works/pi-tui";
 import { interactive } from "../dist/tui.js";
 import { fauxSession } from "./fixtures.ts";
 
@@ -21,11 +22,39 @@ fake.setResponses([
 ]);
 
 const session = await open();
+if (process.env.FAIL_WATCH) {
+  const start = session.watch.start.bind(session.watch);
+  session.watch.start = () =>
+    start(async () => {
+      throw Error("broken observer");
+    });
+}
+if (process.env.FAIL_DRAW) {
+  fake.setResponses([reply("paint me")]);
+  Markdown.prototype.render = () => {
+    throw Error("broken markdown");
+  };
+}
+if (process.env.GATE_CLOSE) {
+  const close = session.close;
+  session.close = async () => {
+    process.stderr.write("[closing]");
+    process.stdin.resume();
+    await once(process.stdin, "data");
+    process.stdin.pause();
+    await close();
+    process.stderr.write("[closed]");
+  };
+}
 if (session.recovery)
   fake.setResponses([reply("Finished the command."), reply("Follow-up answered.")]);
 try {
   assert.equal(await interactive(session), "quit");
-  assert.equal(process.stdin.isRaw, false);
+} catch (error) {
+  if (!process.env.FAIL_WATCH && !process.env.FAIL_DRAW) throw error;
+  process.stderr.write(String(error));
+  process.exitCode = 1;
 } finally {
-  await session.close();
+  assert.equal(process.stdin.isRaw, false);
+  process.stderr.write("[cooked]");
 }

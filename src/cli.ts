@@ -78,21 +78,19 @@ async function main() {
     if (model && !models.getModel(model.provider, modelId))
       throw Error("Unknown OpenAI model: " + modelId);
     const session = await openSession(target, cwd, models, model, authorize);
-    try {
-      if (values.print) {
-        try {
-          await print(session, values.print);
-        } catch (err) {
-          // A consumer such as head closed stdout. Match shell SIGPIPE status.
-          if (!(err instanceof Error && "code" in err && err.code === "EPIPE")) throw err;
-          process.exitCode = 141;
-        }
-        return;
+    if (values.print) {
+      try {
+        await print(session, values.print);
+      } catch (err) {
+        // A consumer such as head closed stdout. Match shell SIGPIPE status.
+        if (!(err instanceof Error && "code" in err && err.code === "EPIPE")) throw err;
+        process.exitCode = 141;
+      } finally {
+        await session.close();
       }
-      mode = await interactive(session);
-    } finally {
-      await session.close();
+      return;
     }
+    mode = await interactive(session);
   }
 }
 

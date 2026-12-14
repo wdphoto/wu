@@ -1,41 +1,12 @@
 /** The terminal is a view, not a second conversation. Durable's watch supplies
  * both startup history and live updates. Only presentation choices live here. */
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { ConversationTranscript, type AgentState } from "@earendil-works/pi-durable";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
-import {
-  Editor,
-  Markdown,
-  ProcessTerminal,
-  Text,
-  TuiMainScreen,
-  Container,
-  matchesKey,
-} from "@earendil-works/pi-tui";
-import { type CodingSession, hasQueuedWrite, live, textOf } from "./session.js";
-import { rows, clean } from "./transcript.js";
+import { matchesKey } from "@earendil-works/pi-tui";
+import { type CodingSession, hasQueuedWrite, live } from "./session.js";
+import { screen } from "./screen.js";
 
-const style = (code: number) => (s: string) => "\x1b[" + code + "m" + s + "\x1b[0m";
-const dim = style(2),
-  accent = style(36),
-  bold = style(1),
-  plain = (s: string) => s;
-const theme = {
-  heading: bold,
-  bold,
-  italic: style(3),
-  underline: style(4),
-  strikethrough: style(9),
-  link: accent,
-  linkUrl: dim,
-  code: accent,
-  codeBlock: plain,
-  codeBlockBorder: dim,
-  quote: dim,
-  quoteBorder: dim,
-  hr: dim,
-  listBullet: dim,
-};
 const help =
   "/new · /continue · /resume · /model [id] · /thinking [level] · /compact · /earlier · /fold N · Ctrl+O all tools · Esc abort · /quit";
 export type Exit = "quit" | "new" | "resume";
@@ -46,6 +17,33 @@ const exitCommands = new Map<string, Exit>([
 ]);
 
 export async function interactive(session: CodingSession): Promise<Exit> {
+  const exit = Promise.withResolvers<Exit>();
+  let shuttingDown = false;
+  // Process signals close the session rather than invoking the editor's
+  // Ctrl+C shortcut. Protect both terminal restoration and Durable close.
+  function shutdown(signal: NodeJS.Signals) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    process.exitCode = signal === "SIGINT" ? 130 : 143;
+    exit.resolve("quit");
+  }
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  try {
+    let next: Exit;
+    try {
+      next = await edit(session, exit);
+    } finally {
+      await session.close();
+    }
+    return shuttingDown ? "quit" : next;
+  } finally {
+    process.off("SIGINT", shutdown);
+    process.off("SIGTERM", shutdown);
+  }
+}
+
+async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
   const { root, watch, models } = session;
   const transcript = new ConversationTranscript((query, limit, context) =>
     root.entries(query, limit, undefined, context),
@@ -55,85 +53,21 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     expandAll = false;
   const toggled = new Set<number>();
   const running = new Set<Promise<void>>();
-  const terminal = new ProcessTerminal();
-  const ui = new TuiMainScreen(terminal);
-  const body = new Container();
-  const status = new Text("", 1, 0);
-  const editor = new Editor(ui, {
-    borderColor: dim,
-    selectList: {
-      selectedPrefix: accent,
-      selectedText: bold,
-      description: dim,
-      scrollInfo: dim,
-      noMatch: dim,
-    },
-  });
-  ui.addChild(new Text(bold("wu") + dim("  " + clean(process.cwd())), 1, 0));
-  ui.addChild(body);
-  ui.addChild(editor);
-  ui.addChild(status);
-  ui.setFocus(editor);
-
+  const { ui, editor, render: paint } = screen(session, exit.reject);
+  let stopped = false;
   function render() {
-    body.clear();
-    let index = 0;
-    const { output, tokens } = rows(view);
-    for (const row of output) {
-      if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
-      else if (row.kind === "tool") {
-        const open = expandAll !== toggled.has(++index);
-        const label = (open ? "⌄ " : "› ") + index + "  " + row.text;
-        body.addChild(new Text(row.failed ? style(31)(label) : dim(label), 1, 0));
-        if (open && row.details) body.addChild(new Text(row.details, 4, 0));
-      } else
-        body.addChild(new Text(row.kind === "user" ? bold("› " + row.text) : dim(row.text), 1, 1));
+    if (stopped) return;
+    try {
+      paint(view, note, expandAll, toggled, running.size);
+    } catch (error) {
+      exit.reject(error);
     }
-    for (const item of session.queued ?? []) {
-      if (item.mode !== "write")
-        body.addChild(new Text(dim("Queued: " + clean(textOf(item.content))), 1, 1));
-    }
-    const agent = view.docs["pi.agent"] as AgentState;
-    const ref = agent.model;
-    const model = ref && models.getModel(ref.provider, ref.modelId);
-    const state = live(view);
-    const queued = running.size > 1 && state.run ? running.size - 1 + " queued" : "";
-    const activity =
-      session.recovery ??
-      (state.generation?.retry
-        ? "Retrying…"
-        : state.run
-          ? "Working · Esc to stop"
-          : state.compactions?.length
-            ? "Compacting…"
-            : state.runFailure?.reason);
-    const usage =
-      model && tokens ? "~" + Math.ceil((tokens / model.contextWindow) * 100) + "% context" : "";
-    status.setText(
-      dim(
-        [
-          ref?.modelId,
-          agent.thinkingLevel,
-          usage,
-          activity,
-          queued,
-          hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
-          state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
-          session.warning,
-          clean(note),
-        ]
-          .filter(Boolean)
-          .join("  ·  "),
-      ),
-    );
-    ui.requestRender();
   }
 
   function busy() {
     const state = live(view);
     return state.run || state.compactions?.length || hasQueuedWrite(view.docs["pi.inbox"]);
   }
-  const exit = Promise.withResolvers<Exit>();
   async function submit(text: string) {
     note = "";
     const [cmd, arg] = text.split(/\s+/, 2);
@@ -226,17 +160,24 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     } else return;
     return { consume: true };
   });
-  watch.start(async (call) => {
-    if (call.kind === "value") {
-      view = transcript.merge(call.value);
-      render();
-    } else exit.reject(Error("Conversation watch ended"));
-  });
   try {
+    watch.start(async (call) => {
+      if (call.kind === "failed") exit.reject(call.error);
+      else {
+        view = transcript.merge(call.value);
+        render();
+      }
+    });
+    // A thrown listener ends a Chord watch without another callback.
+    void watch.closed.then((end) => {
+      if (!stopped)
+        exit.reject("error" in end ? end.error : Error("Conversation watch " + end.kind));
+    });
     ui.start();
     render();
     return await exit.promise;
   } finally {
+    stopped = true;
     ui.stop();
   }
 }

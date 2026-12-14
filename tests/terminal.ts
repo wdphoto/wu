@@ -13,6 +13,7 @@ export async function runTerminal(
   env: NodeJS.ProcessEnv,
   interact: (tty: IPty, expect: Expect) => Promise<void>,
   args: string[] = [],
+  expectedCode = 0,
 ) {
   const tty = spawn(process.execPath, [script, ...args], {
     cwd,
@@ -57,7 +58,7 @@ export async function runTerminal(
   try {
     await interact(tty, expect);
     await waitFor(() => !!exit, "clean shutdown");
-    assert.equal(exit?.exitCode, 0);
+    assert.equal(exit?.exitCode, expectedCode);
     assert.ok(!exit?.signal);
   } finally {
     if (!exit) {
