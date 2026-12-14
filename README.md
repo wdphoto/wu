@@ -66,7 +66,13 @@ Use Node 24+ and run `npm ci` in the checkout. No model login is needed for thes
 
 Node 24 runs the TypeScript tests directly. They import the same `dist/` modules as the CLI. `tests/fixtures.ts` gives each test a temporary project and a separate model queue. `tests/gates.ts` pauses work at known boundaries so a test can reproduce a race without guessing a delay.
 
-`tests/terminal.test.ts` drives a real pseudo-terminal (PTY). It uses `@lydell/node-pty`'s prebuilt binaries, so keep optional dependencies enabled and allow PTY access. Tested on macOS arm64; Linux binaries are available but unverified. Test children preload `tests/offline.ts` to reject provider fetches. The CLI test sends only local commands; `tests/interactive.ts` uses a faux provider to test Escape mid-request.
+`tests/terminal.test.ts` drives a real pseudo-terminal (PTY). It uses `@lydell/node-pty`'s prebuilt binaries, so keep optional dependencies enabled and allow PTY access. Tested on macOS arm64; Linux binaries are available but unverified. Test children preload `tests/offline.ts` to reject provider fetches. Most CLI tests send only local commands. `tests/interactive.ts` uses a faux provider to test Escape mid-request. The print and walkthrough tests preload `tests/responses.ts` instead of the fetch blocker to feed offline Responses events through the real OpenAI decoder.
+
+### Hello-world walkthrough
+
+After `npm ci`, run `node --test tests/dogfood.test.ts`. It starts the built CLI in a temporary project with a misspelled greeting and a failing Node test. At 58 columns it reads the file, reproduces the failure, edits the greeting and expands the failed check and edit diff. A second prompt reruns the check. The test widens the terminal to 136 columns, quits, checks the actual file and test result independently, then continues with `wu -c` and `wu -c -p`.
+
+The replies and tool requests are scripted; the shell, file edits, terminal and SQLite sessions are real. This checks the workflow, not model judgment, live authentication or provider availability. Compared with stock Pi, Wu is intentionally narrower: OpenAI only, no in-app login or refresh, four built-in tools, no plugin loader, and only the launch directory’s `AGENTS.md`. Use Pi for other providers, extensions or layered project instructions.
 
 ## Read the code in stages
 

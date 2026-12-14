@@ -1,3 +1,21 @@
+// Script tool requests on the provider side. Wu still has to admit,
+// execute and persist each one before requesting the next response.
+const check = {
+  name: "bash",
+  arguments: { command: "node --test --test-reporter=tap hello.test.mjs" },
+};
+const walkthrough = [
+  { name: "read", arguments: { path: "hello.mjs" } },
+  check,
+  {
+    name: "edit",
+    arguments: { path: "hello.mjs", edits: [{ oldText: '"helo"', newText: '"hello"' }] },
+  },
+  "Edited the greeting.",
+  check,
+  "Verified locally.",
+];
+let next = 0;
 /** Offline Responses stream for the actual CLI, including pi-ai's decoder. */
 globalThis.fetch = async (_url, init) => {
   const item = { type: "message", id: "msg_1", role: "assistant", content: [] };
@@ -7,9 +25,27 @@ globalThis.fetch = async (_url, init) => {
         const data = JSON.stringify({ type, output_index: 0, ...fields });
         controller.enqueue(Buffer.from(`event: ${type}\ndata: ${data}\n\n`));
       }
+      const step = process.env.DOGFOOD ? walkthrough[next++] : "Hello";
+      if (!step) throw Error("Unexpected extra provider request");
+      if (typeof step !== "string") {
+        const tool = {
+          type: "function_call",
+          id: "fc_" + next,
+          call_id: "call_" + next,
+          name: step.name,
+        };
+        emit("response.output_item.added", { item: { ...tool, arguments: "" } });
+        emit("response.output_item.done", {
+          item: { ...tool, arguments: JSON.stringify(step.arguments) },
+        });
+        emit("response.completed", { response: { status: "completed", output: [] } });
+        controller.close();
+        return;
+      }
+      const answer = step;
       emit("response.output_item.added", { item });
       emit("response.output_text.delta", {
-        delta: process.env.LARGE_RESPONSE ? "x".repeat(2 ** 20) : "Hello",
+        delta: process.env.LARGE_RESPONSE ? "x".repeat(2 ** 20) : answer,
       });
       if (process.env.HOLD_STREAM) {
         // Stay in flight until the parent closes its reader and Wu aborts.
@@ -25,7 +61,7 @@ globalThis.fetch = async (_url, init) => {
         return;
       }
       emit("response.output_item.done", {
-        item: { ...item, content: [{ type: "output_text", text: "Hello" }] },
+        item: { ...item, content: [{ type: "output_text", text: answer }] },
       });
       emit("response.completed", { response: { status: "completed", output: [] } });
       controller.close();
