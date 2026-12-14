@@ -39,6 +39,11 @@ const theme = {
 const help =
   "/new · /continue · /resume · /model [id] · /thinking [level] · /compact · /earlier · /fold N · Ctrl+O all tools · Esc abort · /quit";
 export type Exit = "quit" | "new" | "resume";
+const exitCommands = new Map<string, Exit>([
+  ["/quit", "quit"],
+  ["/new", "new"],
+  ["/resume", "resume"],
+]);
 
 export async function interactive(session: CodingSession): Promise<Exit> {
   const { root, watch, models } = session;
@@ -114,13 +119,16 @@ export async function interactive(session: CodingSession): Promise<Exit> {
   const exit = Promise.withResolvers<Exit>();
   async function submit(text: string) {
     note = "";
-    const [cmd, arg] = text.split(/\s+/);
-    if (cmd === "/quit" || cmd === "/new" || cmd === "/resume") {
+    const [cmd, arg] = text.split(/\s+/, 2);
+    if (!cmd) return;
+    const next = exitCommands.get(cmd);
+    const foldIndex = cmd === "/fold" ? Number(arg) : 0;
+    if (next) {
       if (running.size > 1 || (!pending && live(view).run)) throw Error("Esc to stop work first");
-      exit.resolve(cmd.slice(1) as Exit);
+      exit.resolve(next);
     } else if (cmd === "/help") note = help;
-    else if (cmd === "/fold" && Number(arg) > 0) {
-      if (!toggled.delete(+arg)) toggled.add(+arg);
+    else if (foldIndex > 0) {
+      if (!toggled.delete(foldIndex)) toggled.add(foldIndex);
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);

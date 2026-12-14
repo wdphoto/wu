@@ -66,8 +66,9 @@ async function main() {
         }
         if (!choice) return;
       }
-      if (!sessions[choice - 1]) throw Error("No such session");
-      file = sessions[choice - 1].file;
+      const selected = sessions[choice - 1];
+      if (!selected) throw Error("No such session");
+      file = selected.file;
     }
     // Reopening uses the saved agent, even when today's default is invalid.
     const model = mode === "new" ? { provider: "openai", modelId } : undefined;
