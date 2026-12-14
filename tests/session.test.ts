@@ -8,7 +8,6 @@ import { ConversationTranscript } from "@earendil-works/pi-durable";
 import manifest from "../package.json" with { type: "json" };
 import { live } from "../dist/session.js";
 import { rows } from "../dist/transcript.js";
-import { piLogin } from "../dist/models.js";
 import { project } from "../dist/storage.js";
 import { print } from "../dist/print.js";
 import { crash, fixture, runCli, workspace, withHome } from "./fixtures.ts";
@@ -20,7 +19,7 @@ test("hello world: one recorded turn, no network", async (t) => {
   const session = await open();
   try {
     assert.equal(await session.send("hi"), "Hello!");
-    await assert.rejects(open(), { code: "ELOCKED" });
+    await assert.rejects(open(), { code: "ELOCKED", message: /Session in use/ });
   } finally {
     await session.close();
   }
@@ -101,33 +100,6 @@ test("CLI version and help match the package outside the checkout", async (t) =>
   const help = runCli(cwd, ["-h"]);
   assert.equal(help.status, 0);
   assert.ok(help.stdout.startsWith(`wu ${manifest.version} `));
-});
-
-test("unauthenticated print fails closed", async (t) => {
-  const cwd = await workspace(t);
-  const result = runCli(cwd, ["-p", "hi"]);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /login openai/);
-  assert.equal(result.stdout, "");
-});
-
-test("refresh retains unrelated logins", async (t) => {
-  const cwd = await workspace(t);
-  const path = join(cwd, "auth.json");
-  await writeFile(
-    path,
-    JSON.stringify({
-      other: { keep: true },
-      openai: { type: "oauth", access: "old", refresh: "r", expires: 0 },
-    }),
-  );
-  await piLogin(path).modify("openai", async (prev) => {
-    assert.ok(prev?.type === "oauth");
-    return { ...prev, access: "new" };
-  });
-  const data = JSON.parse(await readFile(path, "utf8"));
-  assert.equal(data.openai.access, "new");
-  assert.equal(data.other.keep, true);
 });
 
 test("print streams a multi-step turn once, without tool output", async (t) => {

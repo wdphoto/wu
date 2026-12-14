@@ -16,7 +16,24 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { CodingTools } from "@earendil-works/pi-durable/tools";
+import {
+  createBashTool,
+  createEditTool,
+  createReadTool,
+  createWriteTool,
+} from "@earendil-works/pi-durable/tools";
+
+// An overlay on process.env would still expose keys and Bash startup hooks.
+// Give commands a small working environment without changing provider auth.
+const bash = createBashTool({
+  prepare(execution) {
+    execution.inheritEnv = false;
+    for (const name of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ"]) {
+      const value = process.env[name];
+      if (value !== undefined) execution.env[name] = value;
+    }
+  },
+});
 
 export const live = (view: Pick<ConversationView, "docs">) =>
   (view.docs["pi.live"] ?? {}) as LiveState;
@@ -32,7 +49,12 @@ export async function openSession(
     return "";
   });
   const registry = createRegistry();
-  registry.install(CodingTools);
+  registry.install(
+    defineExtension({
+      name: "coding-tools",
+      tools: [createReadTool(), createWriteTool(), createEditTool(), bash],
+    }),
+  );
   registry.install(
     defineExtension({
       name: "wu",
@@ -50,7 +72,14 @@ export async function openSession(
   );
 
   // SQLite coordinates database writes, not two independent agent schedulers.
-  const unlock = await lockfile.lock(file, { realpath: false, stale: 10000 });
+  const unlock = await lockfile
+    .lock(file, { realpath: false, stale: 10000 })
+    .catch((err: unknown) => {
+      if (err instanceof Error && "code" in err && err.code === "ELOCKED") {
+        err.message = "Session in use; close the other writer or retry in 10s.";
+      }
+      throw err;
+    });
   try {
     const storage = await openNodeSqliteStorage(file);
 

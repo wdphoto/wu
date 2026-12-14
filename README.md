@@ -2,7 +2,7 @@
 
 A terminal coding agent built to be read. [Tau](https://github.com/huggingface/tau) inspired the teaching approach; [Pi](https://github.com/earendil-works/pi) supplies the terminal, model providers and [Durable runtime](https://github.com/earendil-works/pi/tree/main/packages/durable).
 
-**Prototype for offline development.** Start with [the offline checks](#development). Don't use a real Pi login or API key yet. Concurrent refresh can overwrite Pi login changes, shell tools inherit environment secrets, and interrupted sessions can be misidentified. The commands below describe the interface under development.
+**Prototype for offline development.** Start with [the offline checks](#development). Don't use a real Pi login or API key yet. Interrupted sessions can still be misidentified. The commands below describe the interface under development.
 
 ## CLI reference
 
@@ -15,7 +15,9 @@ ln -s "$PWD/dist/cli.js" ~/.local/bin/wu
 
 **Run only in trusted directories.** Wu gives the model local file and shell tools with your permissions, without approval prompts or a sandbox. The working directory isn't a security boundary. Project instructions and tool output may be sent to your provider. Session files contain prompts and tool results in plaintext.
 
-Wu uses Pi's OpenAI OAuth login by default. In Pi, run `/login openai` first. Wu reads `auth.json` under `PI_CODING_AGENT_DIR` or `~/.pi/agent` and can refresh that login under a file lock. It never falls back to billing an exported key. For API billing, explicitly set `WU_AUTH=api-key` and provide `OPENAI_API_KEY` instead.
+Wu uses Pi's OpenAI OAuth login by default. It reads `auth.json` under `PI_CODING_AGENT_DIR` or `~/.pi/agent` but never refreshes or writes the login. If the login is missing, invalid or within five minutes of expiry, run `/login openai` in Pi and retry Wu. Wu never falls back to billing an exported key. For API billing, explicitly set `WU_AUTH=api-key` and provide `OPENAI_API_KEY` instead.
+
+Bash inherits only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR` and `TZ` from Wu. This keeps exported provider keys out of ordinary command environments in either mode. It doesn't prevent tools from reading credential files or running programs that load their own secrets.
 
 ```sh
 wu --help
@@ -53,7 +55,7 @@ Node 24 runs the TypeScript tests directly. They import the same `dist/` modules
 
 1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.ts`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
 2. **Follow the shell command.** `src/cli.ts` chooses a session via `src/storage.ts`, connects the provider via `src/models.ts` and guarantees close on exit. `src/print.ts` is the shortest path from prompt to output. Look for the difference between a partial snapshot and a text delta.
-3. **Find the agent loop.** `src/session.ts` assembles it rather than implementing it. Durable owns submission, model requests, tool rounds and persistence. Wu installs the coding tools and adds its prompt, cwd and the single `AGENTS.md` in the launch directory. There is no parent search or Pi plugin loader.
+3. **Find the agent loop.** `src/session.ts` assembles it rather than implementing it. Durable owns submission, model requests, tool rounds and persistence. Wu configures the Bash environment, installs the coding tools and adds its prompt, cwd and the single `AGENTS.md` in the launch directory. There is no parent search or Pi plugin loader.
 4. **Follow a tool call.** `src/transcript.ts` joins call arguments to their later results by call ID. `src/tui.ts` folds the joined row without changing what the model sees. Durable's watch feeds both old entries and live updates to this view.
 5. **Break it.** `tests/crash.ts` deliberately kills its own child process mid-generation. Its parent test reopens the database, resumes the turn and checks that an already completed shell command ran once. This does not prove exactly-once execution for commands interrupted before their result was recorded.
 

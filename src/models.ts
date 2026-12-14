@@ -1,57 +1,62 @@
-/** Wu delegates OAuth refresh to pi-ai. This adapter only owns file access.
- * Pi rotates refresh tokens, so the read, refresh and replacement must all
- * share Pi's auth.json lock. Never copy credentials into a session. */
-import { readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+/** Pi owns its login. Even starting a refresh can invalidate Pi's token,
+ * so refuse the callback itself, not just the write that follows it. */
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import lockfile from "proper-lockfile";
-import type { CredentialStore, Credential } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
+import type { CredentialStore } from "@earendil-works/pi-ai";
+import { createModels, ModelsError } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Reject empty tokens, whitespace and characters unsafe in an HTTP header.
+function token(value: unknown): value is string {
+  return typeof value === "string" && /^[!-~]+$/.test(value);
+}
+
 export function piLogin(path: string): CredentialStore {
-  async function load() {
-    const raw = await readFile(path, "utf8");
-    try {
-      const data = JSON.parse(raw);
-      if (!data || Array.isArray(data) || typeof data !== "object") throw Error();
-      return data as Record<string, Credential>;
-    } catch {
-      throw Error("Cannot read Pi credentials. Check auth.json in Pi.");
-    }
-  }
   return {
     async read(id) {
       if (id !== "openai") return;
+      let data: unknown;
       try {
-        const entry = (await load()).openai;
-        return entry?.type === "oauth" ? entry : undefined;
+        data = JSON.parse(await readFile(path, "utf8"));
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        if (record(err) && err.code === "ENOENT") return;
+        // JSON errors can quote tokens. pi-ai includes causes in its diagnostics.
+        if (err instanceof SyntaxError) {
+          throw Error(
+            "Invalid Pi auth.json. Retry after Pi finishes saving, or run /login openai in Pi.",
+          );
+        }
+        throw Error("Cannot read Pi credentials. Check auth.json in Pi.");
       }
+      if (!record(data)) throw Error("Invalid Pi auth.json. Run /login openai in Pi.");
+      const entry = data.openai;
+      if (!record(entry) || entry.type !== "oauth") return;
+      const { access, refresh, expires } = entry;
+      if (
+        !token(access) ||
+        // pi-ai treats sk- credentials as API billing even in an OAuth record.
+        access.startsWith("sk-") ||
+        !token(refresh) ||
+        typeof expires !== "number" ||
+        !Number.isSafeInteger(expires)
+      ) {
+        throw Error("Invalid OpenAI login. Run /login openai in Pi.");
+      }
+      return { type: "oauth", access, refresh, expires };
     },
     async list() {
       return (await this.read("openai")) ? [{ providerId: "openai", type: "oauth" }] : [];
     },
-    async modify(id, refresh) {
-      if (id !== "openai") throw Error("Only OpenAI login is supported");
-      const file = await realpath(path);
-      const release = await lockfile.lock(file, { stale: 30000, retries: 5 });
-      const tmp = file + "." + randomUUID();
-      try {
-        const data = await load();
-        if (data.openai?.type !== "oauth") throw Error("Log in again via Pi");
-        const next = await refresh(data.openai);
-        if (next) {
-          data.openai = next;
-          await writeFile(tmp, JSON.stringify(data, null, 2), { flag: "wx", mode: 0o600 });
-          await rename(tmp, file);
-        }
-        return data.openai;
-      } finally {
-        await rm(tmp, { force: true }).finally(release);
-      }
+    async modify() {
+      throw new ModelsError(
+        "oauth",
+        "OpenAI login needs renewal. Run /login openai in Pi, then retry Wu.",
+      );
     },
     async delete() {
       throw Error("Manage your login in Pi");
@@ -60,20 +65,20 @@ export function piLogin(path: string): CredentialStore {
 }
 
 export async function connect() {
-  const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-  const credentials = piLogin(join(dir, "auth.json"));
   const provider = openaiProvider();
   // An exported key may bill a different account. Never silently fall back.
   if (process.env.WU_AUTH === "api-key") {
-    if (!process.env.OPENAI_API_KEY) throw Error("Set OPENAI_API_KEY for WU_AUTH=api-key");
+    if (!token(process.env.OPENAI_API_KEY)) throw Error("Set OPENAI_API_KEY for WU_AUTH=api-key");
     const models = createModels();
     models.setProvider(provider);
     return models;
   }
-  if (!(await credentials.read("openai"))) {
+  const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  const models = createModels({ credentials: piLogin(join(dir, "auth.json")) });
+  models.setProvider({ ...provider, auth: { oauth: provider.auth.oauth } });
+  // Use pi-ai's request-time refresh threshold at startup too, before opening a session.
+  if (!(await models.getAuth("openai"))) {
     throw Error("Run /login openai in Pi, or explicitly set WU_AUTH=api-key and OPENAI_API_KEY.");
   }
-  const models = createModels({ credentials });
-  models.setProvider({ ...provider, auth: { oauth: provider.auth.oauth } });
   return models;
 }

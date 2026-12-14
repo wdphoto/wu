@@ -86,13 +86,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(
-    "wu:",
-    clean(
-      err.code === "ELOCKED"
-        ? "Session in use; close the other writer or retry in 10s."
-        : (err.message ?? String(err)),
-    ),
-  );
+  console.error("wu:", clean(err.message ?? String(err)));
   process.exitCode = 1;
 });
