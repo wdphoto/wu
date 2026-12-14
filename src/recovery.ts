@@ -43,6 +43,13 @@ export async function inspectRecovery(harness: Harness, root: Conversation, live
   const description = describe(snapshot, live, cancelling);
   const inbox = pending ? await harness.snapshot(InboxDoc, root.id, ctx) : undefined;
 
+  async function withdrawWrites() {
+    const current = await harness.snapshot(InboxDoc, root.id, ctx);
+    for (const item of current?.items ?? []) {
+      if (item.mode === "write") await harness.abortSubmission(item.id, ctx);
+    }
+  }
+
   function status() {
     return (cancelling ? "Cancellation pending: " : "Interrupted work: ") + description;
   }
@@ -66,7 +73,14 @@ export async function inspectRecovery(harness: Harness, root: Conversation, live
       pending = false;
     },
     async abort() {
-      if (!pending) return root.abort(ctx);
+      if (!pending) {
+        // Durable aborts inputs but preserves writes. Withdraw queued summaries
+        // first so their waiters aren't stranded without another turn boundary.
+        await withdrawWrites();
+        await root.abort(ctx, { background: true });
+        // A summary could finish between the snapshot and the abort mark.
+        return withdrawWrites();
+      }
       cancelling = true;
       // Conversation.abort() enables scheduling *before* marking its scope.
       // Mark every task and withdraw queued follow-ups while still paused.

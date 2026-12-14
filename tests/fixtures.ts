@@ -16,9 +16,9 @@ export async function workspace(t: TestContext) {
   return realpath(dir);
 }
 
-export function fauxSession(cwd: string, file = join(cwd, "test.sqlite")) {
+export function fauxSession(cwd: string, file = join(cwd, "test.sqlite"), contextWindow = 128000) {
   const models = createModels();
-  const fake = fauxProvider();
+  const fake = fauxProvider({ models: [{ id: "faux-1", contextWindow }] });
   models.setProvider(fake.provider);
   const open = (authorize?: () => Promise<void>) =>
     openSession(file, cwd, models, { provider: "faux", modelId: "faux-1" }, authorize);
@@ -70,6 +70,9 @@ export async function crash(
     | "generation"
     | "tool"
     | "compact"
+    | "manual"
+    | "background"
+    | "write"
     | "prompt"
     | "effect"
     | "discard"

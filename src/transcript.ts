@@ -1,7 +1,7 @@
 /** Translate Durable entries into presentation rows. A tool's arguments and
  * result arrive separately; matching their IDs gives us one foldable row. */
 import { stripVTControlCharacters } from "node:util";
-import { ToolResultEntry, type TranscriptView } from "@earendil-works/pi-durable";
+import { CompactionEntry, ToolResultEntry, type TranscriptView } from "@earendil-works/pi-durable";
 import { live, textOf } from "./session.js";
 
 export const clean = (text: string) =>
@@ -25,7 +25,12 @@ export function rows(view: TranscriptView) {
     }
     for (const msg of item.entry.model ?? []) {
       if (msg.role === "user") {
-        output.push({ kind: "user", text: clean(textOf(msg.content)) });
+        const text = clean(textOf(msg.content));
+        output.push(
+          CompactionEntry.is(item.entry)
+            ? { kind: "note", text: "Summary: " + text }
+            : { kind: "user", text },
+        );
       } else if (msg.role === "assistant") {
         tokens = msg.usage.totalTokens;
         for (const part of msg.content) {

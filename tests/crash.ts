@@ -3,7 +3,7 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { live } from "../dist/session.js";
+import { live, hasQueuedWrite } from "../dist/session.js";
 import { fauxSession } from "./fixtures.ts";
 
 function crash(): never {
@@ -29,6 +29,33 @@ if (phase === "tool-aborted") {
     if (call.kind === "value" && live(call.value).run) crash();
   });
   await session.send("pending request");
+} else if (phase === "manual" || phase === "background" || phase === "write") {
+  fake.setResponses([reply("one"), reply("two")]);
+  await session.send("first");
+  await session.send("second");
+  await session.root.configure(
+    { compaction: { keepRecentTokens: 1, backgroundTokens: 128000 - 16384 - 1 } },
+    ctx,
+  );
+  if (phase === "manual") {
+    fake.setResponses([crash]);
+    await session.compact();
+  } else {
+    // Hold the foreground turn open so the background summary must queue a write.
+    const respond = async (context: { messages: unknown[] }) => {
+      if (JSON.stringify(context.messages).includes("<conversation>")) {
+        if (phase === "background") crash();
+        return reply("memo");
+      }
+      return new Promise<never>(() => {});
+    };
+    fake.setResponses([respond, respond]);
+    if (phase === "write")
+      session.watch.start(async (call) => {
+        if (call.kind === "value" && hasQueuedWrite(call.value.docs["pi.inbox"])) crash();
+      });
+    await session.send("third");
+  }
 } else if (phase === "compact") {
   fake.setResponses([reply("done")]);
   await session.send("a finished turn");

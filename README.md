@@ -36,7 +36,8 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 
 - Enter submits. During work another message queues a follow-up. Escape cancels work; Ctrl+C exits when idle.
 - `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long details show a bounded tail; edit diffs come from the tool, not a second filesystem scan.
-- `/new`, `/resume`, `/earlier`, `/compact`, `/help`, `/quit` manage the conversation. The footer estimates recent context from the last response, not a live token count.
+- Durable summarizes older turns as context fills. Use `/compact` to request a summary sooner. Recent turns stay verbatim; if there’s too little history, Wu reports “Nothing to compact”. During a turn, the summary waits for a turn boundary. A summary changes what the model sees, not the saved history. Look for “Summary:” in the transcript and failures in the footer.
+- `/new`, `/resume`, `/earlier`, `/help`, `/quit` manage the conversation. The footer estimates recent context from the last response, not a live token count.
 
 ## After a crash
 

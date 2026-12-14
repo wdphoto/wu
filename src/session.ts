@@ -39,6 +39,16 @@ const bash = createBashTool({
 export const live = (view: Pick<ConversationView, "docs">) =>
   (view.docs["pi.live"] ?? {}) as LiveState;
 
+export function hasQueuedWrite(inbox: unknown) {
+  return (
+    !!inbox &&
+    typeof inbox === "object" &&
+    "items" in inbox &&
+    Array.isArray(inbox.items) &&
+    inbox.items.some((item) => item?.mode === "write")
+  );
+}
+
 async function projectInstructions(cwd: string) {
   const path = join(cwd, "AGENTS.md");
   try {
@@ -159,7 +169,26 @@ export async function openSession(
           return recovery.queued;
         },
         resume: () => admit(async () => recovery.resume(), true),
-        compact: () => admit(() => root.compact("", ctx)),
+        async compact() {
+          const id = await admit(() => root.compact("", ctx));
+          // Neither wait belongs on the admission queue: Escape must still reach Durable.
+          const { outcome } = (await harness.waitForTask(id, ctx)).state;
+          if (outcome.status === "aborted") throw Error("Compaction aborted");
+          if (outcome.status !== "completed")
+            throw Error(
+              "Compaction failed: " +
+                (outcome.status === "orphaned" ? outcome.reason : outcome.error.message),
+            );
+          const { submissionId, entryId } = outcome.result;
+          if (submissionId === undefined)
+            return entryId === undefined ? "Nothing to compact" : "Compacted";
+          // During a turn the summary is a queued write, not yet a transcript entry.
+          const write = await harness.submission(submissionId, ctx);
+          if (!write) throw Error("Missing compaction write");
+          const placed = await write.wait(ctx);
+          if (placed.status !== "done") throw Error("Compaction not placed: " + placed.reason);
+          return "Compacted";
+        },
         abort() {
           generation++;
           return ordered(recovery.abort);

@@ -12,7 +12,7 @@ import {
   Container,
   matchesKey,
 } from "@earendil-works/pi-tui";
-import { type CodingSession, live, textOf } from "./session.js";
+import { type CodingSession, hasQueuedWrite, live, textOf } from "./session.js";
 import { rows, clean } from "./transcript.js";
 
 const style = (code: number) => (s: string) => "\x1b[" + code + "m" + s + "\x1b[0m";
@@ -111,7 +111,17 @@ export async function interactive(session: CodingSession): Promise<Exit> {
       model && tokens ? "~" + Math.ceil((tokens / model.contextWindow) * 100) + "% context" : "";
     status.setText(
       dim(
-        [ref?.modelId, agent.thinkingLevel, usage, activity, queued, session.warning, clean(note)]
+        [
+          ref?.modelId,
+          agent.thinkingLevel,
+          usage,
+          activity,
+          queued,
+          hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
+          state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
+          session.warning,
+          clean(note),
+        ]
           .filter(Boolean)
           .join("  ·  "),
       ),
@@ -119,6 +129,10 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     ui.requestRender();
   }
 
+  function busy() {
+    const state = live(view);
+    return state.run || state.compactions?.length || hasQueuedWrite(view.docs["pi.inbox"]);
+  }
   const exit = Promise.withResolvers<Exit>();
   async function submit(text: string) {
     note = "";
@@ -127,8 +141,7 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     const next = exitCommands.get(cmd);
     const foldIndex = cmd === "/fold" ? Number(arg) : 0;
     if (next) {
-      if (running.size > 1 || (!session.recovery && live(view).run))
-        throw Error("Esc to stop work first");
+      if (running.size > 1 || (!session.recovery && busy())) throw Error("Esc to stop work first");
       exit.resolve(next);
     } else if (cmd === "/help") note = help;
     else if (foldIndex > 0) {
@@ -140,7 +153,7 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     } else if (session.recovery) {
       if (text !== "/continue") throw Error("Resolve interrupted work first");
       await session.resume();
-    } else if (cmd === "/compact") await session.compact();
+    } else if (cmd === "/compact") note = await session.compact();
     else if (cmd === "/model") {
       if (!arg)
         note = models
@@ -200,7 +213,7 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       if (session.recovery && matchesKey(data, "ctrl+c")) {
         if (!running.size) exit.resolve("quit");
-      } else if (session.recovery || live(view).run || running.size)
+      } else if (session.recovery || busy() || running.size)
         run(async () => {
           note = "";
           await session.abort();
