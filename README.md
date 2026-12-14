@@ -1,8 +1,10 @@
-# Wu — 0.0.1 · hello world
+# Wu
 
 A terminal coding agent built to be read. [Tau](https://github.com/huggingface/tau) inspired the teaching approach; [Pi](https://github.com/earendil-works/pi) supplies the terminal, model providers and [Durable runtime](https://github.com/earendil-works/pi/tree/main/packages/durable).
 
-## Try it
+**Prototype for offline development.** Start with [the offline checks](#development). Don't use a real Pi login or API key yet. Concurrent refresh can overwrite Pi login changes, shell tools inherit environment secrets, and interrupted sessions can be misidentified. The commands below describe the interface under development.
+
+## CLI reference
 
 Use Node 24+ and npm. `npm ci` installs the pinned packages and builds `dist/cli.js`. Rebuild after changing TypeScript with `npm run build`. For a user-local command on macOS or Linux, put `~/.local/bin` on PATH and link once:
 

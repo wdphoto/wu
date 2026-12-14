@@ -4,6 +4,7 @@
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
+import manifest from "../package.json" with { type: "json" };
 import { connect } from "./models.js";
 import { project } from "./storage.js";
 import { openSession } from "./session.js";
@@ -11,7 +12,7 @@ import { print } from "./print.js";
 import { clean } from "./transcript.js";
 import { interactive, type Exit } from "./tui.js";
 
-const help = `wu 0.0.1 — a local Durable coding agent
+const help = `wu ${manifest.version} — a local Durable coding agent
 
   wu                 start a new conversation
   wu -p "question"   stream a single turn to stdout
@@ -34,7 +35,7 @@ async function main() {
     },
   });
   if (values.help) return console.log(help);
-  if (values.version) return console.log("0.0.1");
+  if (values.version) return console.log(manifest.version);
   if (values.resume && values.continue) throw Error("Choose either -r or -c");
   if (values.print !== undefined && !values.print.trim()) throw Error("Provide a non-empty prompt");
   if ((!values.print || values.resume) && !(stdin.isTTY && stdout.isTTY))

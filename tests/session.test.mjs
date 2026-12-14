@@ -12,6 +12,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
+import manifest from "../package.json" with { type: "json" };
 import { openSession, live } from "../dist/session.js";
 import { rows } from "../dist/transcript.js";
 import { piLogin } from "../dist/models.js";
@@ -88,11 +89,22 @@ test("edit a fixture, run a check and reconstruct folded rows after restart", as
   }
 });
 
-test("CLI help works outside the checkout and unauthenticated print fails closed", async (t) => {
+const cli = join(process.cwd(), "dist/cli.js");
+
+test("CLI version and help match the package outside the checkout", async (t) => {
   const { cwd } = await fixture(t);
-  const cli = join(process.cwd(), "dist/cli.js");
+  const opts = { cwd, encoding: "utf8", env: { PI_CODING_AGENT_DIR: cwd } };
+  const version = spawnSync(process.execPath, [cli, "--version"], opts);
+  assert.equal(version.status, 0);
+  assert.equal(version.stdout.trim(), manifest.version);
+  const help = spawnSync(process.execPath, [cli, "-h"], opts);
+  assert.equal(help.status, 0);
+  assert.ok(help.stdout.startsWith(`wu ${manifest.version} `));
+});
+
+test("unauthenticated print fails closed", async (t) => {
+  const { cwd } = await fixture(t);
   const opts = { cwd, encoding: "utf8", env: { PI_CODING_AGENT_DIR: cwd, WU_HOME: cwd } };
-  assert.match(spawnSync(process.execPath, [cli, "-h"], opts).stdout, /wu 0.0.1/);
   const result = spawnSync(process.execPath, [cli, "-p", "hi"], opts);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /login openai/);
@@ -298,7 +310,6 @@ test("a broken new-session default does not mask pending recovery", {
 }, async (t) => {
   const { cwd } = await fixture(t);
   const env = { WU_HOME: cwd, WU_AUTH: "api-key", OPENAI_API_KEY: "unused", WU_MODEL: "bogus" };
-  const cli = join(process.cwd(), "dist/cli.js");
   const run = (...args) =>
     spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8", timeout: 3000 });
   assert.match(run("-p", "test").stderr, /Unknown OpenAI model/);
