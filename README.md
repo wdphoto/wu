@@ -42,15 +42,15 @@ Wu uses one SQLite file per conversation under `~/.wu/sessions/<project hash>/` 
 Use Node 24+ and run `npm ci` in the checkout. No model login is needed for these commands:
 
 - `npm run format` formats source, tests and project configuration with Biome (two spaces, 100 columns).
-- `npm run check` checks formatting, lints and type-checks without writing build output.
+- `npm run check` checks formatting and lint, builds Wu and type-checks the tests against the compiled modules.
 - `npm test` rebuilds the CLI and runs the offline tests. Run both checks before sharing a change.
 
 ## Read the code in stages
 
-1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.mjs`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
+1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.ts`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
 2. **Follow the shell command.** `src/cli.ts` chooses a session via `src/storage.ts`, connects the provider via `src/models.ts` and guarantees close on exit. `src/print.ts` is the shortest path from prompt to output. Look for the difference between a partial snapshot and a text delta.
 3. **Find the agent loop.** `src/session.ts` assembles it rather than implementing it. Durable owns submission, model requests, tool rounds and persistence. Wu installs the coding tools and adds its prompt, cwd and the single `AGENTS.md` in the launch directory. There is no parent search or Pi plugin loader.
 4. **Follow a tool call.** `src/transcript.ts` joins call arguments to their later results by call ID. `src/tui.ts` folds the joined row without changing what the model sees. Durable's watch feeds both old entries and live updates to this view.
-5. **Break it.** `tests/crash.mjs` deliberately kills its own child process mid-generation. Its parent test reopens the database, resumes the turn and checks that an already completed shell command ran once. This does not prove exactly-once execution for commands interrupted before their result was recorded.
+5. **Break it.** `tests/crash.ts` deliberately kills its own child process mid-generation. Its parent test reopens the database, resumes the turn and checks that an already completed shell command ran once. This does not prove exactly-once execution for commands interrupted before their result was recorded.
 
 Upstream reading: [Durable examples](https://github.com/earendil-works/pi/tree/e5f16d57a36b477ccdb2b3b7f835a511d65628ec/packages/durable/test/examples) 05 (harness), 12 (recovery), 15 (streaming), 25 (coding tools) and 31 (transcript). Wu pins the experimental packages to 1.10.0. Check the installed types before following examples from newer revisions.

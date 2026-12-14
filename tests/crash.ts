@@ -9,6 +9,7 @@ import {
 import { openSession } from "../dist/session.js";
 
 const [cwd, file] = process.argv.slice(2);
+if (!cwd || !file) throw Error("Expected a project directory and session file");
 const models = createModels();
 const fake = fauxProvider();
 models.setProvider(fake.provider);
@@ -16,7 +17,10 @@ fake.setResponses([
   fauxAssistantMessage(fauxToolCall("bash", { command: "echo once >> marker" }), {
     stopReason: "toolUse",
   }),
-  () => process.kill(process.pid, "SIGKILL"),
+  () => {
+    process.kill(process.pid, "SIGKILL");
+    throw Error("Crash fixture survived SIGKILL");
+  },
 ]);
 const session = await openSession(file, cwd, models, { provider: "faux", modelId: "faux-1" });
 await session.send("run the command once");
