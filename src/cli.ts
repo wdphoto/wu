@@ -9,7 +9,7 @@ import manifest from "../package.json" with { type: "json" };
 import { openAI } from "./models.js";
 import { latest, project, type SessionSummary } from "./storage.js";
 import { openSession } from "./session.js";
-import { print } from "./print.js";
+import { print, PrintInterrupted } from "./print.js";
 import { clean } from "./transcript.js";
 import { interactive, type Exit } from "./tui.js";
 
@@ -79,7 +79,16 @@ async function main() {
       throw Error("Unknown OpenAI model: " + modelId);
     const session = await openSession(target, cwd, models, model, authorize);
     try {
-      if (values.print) return await print(session, values.print);
+      if (values.print) {
+        try {
+          await print(session, values.print);
+        } catch (err) {
+          // A consumer such as head closed stdout. Match shell SIGPIPE status.
+          if (!(err instanceof Error && "code" in err && err.code === "EPIPE")) throw err;
+          process.exitCode = 141;
+        }
+        return;
+      }
       mode = await interactive(session);
     } finally {
       await session.close();
@@ -88,6 +97,12 @@ async function main() {
 }
 
 main().catch((err) => {
+  // The session has closed. A full stdout pipe can keep Node alive even
+  // after destroy(), so don't wait for a reader after an explicit interrupt.
+  if (err instanceof PrintInterrupted) {
+    if ("cause" in err) console.error("wu:", err.message);
+    process.exit(130);
+  }
   console.error("wu:", clean(err.message ?? String(err)));
   process.exitCode = 1;
 });

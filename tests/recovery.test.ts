@@ -148,10 +148,7 @@ for (const phase of ["compact", "tool", "prompt"] as const) {
         assert.equal(state.tools?.[0]?.status, "pending");
         assert.match(session.recovery ?? "", /bash not started.*1 queued/);
       } else assert.ok(state.run);
-      await assert.rejects(
-        print(session, "no", () => assert.fail()),
-        /Interrupted work/,
-      );
+      await assert.rejects(print(session, "no"), /Interrupted work/);
       await assert.rejects(session.send("no"), /Interrupted work/);
       await assert.rejects(session.compact(), /Interrupted work/);
       await session.abort();

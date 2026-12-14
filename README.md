@@ -30,6 +30,8 @@ wu                      # start fresh
 wu --model gpt-5.4      # new sessions; WU_MODEL also sets this default
 ```
 
+Print mode (`wu -p`) streams assistant text to stdout, leaving tool details in the session. If a retry replaces visible text, the new attempt starts on a fresh line. Diagnostics go to stderr. Success exits 0, ordinary errors exit 1, Ctrl+C exits 130, and a broken output pipe cancels outstanding work and exits 141 without a diagnostic. If cancellation fails, Wu reports it instead; use `wu -r` to inspect the session. Cancellation can’t undo tool effects.
+
 Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of account access. `/model ID` changes the current session. `/thinking` lists supported levels; `/thinking high` selects one if available.
 
 ## In the terminal

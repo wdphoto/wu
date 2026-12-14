@@ -1,4 +1,5 @@
 import test from "node:test";
+import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -111,7 +112,9 @@ test("print streams a multi-step turn once, without tool output", async (t) => {
   const session = await open();
   let output = "";
   try {
-    await print(session, "go", (chunk) => (output += chunk));
+    const out = new PassThrough();
+    out.on("data", (chunk) => (output += chunk));
+    await print(session, "go", out);
   } finally {
     await session.close();
   }
@@ -225,33 +228,46 @@ test("a crashed turn waits for explicit resume and keeps completed work", async 
   }
 });
 
-test("print never loses a committed answer when ANSI arrives split", async (t) => {
-  const { open } = await fixture(t);
-  const session = await open();
-  const { watch } = session;
-  // Use a real initial view, but control exactly where the stream splits.
-  type Listener = Parameters<typeof watch.start>[0];
-  let observe: Listener | undefined;
-  t.mock.method(watch, "start", (listener: Listener) => {
-    observe = listener;
-  });
-  t.mock.method(session, "send", async () => {
-    assert.ok(observe);
-    for (const text of ["\x1b[", "\x1b[31mHello"]) {
-      const message = { content: [{ type: "text", text }] };
-      const value = { ...watch.value, docs: { "pi.live": { generation: { message } } } };
-      await observe({ kind: "value", value, ops: [], retired: false }, ctx);
+for (const [name, snapshots, answer, expected] of [
+  ["split ANSI", ["\x1b[", "\x1b[31mHello"], "\x1b[31mHello", "Hello\n"],
+  ["committed lone surrogate", ["hi \ud83d"], "hi \ud83d", "hi �\n"],
+  ["split emoji", ["hi \ud83d", "hi 😀"], "hi 😀", "hi 😀\n"],
+  ["retry after visible text", ["same", null, "same better"], "same better", "same\nsame better\n"],
+] as const)
+  test("print: " + name, async (t) => {
+    const { open } = await fixture(t);
+    const session = await open();
+    const { watch } = session;
+    // Use a real initial view, but control exactly where the stream splits.
+    type Listener = Parameters<typeof watch.start>[0];
+    let observe: Listener | undefined;
+    t.mock.method(watch, "start", (listener: Listener) => {
+      observe = listener;
+    });
+    t.mock.method(session, "send", async () => {
+      assert.ok(observe);
+      let attempt = 1;
+      for (const text of snapshots) {
+        if (text === null) {
+          attempt++;
+          continue;
+        }
+        const message = { content: [{ type: "text", text }] };
+        const value = { ...watch.value, docs: { "pi.live": { generation: { message, attempt } } } };
+        await observe({ kind: "value", value, ops: [], retired: false }, ctx);
+      }
+      return answer;
+    });
+    const out = new PassThrough();
+    const bytes: Buffer[] = [];
+    out.on("data", (chunk) => bytes.push(chunk));
+    try {
+      await print(session, "test", out);
+      assert.deepEqual(Buffer.concat(bytes), Buffer.from(expected));
+    } finally {
+      await session.close();
     }
-    return "\x1b[31mHello";
   });
-  let output = "";
-  try {
-    await print(session, "test", (s) => (output += s));
-    assert.equal(output, "Hello\n");
-  } finally {
-    await session.close();
-  }
-});
 
 test("a broken new-session default does not mask pending recovery", {
   timeout: 10000,

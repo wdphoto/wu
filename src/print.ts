@@ -1,58 +1,173 @@
-/** The simplest frontend: stream assistant text, leaving the tool details
- * in SQLite. An interactive client can reopen this same session with -c. */
+/** Stream assistant text only. Durable owns the turn and its retries. */
+import type { Writable } from "node:stream";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import type { ConversationView, EntryRecord, Cursor, EntryId } from "@earendil-works/pi-durable";
 import { type CodingSession, live, textOf } from "./session.js";
 import { clean } from "./transcript.js";
+
+async function stream(
+  session: CodingSession,
+  prompt: string,
+  abortFailed: Promise<never>,
+  write: (chunk: string) => Promise<void>,
+) {
+  const { watch } = session;
+  let last = watch.value.entries.at(-1)?.id;
+  let printed = "";
+  let attempt = 1;
+
+  function boundary() {
+    const separator = printed ? "\n" : "";
+    printed = "";
+    return separator;
+  }
+
+  // Snapshots are cumulative. Neither an incomplete escape nor half a
+  // surrogate pair can safely be encoded on its own.
+  function append(raw: string, partial = false) {
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and C1 can start terminal sequences.
+    if (partial && /[\x1b\x80-\x9f]/.test(raw)) return "";
+    const text = partial ? clean(raw).replace(/[\ud800-\udbff]$/, "") : clean(raw);
+    if (partial && !text.startsWith(printed)) return "";
+    const prefix = text.startsWith(printed) ? "" : boundary();
+    const delta = text.slice(printed.length);
+    printed = text;
+    return prefix + delta;
+  }
+
+  function committed(entries: readonly EntryRecord[]) {
+    let chunk = "";
+    for (const entry of entries) {
+      if (last !== undefined && entry.id <= last) continue;
+      last = entry.id;
+      const msg = entry.model?.[0];
+      if (msg?.role !== "assistant") continue;
+      if (msg.stopReason === "error" || msg.stopReason === "aborted") {
+        chunk += boundary();
+        continue;
+      }
+      chunk += append(textOf(msg.content));
+      // Durable treats a toolUse stop without calls as the final answer.
+      if (msg.stopReason === "toolUse" && msg.content.some((part) => part.type === "toolCall"))
+        chunk += boundary();
+    }
+    return chunk;
+  }
+
+  // A slow reader can fall behind the watch window. Replay missed boundaries
+  // before comparing prefixes: a retry may start with the same words.
+  async function catchUp(maxEntryId?: EntryId) {
+    let cursor: Cursor | undefined;
+    const query = { minEntryId: last, maxEntryId, order: "ascending" as const };
+    do {
+      const page = await session.root.entries(query, 50, cursor, ctx);
+      await write(committed(page.items));
+      cursor = page.next;
+    } while (cursor);
+  }
+
+  async function render(view: ConversationView) {
+    if (view.before !== undefined && (last === undefined || view.before > last))
+      await catchUp(view.before);
+    let chunk = committed(view.entries);
+    const generation = live(view).generation;
+    if (generation) {
+      if (generation.attempt !== attempt || generation.retry) chunk += boundary();
+      attempt = generation.attempt;
+      if (generation.message && !generation.retry)
+        chunk += append(textOf(generation.message.content), true);
+    }
+    await write(chunk);
+  }
+
+  let active = Promise.resolve();
+  watch.start(async (call) => {
+    if (call.kind !== "value") return;
+    active = render(call.value);
+    await active;
+  });
+  let answer: string;
+  try {
+    // If Durable cannot persist an abort, the provider may never return.
+    // Let the owner close the harness and recover on the next open.
+    answer = await Promise.race([session.send(prompt), abortFailed]);
+  } finally {
+    // stop drops pending snapshots but doesn't join a running listener.
+    await watch.stop();
+    await active;
+  }
+  await catchUp();
+  await write(append(answer) + "\n");
+}
+
+export class PrintInterrupted extends Error {}
+
+// The failed write has already cancelled the turn. This listener must not
+// retain the session while a stream's asynchronous destroy finishes.
+function lateWriteError() {}
 
 export async function print(
   session: CodingSession,
   prompt: string,
-  write: (chunk: string) => void = (chunk) => process.stdout.write(chunk),
+  out: Writable = process.stdout,
 ) {
   session.ready();
-  // Each partial is a snapshot, not a delta. Only append what is new, and
-  // finish from the committed answer if the last token missed the watch.
-  let printed = "";
-  function append(raw: string, partial = false) {
-    // An incomplete terminal escape can look like printable text. Wait for
-    // the committed message before sanitizing any snapshot containing one.
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and C1 can start terminal sequences.
-    if (partial && /[\x1b\x80-\x9f]/.test(raw)) return;
-    const text = clean(raw);
-    if (!text.startsWith(printed)) {
-      if (partial) return;
-      // A retry can replace the whole response. stdout can't retract the
-      // failed attempt, but the final answer must still appear in full.
-      write("\n");
-      printed = "";
-    }
-    write(text.slice(printed.length));
-    printed = text;
+  const abortFailed = Promise.withResolvers<never>();
+  let failure: Error | undefined;
+  let cancellation: Promise<void> | undefined;
+  let release: (() => void) | undefined;
+  function fail(error: Error) {
+    if (failure) return;
+    failure = error;
+    release?.();
+    cancellation = session.abort().catch((cause) => {
+      const message = "Could not cancel work. Run wu -r to inspect the session.";
+      failure =
+        error instanceof PrintInterrupted
+          ? new PrintInterrupted(message, { cause })
+          : Error(message, { cause });
+      abortFailed.reject(failure);
+    });
   }
-  const seen = new Set(session.watch.value.entries.map((entry) => entry.id));
-  session.watch.start(async (call) => {
-    if (call.kind !== "value") return;
-    for (const entry of call.value.entries) {
-      if (seen.has(entry.id)) continue;
-      seen.add(entry.id);
-      const msg = entry.model?.[0];
-      if (msg?.role !== "assistant") continue;
-      append(textOf(msg.content));
-      if (msg.stopReason === "toolUse") {
-        if (printed) write("\n");
-        printed = "";
-      }
-    }
-    const message = live(call.value).generation?.message;
-    if (message) append(textOf(message.content), true);
-  });
-  const abort = () => {
-    void session.abort().catch(() => {});
+  const closed = () => fail(Error("Output closed"));
+  const interrupt = () => {
+    fail(new PrintInterrupted("Interrupted"));
+    if (release) out.destroy();
   };
-  process.once("SIGINT", abort);
-  try {
-    append(await session.send(prompt));
-    write("\n");
-  } finally {
-    process.off("SIGINT", abort);
+  // Pace the watch by completion, even when write() returns true: the kernel
+  // can report a broken pipe asynchronously, including on the last newline.
+  async function write(chunk: string) {
+    if (!chunk || failure) return;
+    try {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+        out.write(chunk, (err) => {
+          if (!err) return resolve();
+          // Node calls the write callback before emitting error, potentially
+          // long after we've returned if _destroy is asynchronous.
+          out.once("error", lateWriteError);
+          fail(err);
+        });
+      });
+    } catch (err) {
+      fail(err instanceof Error ? err : Error(String(err)));
+    } finally {
+      release = undefined;
+    }
   }
+
+  out.on("error", fail);
+  out.on("close", closed);
+  process.once("SIGINT", interrupt);
+  try {
+    await stream(session, prompt, abortFailed.promise, write);
+  } catch (err) {
+    if (!failure) throw err;
+  } finally {
+    await cancellation;
+    process.off("SIGINT", interrupt);
+    out.off("close", closed);
+    out.off("error", fail);
+  }
+  if (failure) throw failure;
 }
