@@ -66,7 +66,14 @@ export function runCli(cwd: string, args: string[], env: NodeJS.ProcessEnv = {})
 export async function crash(
   cwd: string,
   file: string,
-  phase: "generation" | "tool" | "compact" | "prompt" = "generation",
+  phase:
+    | "generation"
+    | "tool"
+    | "compact"
+    | "prompt"
+    | "effect"
+    | "discard"
+    | "tool-aborted" = "generation",
 ) {
   const script = join(import.meta.dirname, "crash.ts");
   const result = spawnSync(process.execPath, [script, cwd, file, phase], {

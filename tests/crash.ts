@@ -2,6 +2,7 @@
 // from the SQLite journal, not from a graceful shutdown.
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { live } from "../dist/session.js";
 import { fauxSession } from "./fixtures.ts";
 
@@ -14,7 +15,16 @@ const [cwd, file, phase] = process.argv.slice(2);
 if (!cwd || !file) throw Error("Expected a project directory and session file");
 const { fake, open } = fauxSession(cwd, file);
 const session = await open();
-if (phase === "prompt") {
+if (phase === "tool-aborted") {
+  session.watch.start(async (call) => {
+    if (call.kind === "value" && live(call.value).tools?.[0]?.status === "done") crash();
+  });
+  await session.abort();
+} else if (phase === "discard") {
+  // The paused marks are durable but the abort handlers haven't run.
+  session.root.abort = crash;
+  await session.abort();
+} else if (phase === "prompt") {
   session.watch.start(async (call) => {
     if (call.kind === "value" && live(call.value).run) crash();
   });
@@ -28,6 +38,16 @@ if (phase === "prompt") {
   });
   await session.compact();
 } else {
+  if (phase === "effect") {
+    // Kill this child after a real shell effect but before Durable can
+    // record the result. Never put a process ID in a replayable command.
+    const exec = NodeExecutionEnv.prototype.exec;
+    NodeExecutionEnv.prototype.exec = async function (...args) {
+      const result = await exec.call(this, ...args);
+      if (result.ok) crash();
+      return result;
+    };
+  }
   if (phase === "tool") {
     session.watch.start(async (call) => {
       if (call.kind === "value" && live(call.value).tools?.[0]?.status === "pending") crash();

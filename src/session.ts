@@ -2,6 +2,7 @@
  * Durable owns the loop, recorded tool calls, retries and conversation. */
 import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { inspectRecovery } from "./recovery.js";
 import { lockSession, type SessionSummary, verifySelection } from "./storage.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
@@ -119,30 +120,7 @@ export async function openSession(
       const root = await harness.root(ctx, model ? { agent: { model, cwd } } : undefined);
       const watch = await root.watch(ctx);
 
-      // A manual compaction can outlive a turn. The transcript alone can't
-      // tell us whether enabling the scheduler would start work.
-      const { tasks, submissions } = await harness.inspect(ctx);
-      let pending = tasks.length > 0 || submissions.length > 0;
-      let cancelling = tasks.some(({ record }) => record.abortRequested && !record.abortReason);
-      function ready() {
-        if (pending) throw Error("Interrupted work: run wu -r to review it.");
-      }
-
-      async function discard() {
-        cancelling = true;
-        // Conversation.abort() enables scheduling *before* marking its scope.
-        // Mark every task and withdraw queued follow-ups while still paused.
-        // A second crash leaves the marks for the next opener to finish.
-        for (const { record } of tasks) await harness.abortTask(record.id, ctx);
-        for (const item of submissions) {
-          if (item.status === "queued") await harness.abortSubmission(item.id, ctx);
-        }
-        await root.abort(ctx, { background: true });
-        const left = await harness.inspect(ctx);
-        if (left.tasks.length || left.submissions.length)
-          throw Error("Discard incomplete. Reopen to inspect.");
-        pending = false;
-      }
+      const recovery = await inspectRecovery(harness, root, live(watch.value));
 
       // Keep input and Escape in keyboard order. Serialize only admission, never
       // the model's reply: a follow-up must be able to queue during generation.
@@ -160,9 +138,8 @@ export async function openSession(
       function admit<T>(action: () => Promise<T>, continuing = false) {
         const ticket = generation;
         return ordered(async () => {
-          if (continuing) {
-            if (!pending || cancelling) throw Error("Nothing to continue");
-          } else ready();
+          if (continuing) recovery.canResume();
+          else recovery.ready();
           await preflight();
           if (ticket !== generation) throw Error("aborted");
           return action();
@@ -174,22 +151,18 @@ export async function openSession(
         watch,
         models,
         warning,
-        ready,
+        ready: recovery.ready,
         get recovery() {
-          if (!pending) return undefined;
-          return cancelling
-            ? "Cancellation pending: Esc to finish"
-            : "Interrupted work: /continue or Esc to discard";
+          return recovery.message;
         },
-        resume: () =>
-          admit(async () => {
-            harness.resume();
-            pending = false;
-          }, true),
+        get queued() {
+          return recovery.queued;
+        },
+        resume: () => admit(async () => recovery.resume(), true),
         compact: () => admit(() => root.compact("", ctx)),
         abort() {
           generation++;
-          return ordered(() => (pending ? discard() : root.abort(ctx)));
+          return ordered(recovery.abort);
         },
         async send(content: string) {
           const submission = await admit(() => root.submit({ type: "input", content }, ctx));

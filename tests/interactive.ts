@@ -21,6 +21,8 @@ fake.setResponses([
 ]);
 
 const session = await open();
+if (session.recovery)
+  fake.setResponses([reply("Finished the command."), reply("Follow-up answered.")]);
 try {
   assert.equal(await interactive(session), "quit");
   assert.equal(process.stdin.isRaw, false);

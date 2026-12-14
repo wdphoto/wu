@@ -1,7 +1,7 @@
 /** Translate Durable entries into presentation rows. A tool's arguments and
  * result arrive separately; matching their IDs gives us one foldable row. */
 import { stripVTControlCharacters } from "node:util";
-import type { TranscriptView } from "@earendil-works/pi-durable";
+import { ToolResultEntry, type TranscriptView } from "@earendil-works/pi-durable";
 import { live, textOf } from "./session.js";
 
 export const clean = (text: string) =>
@@ -49,8 +49,18 @@ export function rows(view: TranscriptView) {
             "  +" + (diff.match(/^\+/gm)?.length ?? 0) + " −" + (diff.match(/^-/gm)?.length ?? 0);
         }
         if (typeof details?.exitCode === "number") row.text += "  exit " + details.exitCode;
-        if (msg.isError)
-          row.text += "  failed: " + content.trim().split("\n").at(-1)?.slice(0, 120);
+        if (msg.isError) {
+          // The rendered diagnostic ends in </harness>. Use the stored code
+          // so the warning survives even after cancellation has finished.
+          const diagnostic = ToolResultEntry.is(item.entry)
+            ? item.entry.data.diagnostics.find(
+                (d) => d.code === "aborted" || d.code === "interrupted",
+              )
+            : undefined;
+          row.text += diagnostic
+            ? "  " + diagnostic.code + ": check for partial effects"
+            : "  failed: " + content.trim().split("\n").at(-1)?.slice(0, 120);
+        }
         const lines = content.split("\n");
         row.details =
           lines.length > 60 || content.length > 6000

@@ -12,7 +12,7 @@ import {
   Container,
   matchesKey,
 } from "@earendil-works/pi-tui";
-import { type CodingSession, live } from "./session.js";
+import { type CodingSession, live, textOf } from "./session.js";
 import { rows, clean } from "./transcript.js";
 
 const style = (code: number) => (s: string) => "\x1b[" + code + "m" + s + "\x1b[0m";
@@ -88,6 +88,10 @@ export async function interactive(session: CodingSession): Promise<Exit> {
         if (open && row.details) body.addChild(new Text(row.details, 4, 0));
       } else
         body.addChild(new Text(row.kind === "user" ? bold("› " + row.text) : dim(row.text), 1, 1));
+    }
+    for (const item of session.queued ?? []) {
+      if (item.mode !== "write")
+        body.addChild(new Text(dim("Queued: " + clean(textOf(item.content))), 1, 1));
     }
     const agent = view.docs["pi.agent"] as AgentState;
     const ref = agent.model;

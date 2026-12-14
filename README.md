@@ -2,7 +2,7 @@
 
 A terminal coding agent built to be read. [Tau](https://github.com/huggingface/tau) inspired the teaching approach; [Pi](https://github.com/earendil-works/pi) supplies the terminal, model providers and [Durable runtime](https://github.com/earendil-works/pi/tree/main/packages/durable).
 
-**Prototype for offline development.** Start with [the offline checks](#development). Don't use a real Pi login or API key yet. Recovery of interrupted work is still under development. The commands below describe the interface under development.
+**Prototype for offline development.** Start with [the offline checks](#development). Don't use a real Pi login or API key yet. The commands below describe the interface under development.
 
 ## CLI reference
 
@@ -37,7 +37,16 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 - Enter submits. During work another message queues a follow-up. Escape cancels work; Ctrl+C exits when idle.
 - `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long details show a bounded tail; edit diffs come from the tool, not a second filesystem scan.
 - `/new`, `/resume`, `/earlier`, `/compact`, `/help`, `/quit` manage the conversation. The footer estimates recent context from the last response, not a live token count.
-- A paused writer keeps its session. After a crash, the OS releases the lock immediately. Use `wu -c` or `wu -r`. Inspect the transcript, then `/continue` to resume pending execution or Escape to discard it, including queued follow-ups and compactions. `/quit` leaves the decision for later. Print mode refuses interrupted sessions; use `wu -r` to review them. This is not a daemon. Interrupted external effects are not transactional: inspect the actual files before retrying a command.
+
+## After a crash
+
+A paused writer keeps its session. After process death the OS releases the lock. Reopen with `wu -c` or `wu -r`. Wu shows what stopped and any queued input before starting work. Print mode refuses interrupted sessions.
+
+- `/continue` lets Durable resume. This can retry a model request, start pending commands and process queued prompts.
+- Escape discards unfinished work, including queued follow-ups and compactions. It doesn't erase history or undo effects. If cancellation itself was interrupted, press Escape to finish it. An aborted turn is not a pending turn.
+- `/quit` leaves the decision for later.
+
+**Check your files and any external services first.** A command may have changed them even if no result was saved. Durable keeps completed results and reports an interrupted unsafe tool call as an error rather than automatically replaying it. That doesn't guarantee exactly-once effects: a process may still be running, a model request may already have been billed, and the model can issue a new call.
 
 Wu uses one SQLite file per conversation under `~/.wu/sessions/<project hash>/` (override with `WU_HOME`). The empty `.writer` file beside each database holds a SQLite lock while Wu runs. Leave it in place, use local storage, and close old Wu versions before upgrading. Pi's session history is separate.
 
@@ -59,8 +68,8 @@ Node 24 runs the TypeScript tests directly. They import the same `dist/` modules
 
 1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.ts`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
 2. **Follow the shell command.** `src/cli.ts` chooses a session via `src/storage.ts` (read-only previews and writer ownership), loads the local provider catalog via `src/models.ts` and guarantees close on exit. `src/print.ts` is the shortest path from prompt to output. Look for the difference between a partial snapshot and a text delta.
-3. **Find the agent loop.** `src/session.ts` assembles it rather than implementing it. Durable owns submission, model requests, tool rounds and persistence. Wu inspects unfinished tasks and submissions before enabling scheduling. Notice why discard marks them before calling `abort()`. Wu configures the Bash environment, installs the coding tools and adds its prompt, cwd and the single `AGENTS.md` in the launch directory. There is no parent search or Pi plugin loader.
+3. **Find the agent loop.** `src/session.ts` assembles it rather than implementing it. Durable owns submission, model requests, tool rounds and persistence. `src/recovery.ts` inspects unfinished tasks and submissions before enabling scheduling. Notice why discard marks them before calling `abort()`. Wu configures the Bash environment, installs the coding tools and adds its prompt, cwd and the single `AGENTS.md` in the launch directory. There is no parent search or Pi plugin loader.
 4. **Follow a tool call.** `src/transcript.ts` joins call arguments to their later results by call ID. `src/tui.ts` folds the joined row without changing what the model sees. Durable's watch feeds both old entries and live updates to this view.
-5. **Break it.** `tests/crash.ts` deliberately kills its own child process mid-generation. Its parent test reopens the database, resumes the turn and checks that an already completed shell command ran once. This does not prove exactly-once execution for commands interrupted before their result was recorded.
+5. **Break it.** `tests/crash.ts` kills the fixture process at known boundaries. Compare the completed command in `tests/session.test.ts` with the crash between a shell effect and its recorded result in `tests/recovery.test.ts`. Notice why the saved task checkpoint matters more than the latest progress display.
 
 Upstream reading: [Durable examples](https://github.com/earendil-works/pi/tree/e5f16d57a36b477ccdb2b3b7f835a511d65628ec/packages/durable/test/examples) 05 (harness), 12 (recovery), 15 (streaming), 25 (coding tools) and 31 (transcript). Wu pins the experimental packages to 1.10.0. Check the installed types before following examples from newer revisions.
