@@ -8,9 +8,15 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { connect, piLogin } from "../dist/models.js";
+import { openAI, piLogin } from "../dist/models.js";
 import { openSession } from "../dist/session.js";
 import { childEnv, runCli, workspace } from "./fixtures.ts";
+
+async function connect() {
+  const { models, authorize } = openAI();
+  await authorize();
+  return models;
+}
 
 const login = {
   type: "oauth",
@@ -58,12 +64,12 @@ test("Wu never calls refresh or writes Pi's login", async (t) => {
   assert.equal(await readFile(path, "utf8"), before);
 });
 
-test("a login that needs refresh stops startup before session selection", async (t) => {
+test("a login that needs refresh stops prompt admission", async (t) => {
   const { cwd, path } = await setup(t);
   for (const expires of [0, Date.now() + 60_000]) {
     const raw = JSON.stringify({ openai: { ...login, expires } });
     await writeFile(path, raw);
-    const result = runCli(cwd, ["-c", "-p", "hi"], { OPENAI_API_KEY: key });
+    const result = runCli(cwd, ["-p", "hi"], { OPENAI_API_KEY: key });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /\/login openai/);
     assert.doesNotMatch(result.stderr, /sentinel|fetch|Session in use/);

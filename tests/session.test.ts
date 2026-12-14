@@ -215,7 +215,7 @@ test("a crashed turn waits for explicit resume and keeps completed work", async 
   const session = await open();
   try {
     assert.ok(live(session.watch.value).run);
-    session.resume();
+    await session.resume();
     await session.root.waitForIdle(ctx);
     const page = await session.root.entries({}, 30, undefined, ctx);
     assert.match(JSON.stringify(page.items), /Recovered\./);

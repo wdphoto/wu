@@ -64,21 +64,23 @@ export function piLogin(path: string): CredentialStore {
   };
 }
 
-export async function connect() {
+// Loading the catalog must not require a login. Check on each action that
+// can start work; pi-ai checks again at request time.
+export function openAI() {
   const provider = openaiProvider();
-  // An exported key may bill a different account. Never silently fall back.
-  if (process.env.WU_AUTH === "api-key") {
-    if (!token(process.env.OPENAI_API_KEY)) throw Error("Set OPENAI_API_KEY for WU_AUTH=api-key");
-    const models = createModels();
-    models.setProvider(provider);
-    return models;
-  }
+  const keyMode = process.env.WU_AUTH === "api-key";
   const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-  const models = createModels({ credentials: piLogin(join(dir, "auth.json")) });
-  models.setProvider({ ...provider, auth: { oauth: provider.auth.oauth } });
-  // Use pi-ai's request-time refresh threshold at startup too, before opening a session.
-  if (!(await models.getAuth("openai"))) {
-    throw Error("Run /login openai in Pi, or explicitly set WU_AUTH=api-key and OPENAI_API_KEY.");
+  const models = keyMode
+    ? createModels()
+    : createModels({ credentials: piLogin(join(dir, "auth.json")) });
+  // An exported key may bill a different account. Never silently fall back.
+  models.setProvider(keyMode ? provider : { ...provider, auth: { oauth: provider.auth.oauth } });
+  async function authorize() {
+    if (keyMode && !token(process.env.OPENAI_API_KEY))
+      throw Error("Set OPENAI_API_KEY for WU_AUTH=api-key");
+    if (!(await models.getAuth("openai"))) {
+      throw Error("Run /login openai in Pi, or explicitly set WU_AUTH=api-key and OPENAI_API_KEY.");
+    }
   }
-  return models;
+  return { models, authorize };
 }

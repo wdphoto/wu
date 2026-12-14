@@ -12,8 +12,9 @@ export async function runTerminal(
   script: string,
   env: NodeJS.ProcessEnv,
   interact: (tty: IPty, expect: Expect) => Promise<void>,
+  args: string[] = [],
 ) {
-  const tty = spawn(process.execPath, [script], {
+  const tty = spawn(process.execPath, [script, ...args], {
     cwd,
     env: { ...childEnv(cwd), ...env, TERM: "xterm-256color" },
     cols: 100,

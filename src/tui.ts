@@ -108,7 +108,7 @@ export async function interactive(session: CodingSession): Promise<Exit> {
       model && tokens ? "~" + Math.ceil((tokens / model.contextWindow) * 100) + "% context" : "";
     status.setText(
       dim(
-        [ref?.modelId, agent.thinkingLevel, usage, activity, queued, clean(note)]
+        [ref?.modelId, agent.thinkingLevel, usage, activity, queued, session.warning, clean(note)]
           .filter(Boolean)
           .join("  ·  "),
       ),
@@ -135,9 +135,9 @@ export async function interactive(session: CodingSession): Promise<Exit> {
       toggled.clear();
     } else if (pending) {
       if (cmd !== "/continue") throw Error("Resolve interrupted work first");
-      session.resume();
+      await session.resume();
       pending = false;
-    } else if (cmd === "/compact") await root.compact("", ctx);
+    } else if (cmd === "/compact") await session.compact();
     else if (cmd === "/model") {
       if (!arg)
         note = models
@@ -197,6 +197,7 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       if (pending || live(view).run || running.size)
         run(async () => {
+          note = "";
           await session.abort();
           pending = false;
         });

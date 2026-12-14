@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import manifest from "../package.json" with { type: "json" };
-import { connect } from "./models.js";
+import { openAI } from "./models.js";
 import { latest, project, type SessionSummary } from "./storage.js";
 import { openSession } from "./session.js";
 import { print } from "./print.js";
@@ -42,7 +42,7 @@ async function main() {
   if ((!values.print || values.resume) && !(stdin.isTTY && stdout.isTTY))
     throw Error('Use wu -p "question" without a terminal.');
   const cwd = process.cwd();
-  const models = await connect();
+  const { models, authorize } = openAI();
   const modelId = values.model || process.env.WU_MODEL || "gpt-5.4";
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
 
@@ -77,7 +77,7 @@ async function main() {
     const model = mode === "new" ? { provider: "openai", modelId } : undefined;
     if (model && !models.getModel(model.provider, modelId))
       throw Error("Unknown OpenAI model: " + modelId);
-    const session = await openSession(target, cwd, models, model);
+    const session = await openSession(target, cwd, models, model, authorize);
     try {
       if (values.print) return await print(session, values.print);
       mode = await interactive(session);

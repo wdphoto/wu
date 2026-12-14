@@ -1,6 +1,6 @@
 /** Both frontends use this session. Wu selects the environment and prompt;
  * Durable owns the loop, recorded tool calls, retries and conversation. */
-import { readFile } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { lockSession, type SessionSummary, verifySelection } from "./storage.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -38,16 +38,39 @@ const bash = createBashTool({
 export const live = (view: Pick<ConversationView, "docs">) =>
   (view.docs["pi.live"] ?? {}) as LiveState;
 
+async function projectInstructions(cwd: string) {
+  const path = join(cwd, "AGENTS.md");
+  try {
+    // A missing file is normal. A broken link or a pipe is not.
+    const info = await lstat(path).catch((err: unknown) => {
+      if (err instanceof Error && "code" in err && err.code === "ENOENT") return;
+      throw err;
+    });
+    if (!info) return "";
+    if ((info.isSymbolicLink() ? await stat(path) : info).isFile())
+      return await readFile(path, "utf8");
+  } catch {
+    // Keep the local transcript and cancellation available.
+  }
+  return undefined;
+}
+
 export async function openSession(
   target: string | SessionSummary,
   cwd: string,
   models: Models,
   model?: { provider: string; modelId: string },
+  authorize?: () => Promise<void>,
 ) {
-  const instructions = await readFile(join(cwd, "AGENTS.md"), "utf8").catch((err) => {
-    if (err.code !== "ENOENT") throw err;
-    return "";
-  });
+  const instructions = await projectInstructions(cwd);
+  const warning =
+    instructions === undefined
+      ? "Cannot read AGENTS.md. Fix it and reopen before starting work."
+      : "";
+  async function preflight() {
+    if (warning) throw Error(warning);
+    await authorize?.();
+  }
   const registry = createRegistry();
   registry.install(
     defineExtension({
@@ -66,7 +89,7 @@ export async function openSession(
           { tag: false },
         ),
         section("cwd", () => cwd),
-        section("project", () => instructions),
+        section("project", () => instructions ?? ""),
       ],
     }),
   );
@@ -113,7 +136,17 @@ export async function openSession(
         root,
         watch,
         models,
-        resume: () => harness.resume(),
+        warning,
+        resume: () =>
+          ordered(async () => {
+            await preflight();
+            harness.resume();
+          }),
+        compact: () =>
+          ordered(async () => {
+            await preflight();
+            return root.compact("", ctx);
+          }),
         abort() {
           generation++;
           return ordered(() => root.abort(ctx));
@@ -121,6 +154,7 @@ export async function openSession(
         async send(content: string) {
           const ticket = generation;
           const submission = await ordered(async () => {
+            await preflight();
             if (ticket !== generation) throw Error("aborted");
             return root.submit({ type: "input", content }, ctx);
           });
