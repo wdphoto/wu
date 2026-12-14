@@ -51,7 +51,6 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     root.entries(query, limit, undefined, context),
   );
   let view = transcript.merge(watch.value);
-  let pending = !!live(view).run;
   let note = "",
     expandAll = false;
   const toggled = new Set<number>();
@@ -95,15 +94,15 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     const model = ref && models.getModel(ref.provider, ref.modelId);
     const state = live(view);
     const queued = running.size > 1 && state.run ? running.size - 1 + " queued" : "";
-    const activity = pending
-      ? "Interrupted work: /continue or Esc to abort"
-      : state.generation?.retry
+    const activity =
+      session.recovery ??
+      (state.generation?.retry
         ? "Retrying…"
         : state.run
           ? "Working · Esc to stop"
           : state.compactions?.length
             ? "Compacting…"
-            : state.runFailure?.reason;
+            : state.runFailure?.reason);
     const usage =
       model && tokens ? "~" + Math.ceil((tokens / model.contextWindow) * 100) + "% context" : "";
     status.setText(
@@ -124,7 +123,8 @@ export async function interactive(session: CodingSession): Promise<Exit> {
     const next = exitCommands.get(cmd);
     const foldIndex = cmd === "/fold" ? Number(arg) : 0;
     if (next) {
-      if (running.size > 1 || (!pending && live(view).run)) throw Error("Esc to stop work first");
+      if (running.size > 1 || (!session.recovery && live(view).run))
+        throw Error("Esc to stop work first");
       exit.resolve(next);
     } else if (cmd === "/help") note = help;
     else if (foldIndex > 0) {
@@ -133,10 +133,9 @@ export async function interactive(session: CodingSession): Promise<Exit> {
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
       toggled.clear();
-    } else if (pending) {
-      if (cmd !== "/continue") throw Error("Resolve interrupted work first");
+    } else if (session.recovery) {
+      if (text !== "/continue") throw Error("Resolve interrupted work first");
       await session.resume();
-      pending = false;
     } else if (cmd === "/compact") await session.compact();
     else if (cmd === "/model") {
       if (!arg)
@@ -179,7 +178,7 @@ export async function interactive(session: CodingSession): Promise<Exit> {
   editor.onSubmit = (value) => {
     const text = value.trim();
     if (!text) return;
-    if (pending && !text.startsWith("/")) {
+    if (session.recovery && !text.startsWith("/")) {
       editor.setText(value);
       note = "Draft kept. Esc to abort interrupted work.";
       render();
@@ -195,11 +194,12 @@ export async function interactive(session: CodingSession): Promise<Exit> {
       toggled.clear();
       render();
     } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
-      if (pending || live(view).run || running.size)
+      if (session.recovery && matchesKey(data, "ctrl+c")) {
+        if (!running.size) exit.resolve("quit");
+      } else if (session.recovery || live(view).run || running.size)
         run(async () => {
           note = "";
           await session.abort();
-          pending = false;
         });
       else if (matchesKey(data, "ctrl+c")) exit.resolve("quit");
       else {

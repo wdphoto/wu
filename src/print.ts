@@ -8,7 +8,7 @@ export async function print(
   prompt: string,
   write: (chunk: string) => void = (chunk) => process.stdout.write(chunk),
 ) {
-  if (live(session.watch.value).run) throw Error("Interrupted work: run wu -c to review it.");
+  session.ready();
   // Each partial is a snapshot, not a delta. Only append what is new, and
   // finish from the committed answer if the last token missed the watch.
   let printed = "";

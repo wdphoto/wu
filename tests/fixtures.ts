@@ -20,7 +20,8 @@ export function fauxSession(cwd: string, file = join(cwd, "test.sqlite")) {
   const models = createModels();
   const fake = fauxProvider();
   models.setProvider(fake.provider);
-  const open = () => openSession(file, cwd, models, { provider: "faux", modelId: "faux-1" });
+  const open = (authorize?: () => Promise<void>) =>
+    openSession(file, cwd, models, { provider: "faux", modelId: "faux-1" }, authorize);
   return { cwd, file, fake, open };
 }
 
@@ -62,9 +63,13 @@ export function runCli(cwd: string, args: string[], env: NodeJS.ProcessEnv = {})
   return result;
 }
 
-export async function crash(cwd: string, file: string) {
+export async function crash(
+  cwd: string,
+  file: string,
+  phase: "generation" | "tool" | "compact" | "prompt" = "generation",
+) {
   const script = join(import.meta.dirname, "crash.ts");
-  const result = spawnSync(process.execPath, [script, cwd, file], {
+  const result = spawnSync(process.execPath, [script, cwd, file, phase], {
     cwd,
     env: childEnv(cwd),
     timeout: 6000,

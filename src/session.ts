@@ -119,6 +119,31 @@ export async function openSession(
       const root = await harness.root(ctx, model ? { agent: { model, cwd } } : undefined);
       const watch = await root.watch(ctx);
 
+      // A manual compaction can outlive a turn. The transcript alone can't
+      // tell us whether enabling the scheduler would start work.
+      const { tasks, submissions } = await harness.inspect(ctx);
+      let pending = tasks.length > 0 || submissions.length > 0;
+      let cancelling = tasks.some(({ record }) => record.abortRequested && !record.abortReason);
+      function ready() {
+        if (pending) throw Error("Interrupted work: run wu -r to review it.");
+      }
+
+      async function discard() {
+        cancelling = true;
+        // Conversation.abort() enables scheduling *before* marking its scope.
+        // Mark every task and withdraw queued follow-ups while still paused.
+        // A second crash leaves the marks for the next opener to finish.
+        for (const { record } of tasks) await harness.abortTask(record.id, ctx);
+        for (const item of submissions) {
+          if (item.status === "queued") await harness.abortSubmission(item.id, ctx);
+        }
+        await root.abort(ctx, { background: true });
+        const left = await harness.inspect(ctx);
+        if (left.tasks.length || left.submissions.length)
+          throw Error("Discard incomplete. Reopen to inspect.");
+        pending = false;
+      }
+
       // Keep input and Escape in keyboard order. Serialize only admission, never
       // the model's reply: a follow-up must be able to queue during generation.
       let tail = Promise.resolve();
@@ -132,32 +157,42 @@ export async function openSession(
         return result;
       }
 
+      function admit<T>(action: () => Promise<T>, continuing = false) {
+        const ticket = generation;
+        return ordered(async () => {
+          if (continuing) {
+            if (!pending || cancelling) throw Error("Nothing to continue");
+          } else ready();
+          await preflight();
+          if (ticket !== generation) throw Error("aborted");
+          return action();
+        });
+      }
+
       return {
         root,
         watch,
         models,
         warning,
+        ready,
+        get recovery() {
+          if (!pending) return undefined;
+          return cancelling
+            ? "Cancellation pending: Esc to finish"
+            : "Interrupted work: /continue or Esc to discard";
+        },
         resume: () =>
-          ordered(async () => {
-            await preflight();
+          admit(async () => {
             harness.resume();
-          }),
-        compact: () =>
-          ordered(async () => {
-            await preflight();
-            return root.compact("", ctx);
-          }),
+            pending = false;
+          }, true),
+        compact: () => admit(() => root.compact("", ctx)),
         abort() {
           generation++;
-          return ordered(() => root.abort(ctx));
+          return ordered(() => (pending ? discard() : root.abort(ctx)));
         },
         async send(content: string) {
-          const ticket = generation;
-          const submission = await ordered(async () => {
-            await preflight();
-            if (ticket !== generation) throw Error("aborted");
-            return root.submit({ type: "input", content }, ctx);
-          });
+          const submission = await admit(() => root.submit({ type: "input", content }, ctx));
           const result = await submission.wait(ctx);
           if (result.status !== "done" || result.type !== "input")
             throw Error([result.reason, result.detail].filter(Boolean).join(": "));
