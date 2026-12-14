@@ -38,7 +38,7 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 
 - Sending SIGINT or SIGTERM to the process closes Wu and preserves unfinished work for review. A keyboard Ctrl+C in the editor is different.
 - Enter submits. During work another message queues a follow-up. If a prompt fails before admission, Wu restores it unless you’ve started another draft. Ctrl+U clears the line. Escape cancels work; Ctrl+C exits when idle.
-- `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long details show a bounded tail; edit diffs come from the tool, not a second filesystem scan.
+- `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long results open on the last page. Use `/more 2` to step backward through tool 2’s retained pages and wrap around. Each page is limited to 60 lines and 6,000 UTF-16 units. A “truncated” label means Durable dropped output; expand the row to see the temporary file path if one was recorded. Wu never opens that path automatically. Edit counts and diffs come from the stored tool result.
 - Durable summarizes older turns as context fills. Use `/compact` to request a summary sooner. Recent turns stay verbatim; if there’s too little history, Wu reports “Nothing to compact”. During a turn, the summary waits for a turn boundary. A summary changes what the model sees, not the saved history. Look for “Summary:” in the transcript and failures in the footer.
 - `/new`, `/resume`, `/earlier`, `/help`, `/quit` manage the conversation. The footer estimates recent context from the last response, not a live token count.
 

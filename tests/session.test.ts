@@ -104,8 +104,9 @@ test("edit a fixture, run a check and reconstruct folded rows after restart", as
     assert.equal(output.filter((row) => row.kind === "user").length, 1);
     const tools = output.filter((row) => row.kind === "tool");
     assert.equal(tools.length, 2);
-    assert.match(tools[0]?.details ?? "", /red/);
-    assert.match(tools[1]?.details ?? "", /blue/);
+    assert.match(tools[0]?.text ?? "", /edit sample\.txt\s+\+1 −1/);
+    assert.match(tools[0]?.pages?.join("") ?? "", /-1 red\n\+1 blue/);
+    assert.match(tools[1]?.pages?.join("") ?? "", /blue/);
     assert.equal(output.at(-1)?.text, "Fixed.");
     assert.equal(live(view).run, undefined);
     assert.equal((await reopened.root.agent(ctx)).cwd, cwd);

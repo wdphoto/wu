@@ -35,7 +35,13 @@ if (process.env.QUEUE_TEST) {
 }
 if (process.env.TOOL_TEST) {
   const command =
-    process.env.TOOL_TEST === "wait" ? "touch started; sleep 15" : "echo hidden-output";
+    process.env.TOOL_TEST === "wait"
+      ? "touch started; sleep 15"
+      : process.env.TOOL_TEST === "failed"
+        ? "for i in {1..75}; do echo line-$i-end; done; exit 7"
+        : process.env.TOOL_TEST === "spill"
+          ? "for i in {1..2050}; do echo line-$i-end; done"
+          : "echo hidden-output";
   fake.setResponses([
     reply(fauxToolCall("bash", { command }), { stopReason: "toolUse" }),
     reply("Tool done."),

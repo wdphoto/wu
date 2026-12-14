@@ -71,18 +71,25 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     view: TranscriptView,
     note: string,
     expandAll: boolean,
-    toggled: ReadonlySet<number>,
+    toggled: ReadonlySet<string>,
+    offsets: ReadonlyMap<string, number>,
   ) {
     body.clear();
-    let index = 0;
+    const tools: { key: string; count: number }[] = [];
     const { output, usage: measured } = rows(view);
     for (const row of output) {
       if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
       else if (row.kind === "tool") {
-        const open = expandAll !== toggled.has(++index);
-        const label = (open ? "⌄ " : "› ") + index + "  " + row.text;
+        const count = row.pages?.length ?? 0;
+        const index = tools.push({ key: row.key, count });
+        const open = expandAll !== toggled.has(row.key);
+        const page = count - (offsets.get(row.key) ?? 0);
+        const more = count > 1 ? "  page " + page + "/" + count + " · /more " + index : "";
+        const label = (open ? "⌄ " : "› ") + index + "  " + row.text + more;
         body.addChild(new Text(row.failed ? style(31)(label) : dim(label), 1, 0));
-        if (open && row.details) body.addChild(new Text(row.details, 4, 0));
+        const details = row.pages?.[page - 1];
+        if (open && details) body.addChild(new Text(details, 4, 0));
+        if (open && row.spill) body.addChild(new Text(dim(row.spill), 4, 0));
       } else
         body.addChild(new Text(row.kind === "user" ? bold("› " + row.text) : dim(row.text), 1, 1));
     }
@@ -141,7 +148,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       ),
     );
     ui.requestRender();
-    return index;
+    return tools;
   }
 
   return { ui, editor, render };

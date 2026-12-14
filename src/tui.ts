@@ -7,7 +7,7 @@ import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import { screen } from "./screen.js";
 
 const help =
-  "/new · /continue · /resume · /model [id] · /thinking [level] · /compact · /earlier · /fold N · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+O all tools · Esc abort · /quit";
 // Number() alone also accepts exponents, hex and fractional forms.
 export function positiveIndex(value: string) {
   const n = Number(value);
@@ -56,15 +56,17 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
   let view = transcript.merge(watch.value);
   let note = "",
     expandAll = false;
-  const toggled = new Set<number>();
+  const toggled = new Set<string>();
   const running = new Set<Promise<void>>();
   const { ui, editor, render: paint } = screen(session, exit.reject);
-  let toolCount = 0;
+  // Display numbers shift when /earlier fills a gap. Keep choices with the tool.
+  let tools: ReturnType<typeof paint> = [];
+  const offsets = new Map<string, number>();
   let stopped = false;
   function render() {
     if (stopped) return;
     try {
-      toolCount = paint(view, note, expandAll, toggled);
+      tools = paint(view, note, expandAll, toggled, offsets);
     } catch (error) {
       exit.reject(error);
     }
@@ -79,21 +81,29 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
     const [cmd, arg, extra] = text.split(/\s+/, 3);
     if (!cmd) return;
     const next = exitCommands.get(cmd);
-    if (cmd.startsWith("/") && (extra || (arg && !["/fold", "/model", "/thinking"].includes(cmd))))
+    if (
+      cmd.startsWith("/") &&
+      (extra || (arg && !["/fold", "/more", "/model", "/thinking"].includes(cmd)))
+    )
       throw Error("Unexpected argument. See /help.");
     if (next) {
       if (running.size > 1 || (!session.recovery && busy())) throw Error("Esc to stop work first");
       exit.resolve(next);
     } else if (cmd === "/help") note = help;
-    else if (cmd === "/fold") {
-      const foldIndex = positiveIndex(arg ?? "");
-      if (!foldIndex || foldIndex > toolCount)
-        throw Error("Use /fold N with a displayed tool number.");
-      if (!toggled.delete(foldIndex)) toggled.add(foldIndex);
+    else if (cmd === "/more") {
+      const index = positiveIndex(arg ?? "");
+      const tool = tools[index - 1];
+      if (!tool || tool.count < 2) throw Error("Use /more N with a paged tool.");
+      offsets.set(tool.key, ((offsets.get(tool.key) ?? 0) + 1) % tool.count);
+      if (expandAll) toggled.delete(tool.key);
+      else toggled.add(tool.key);
+    } else if (cmd === "/fold") {
+      const tool = tools[positiveIndex(arg ?? "") - 1];
+      if (!tool) throw Error("Use /fold N with a displayed tool number.");
+      if (!toggled.delete(tool.key)) toggled.add(tool.key);
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
-      toggled.clear();
     } else if (cmd === "/model") {
       if (!arg)
         note =
