@@ -1,5 +1,6 @@
 /** The terminal is a view, not a second conversation. Durable's watch supplies
  * both startup history and live updates. Only presentation choices live here. */
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { ConversationTranscript, UserEntry } from "@earendil-works/pi-durable";
 import {
@@ -11,7 +12,7 @@ import {
   isKeyRelease,
   matchesKey,
 } from "@earendil-works/pi-tui";
-import { type CodingSession, hasQueuedWrite, live } from "./session.js";
+import { type CodingSession, defaultModelId, hasQueuedWrite, live } from "./session.js";
 import { clean, turnUsage } from "./transcript.js";
 import { screen } from "./screen.js";
 
@@ -122,7 +123,8 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
         "Project: " + session.cwd,
         "Auth route: " + authRoute,
         "Model: " + (model ? model.provider + "/" + model.modelId : "none"),
-        "Thinking: " + (thinkingLevel ?? "off"),
+        "Thinking: " +
+          (thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : "no Wu level requested"),
       ].join("\n");
     } else if (cmd === "/more") {
       const index = positiveIndex(arg ?? "");
@@ -139,16 +141,23 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
     } else if (cmd === "/model") {
-      if (!arg)
-        note =
-          models
-            .getModels("openai")
-            .map((m) => m.id)
-            .join(" · ") || "No OpenAI models available.";
-      else {
-        await session.setModel(arg);
-        note = "Model set: " + arg;
-      }
+      if (arg) await session.setModel(arg);
+      const ref = arg ? { provider: "openai", modelId: arg } : (await session.agent()).model;
+      const selected = ref && models.getModel(ref.provider, ref.modelId);
+      const catalog = models.getModels("openai").map((m) => m.id);
+      const other = catalog.filter((id) => id !== defaultModelId && id !== selected?.id);
+      if (defaultModelId !== selected?.id && catalog.includes(defaultModelId))
+        other.unshift(defaultModelId);
+      note = [
+        arg
+          ? "Model set: " + arg + " · access not checked"
+          : "Local OpenAI catalog · account access not checked",
+        !arg && "Selected: " + (ref?.modelId ?? "none") + (selected ? "" : " (not in catalog)"),
+        selected && "Thinking options: " + getSupportedThinkingLevels(selected).join(" · "),
+        !arg && other.join(" · "),
+      ]
+        .filter(Boolean)
+        .join("\n");
     } else if (session.recovery) {
       if (text !== "/continue") throw Error("Resolve interrupted work first");
       await session.resume();
@@ -157,7 +166,9 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       const { levels, thinkingLevel } = await session.thinking(arg);
       note = thinkingLevel
         ? "Thinking set: " + thinkingLevel
-        : (arg ? "Unknown thinking level. " : "") + levels.join(" · ");
+        : (arg ? "Unsupported level: " + arg + ". " : "") +
+          "Thinking options: " +
+          levels.join(" · ");
     } else note = help;
   }
 

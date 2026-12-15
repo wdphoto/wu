@@ -20,6 +20,34 @@ test("new sessions default to Luna low without requiring a login", async (t) => 
   });
 });
 
+test("model choices describe local support without proving access or switching", async (t) => {
+  await runTerminal(await workspace(t), cli, { WU_MODEL: "gpt-5-pro" }, async (tty, expect) => {
+    await expect("gpt-5-pro");
+    tty.write("/model\r");
+    await expect("Local OpenAI catalog");
+    await expect("access not checked");
+    await expect("Selected: gpt-5-pro");
+    await expect("Thinking options: high");
+    await expect("gpt-6-luna");
+    tty.write("/thinking low\r");
+    await expect("Unsupported level: low. Thinking options: high");
+    tty.write("/session\r");
+    await expect("Model: openai/gpt-5-pro");
+    await expect("Thinking: no Wu level requested");
+    tty.write("/model gpt-4.1\r");
+    await expect("Model set: gpt-4.1");
+    await expect("access not checked");
+    await expect("Thinking options: off");
+    tty.write("/model gpt-5.4\r");
+    await expect("Model set: gpt-5.4");
+    tty.write("/session\r");
+    await expect("Model: openai/gpt-5.4");
+    await expect("Thinking: no Wu level requested");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
 test("an unavailable account model leaves the editor ready to switch to Luna", async (t) => {
   await runTerminal(
     await workspace(t),
@@ -318,7 +346,11 @@ test("a retired saved model can be replaced without quitting", async (t) => {
       tty.write("/thinking\r");
       await expect("Error: Model unavailable");
       tty.write("/model\r");
+      await expect("retired-model");
+      await expect("not in catalog");
       await expect("gpt-5.4");
+      tty.write("/session\r");
+      await expect("retired-model");
       tty.write("/model gpt-5.4\r");
       await expect("Model set");
       tty.write("/thinking\r");
