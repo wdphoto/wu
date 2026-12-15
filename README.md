@@ -10,10 +10,13 @@ wu -c              # Continue the latest session
 wu -r              # Pick a saved session
 wu -p "question"   # Stream one answer to stdout
 wu --model ID      # Choose an OpenAI model
+wu --read-only     # Read project text only (supported macOS systems)
 wu -v              # Show the version
 ```
 
 In Wu: `/help` lists commands, `/session` shows session details, `/usage` shows token counts, and `/quit` exits.
+
+`--read-only` offers only `read` for UTF-8 files up to 50 KiB, including `AGENTS.md`. Use relative ASCII paths. Links, hidden paths and common credential and session filenames are excluded. Wu refuses this mode without macOS kernel path confinement. It isn't a sandbox or a secret scanner: allowed text can reach OpenAI, and Wu still saves sessions. Use the flag again with `-c` or `-r` to see read-only history.
 
 ## Specs
 

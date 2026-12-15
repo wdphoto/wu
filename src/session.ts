@@ -17,7 +17,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { codingTools } from "./tools.js";
+import { codingTools, readOnlyTools } from "./tools.js";
+import type { ProjectReader } from "./project-read.js";
 
 export const defaultModelId = "gpt-6-luna";
 
@@ -62,19 +63,28 @@ export function hasQueuedWrite(inbox: unknown) {
   );
 }
 
-async function projectInstructions(cwd: string) {
-  const path = join(cwd, "AGENTS.md");
+async function projectInstructions(cwd: string, read?: ProjectReader) {
+  // Only the first lookup can establish absence. A dangling link or a file
+  // that disappears after lstat is unreadable, not an empty instruction set.
+  function missing(err: unknown): undefined {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") return;
+    throw err;
+  }
   try {
-    // A missing file is normal. A broken link or a pipe is not.
-    const info = await lstat(path).catch((err: unknown) => {
-      if (err instanceof Error && "code" in err && err.code === "ENOENT") return;
-      throw err;
-    });
-    if (!info) return { status: "missing", text: "" };
-    if ((info.isSymbolicLink() ? await stat(path) : info).isFile()) {
-      const text = await readFile(path, "utf8");
-      return { status: text ? "loaded" : "empty", text };
+    let text: string | undefined;
+    if (read) {
+      // The launch directory may no longer be reachable by its original name.
+      text = await read("AGENTS.md").catch(missing);
+    } else {
+      const path = join(cwd, "AGENTS.md");
+      const info = await lstat(path).catch(missing);
+      if (info) {
+        if (!(info.isSymbolicLink() ? await stat(path) : info).isFile()) return;
+        text = await readFile(path, "utf8");
+      }
     }
+    if (text === undefined) return { status: "missing", text: "" };
+    return { status: text ? "loaded" : "empty", text };
   } catch {
     // Keep the local transcript and cancellation available.
   }
@@ -87,8 +97,10 @@ export async function openSession(
   models: Models,
   model?: { provider: string; modelId: string },
   authorize?: () => Promise<void>,
+  read?: ProjectReader,
 ) {
-  const instructions = await projectInstructions(cwd);
+  const readOnly = read !== undefined;
+  const instructions = await projectInstructions(cwd, read);
   const warning =
     instructions === undefined
       ? "Cannot read AGENTS.md. Fix it and reopen before starting work."
@@ -98,7 +110,7 @@ export async function openSession(
     await authorize?.();
   }
   const registry = createRegistry();
-  registry.install(codingTools);
+  registry.install(read ? readOnlyTools(read) : codingTools);
   registry.install(
     defineExtension({
       name: "wu",
@@ -106,7 +118,9 @@ export async function openSession(
         section(
           "preamble",
           () =>
-            "You are Wu, a concise coding agent. Inspect before editing. Verify your work. Ask before destructive actions.",
+            readOnly
+              ? "You are Wu, a concise coding agent in read-only mode. Use only project-relative text reads. You cannot edit files or run commands."
+              : "You are Wu, a concise coding agent. Inspect before editing. Verify your work. Ask before destructive actions.",
           { tag: false },
         ),
         section("cwd", () => cwd),
@@ -126,7 +140,7 @@ export async function openSession(
       {
         models,
         registry,
-        env: () => new NodeExecutionEnv({ cwd }),
+        env: () => (readOnly ? undefined : new NodeExecutionEnv({ cwd })),
         // Don't strand follow-ups behind a failed run. Their callers need an
         // explicit failure so the terminal can return to idle.
         settings: { afterFailedRun: "withdraw" },
@@ -180,6 +194,7 @@ export async function openSession(
       return {
         agent: () => ordered(() => root.agent(ctx)),
         id: basename(file, ".sqlite"),
+        readOnly,
         cwd,
         root,
         watch,

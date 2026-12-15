@@ -9,6 +9,7 @@ import manifest from "../package.json" with { type: "json" };
 import { openAI } from "./models.js";
 import { latest, project, type SessionSummary } from "./storage.js";
 import { defaultModelId, openSession } from "./session.js";
+import { projectReader } from "./project-read.js";
 import { print, PrintInterrupted } from "./print.js";
 import { clean } from "./transcript.js";
 import { interactive, positiveIndex, type Exit } from "./tui.js";
@@ -17,6 +18,7 @@ const help = `wu ${manifest.version} — a local Durable coding agent
 
   wu                 start a new conversation
   wu -p "question"   stream a single turn to stdout
+  wu --read-only     project text reads only; separate history (supported macOS)
   wu -c              continue the latest prompt (use -r if ambiguous)
   wu -r              pick a project session
   wu --model ID      choose the OpenAI model (default: ${defaultModelId}, low thinking)
@@ -30,6 +32,7 @@ async function main() {
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
       print: { type: "string", short: "p" },
+      "read-only": { type: "boolean", default: false },
       continue: { type: "boolean", short: "c" },
       resume: { type: "boolean", short: "r" },
       model: { type: "string" },
@@ -42,12 +45,14 @@ async function main() {
   if ((!values.print || values.resume) && !(stdin.isTTY && stdout.isTTY))
     throw Error('Use wu -p "question" without a terminal.');
   const cwd = process.cwd();
+  const readOnly = values["read-only"];
+  const read = readOnly ? projectReader(cwd) : undefined;
   const { models, authorize, authRoute } = openAI();
   const modelId = values.model || process.env.WU_MODEL || defaultModelId;
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
 
   while (mode !== "quit") {
-    const history = await project(cwd);
+    const history = await project(cwd, readOnly);
     let target: string | SessionSummary;
     if (mode === "new") target = history.fresh();
     else if (mode === "continue") target = latest(history.sessions);
@@ -77,7 +82,7 @@ async function main() {
     const model = mode === "new" ? { provider: "openai", modelId } : undefined;
     if (model && !models.getModel(model.provider, modelId))
       throw Error("Unknown OpenAI model: " + modelId);
-    const session = await openSession(target, cwd, models, model, authorize);
+    const session = await openSession(target, cwd, models, model, authorize, read);
     if (values.print) {
       try {
         await print(session, values.print);

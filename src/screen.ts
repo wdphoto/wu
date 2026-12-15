@@ -132,6 +132,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     status.setText(
       dim(
         [
+          session.readOnly && "read-only",
           ref && clean(ref.modelId),
           !model && "Model unavailable · choose /model",
           agent.thinkingLevel,

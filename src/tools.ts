@@ -1,3 +1,4 @@
+import { projectRead, type ProjectReader } from "./project-read.js";
 import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import {
   createBashTool,
@@ -18,17 +19,27 @@ const bash = createBashTool({
   },
 });
 
-const allowed = new Set(["read", "write", "edit", "bash"]);
+// Durable checks both model calls and executeTool() here, before recording intent.
+function allow(...names: string[]) {
+  return hook(ToolTask, {
+    beforeTool({ name }) {
+      if (!names.includes(name)) return { block: name + " is not allowed" };
+    },
+  });
+}
 
 export const codingTools = defineExtension({
   name: "coding-tools",
   tools: [createReadTool(), createWriteTool(), createEditTool(), bash],
-  // Durable checks both model calls and executeTool() here, before recording intent.
-  hooks: [
-    hook(ToolTask, {
-      beforeTool({ name }) {
-        if (!allowed.has(name)) return { block: name + " is not allowed" };
-      },
-    }),
-  ],
+  hooks: [allow("read", "write", "edit", "bash")],
 });
+
+// Recovery can skip the hook after intent was committed. Do not register
+// unrestricted implementations at all, even for a resumed tool task.
+export function readOnlyTools(read: ProjectReader) {
+  return defineExtension({
+    name: "coding-tools",
+    tools: [projectRead(read)],
+    hooks: [allow("read")],
+  });
+}

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { projectReader } from "../dist/project-read.js";
 import { openSession } from "../dist/session.js";
 
 export async function workspace(t: TestContext) {
@@ -20,8 +21,15 @@ export function fauxSession(cwd: string, file = join(cwd, "test.sqlite"), contex
   const models = createModels();
   const fake = fauxProvider({ models: [{ id: "faux-1", contextWindow }] });
   models.setProvider(fake.provider);
-  const open = (authorize?: () => Promise<void>) =>
-    openSession(file, cwd, models, { provider: "faux", modelId: "faux-1" }, authorize);
+  const open = (authorize?: () => Promise<void>, readOnly = false) =>
+    openSession(
+      file,
+      cwd,
+      models,
+      { provider: "faux", modelId: "faux-1" },
+      authorize,
+      readOnly ? projectReader(cwd) : undefined,
+    );
   return { cwd, file, fake, open };
 }
 
@@ -69,6 +77,8 @@ export async function crash(
   phase:
     | "generation"
     | "tool"
+    | "project-write"
+    | "write-intent"
     | "compact"
     | "manual"
     | "background"

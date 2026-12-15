@@ -138,8 +138,12 @@ export function verifySelection(selected: SessionSummary) {
   }
 }
 
-export async function project(cwd: string) {
-  const key = createHash("sha256").update(cwd).digest("hex");
+export async function project(cwd: string, readOnly = false) {
+  // A normal reopen must never grant write access to a read-only turn.
+  // NUL cannot occur in a path. Keep existing writable sessions discoverable.
+  const key = createHash("sha256")
+    .update(readOnly ? "read-only\0" + cwd : cwd)
+    .digest("hex");
   const dir = join(process.env.WU_HOME || join(homedir(), ".wu"), "sessions", key);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   return {

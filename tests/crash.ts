@@ -75,7 +75,11 @@ if (phase === "tool-aborted") {
       return result;
     };
   }
-  if (phase === "tool") {
+  if (phase === "write-intent") {
+    // Durable committed the intent, but the filesystem hasn't been changed yet.
+    NodeExecutionEnv.prototype.writeFile = crash;
+  }
+  if (phase === "tool" || phase === "project-write") {
     session.watch.start(async (call) => {
       if (call.kind === "value" && live(call.value).tools?.[0]?.status === "pending") crash();
     });
@@ -84,6 +88,10 @@ if (phase === "tool-aborted") {
     async () => {
       if (phase === "tool")
         await session.root.submit({ type: "input", content: "queued follow-up" }, ctx);
+      if (phase === "project-write" || phase === "write-intent")
+        return reply(fauxToolCall("write", { path: "marker", content: "changed" }), {
+          stopReason: "toolUse",
+        });
       return reply(fauxToolCall("bash", { command: "echo once >> marker" }), {
         stopReason: "toolUse",
       });
