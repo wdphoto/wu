@@ -7,7 +7,7 @@ import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import { screen } from "./screen.js";
 
 const help =
-  "/new · /continue · /resume · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+O all tools · Esc abort · /quit";
 // Number() alone also accepts exponents, hex and fractional forms.
 export function positiveIndex(value: string) {
   const n = Number(value);
@@ -21,7 +21,7 @@ const exitCommands = new Map<string, Exit>([
   ["/resume", "resume"],
 ]);
 
-export async function interactive(session: CodingSession): Promise<Exit> {
+export async function interactive(session: CodingSession, authRoute = "custom"): Promise<Exit> {
   const exit = Promise.withResolvers<Exit>();
   let shuttingDown = false;
   // Process signals close the session rather than invoking the editor's
@@ -37,7 +37,7 @@ export async function interactive(session: CodingSession): Promise<Exit> {
   try {
     let next: Exit;
     try {
-      next = await edit(session, exit);
+      next = await edit(session, exit, authRoute);
     } finally {
       await session.close();
     }
@@ -48,7 +48,7 @@ export async function interactive(session: CodingSession): Promise<Exit> {
   }
 }
 
-async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
+async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, authRoute: string) {
   const { root, watch, models } = session;
   const transcript = new ConversationTranscript((query, limit, context) =>
     root.entries(query, limit, undefined, context),
@@ -90,7 +90,16 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>) {
       if (running.size > 1 || (!session.recovery && busy())) throw Error("Esc to stop work first");
       exit.resolve(next);
     } else if (cmd === "/help") note = help;
-    else if (cmd === "/more") {
+    else if (cmd === "/session") {
+      const { model, thinkingLevel } = await session.agent();
+      note = [
+        "\nSession: " + session.id,
+        "Project: " + session.cwd,
+        "Auth route: " + authRoute,
+        "Model: " + (model ? model.provider + "/" + model.modelId : "none"),
+        "Thinking: " + (thinkingLevel ?? "off"),
+      ].join("\n");
+    } else if (cmd === "/more") {
       const index = positiveIndex(arg ?? "");
       const tool = tools[index - 1];
       if (!tool || tool.count < 2) throw Error("Use /more N with a paged tool.");

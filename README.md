@@ -38,6 +38,7 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 
 ## In the terminal
 
+- `/session` shows the conversation ID, project, model, thinking level and configured auth route. It never checks credentials or contacts the provider.
 - Sending SIGINT or SIGTERM to the process closes Wu and preserves unfinished work for review. A keyboard Ctrl+C in the editor is different.
 - Enter submits. During work another message queues a follow-up. If a prompt fails before admission, Wu restores it unless you’ve started another draft. Ctrl+U clears the line. Escape cancels work; Ctrl+C exits when idle.
 - `/fold 2` toggles tool row 2. Ctrl+O toggles all. Long results open on the last page. Use `/more 2` to step backward through tool 2’s retained pages and wrap around. Each page is limited to 60 lines and 6,000 UTF-16 units. A “truncated” label means Durable dropped output; expand the row to see the temporary file path if one was recorded. Wu never opens that path automatically. Edit counts and diffs come from the stored tool result.

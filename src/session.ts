@@ -1,7 +1,7 @@
 /** Both frontends use this session. Wu selects the environment and prompt;
  * Durable owns the loop, recorded tool calls, retries and conversation. */
 import { lstat, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { inspectRecovery } from "./recovery.js";
 import { lockSession, type SessionSummary, verifySelection } from "./storage.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -198,6 +198,9 @@ export async function openSession(
       }
 
       return {
+        agent: () => ordered(() => root.agent(ctx)),
+        id: basename(file, ".sqlite"),
+        cwd,
         root,
         watch,
         models,

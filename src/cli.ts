@@ -42,7 +42,7 @@ async function main() {
   if ((!values.print || values.resume) && !(stdin.isTTY && stdout.isTTY))
     throw Error('Use wu -p "question" without a terminal.');
   const cwd = process.cwd();
-  const { models, authorize } = openAI();
+  const { models, authorize, authRoute } = openAI();
   const modelId = values.model || process.env.WU_MODEL || defaultModelId;
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
 
@@ -90,7 +90,7 @@ async function main() {
       }
       return;
     }
-    mode = await interactive(session);
+    mode = await interactive(session, authRoute);
   }
 }
 

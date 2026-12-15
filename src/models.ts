@@ -82,5 +82,5 @@ export function openAI() {
       throw Error("Run /login openai in Pi, or explicitly set WU_AUTH=api-key and OPENAI_API_KEY.");
     }
   }
-  return { models, authorize };
+  return { models, authorize, authRoute: keyMode ? "API key" : "Pi OAuth" };
 }
