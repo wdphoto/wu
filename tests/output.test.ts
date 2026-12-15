@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { fixture, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
-import { pages, rows } from "../dist/transcript.js";
+import { pages, rows, turnUsage } from "../dist/transcript.js";
 
 test("a truncated shell result retains its status and spill location", async (t) => {
   const cwd = await workspace(t);
@@ -39,6 +39,63 @@ test("long lines and split Unicode stay bounded and lossless", () => {
     assert.equal(part.isWellFormed(), true);
     assert.ok(part.length <= 6000);
     assert.ok(part.trimEnd().split("\n").length <= 60);
+  }
+});
+
+test("usage never reports a subtotal across a gap or unmetered tool round", async (t) => {
+  const { fake, open } = await fixture(t);
+  fake.setResponses([
+    reply(call("bash", { command: "true" }), { stopReason: "toolUse" }),
+    reply("Done."),
+  ]);
+  const session = await open();
+  try {
+    await session.send("run");
+  } finally {
+    await session.close();
+  }
+  const restored = await open();
+  try {
+    const transcript = new ConversationTranscript((query, limit, context) =>
+      restored.root.entries(query, limit, undefined, context),
+    );
+    const view = transcript.merge(restored.watch.value);
+    const [first, last] = view.items.filter(
+      (i) => i.kind === "entry" && i.entry.kind === "pi.assistant",
+    );
+    assert.ok(first?.kind === "entry" && last?.kind === "entry");
+    const partial = view.items.slice(0, view.items.indexOf(last));
+    assert.match(turnUsage({ ...view, items: partial }), /unavailable/);
+    const gap = { kind: "gap" as const, after: first.entry.id, upTo: last.entry.id };
+    assert.match(turnUsage({ ...view, items: [...partial, gap, last] }), /unavailable/);
+    assert.match(turnUsage(view), /Last turn:/);
+    const answer = structuredClone(last);
+    const response = answer.entry.model?.[0];
+    assert.ok(response?.role === "assistant");
+    const amended = () => turnUsage({ ...view, items: [...partial, answer] });
+    Object.assign(response.usage, {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 120,
+    });
+    const totalOnly = amended();
+    response.stopReason = "length";
+    assert.match(totalOnly, /^Last turn: \d+ tokens$/);
+    assert.match(amended(), /unavailable/);
+    response.content = [{ type: "toolCall", id: "truncated", name: "read", arguments: {} }];
+    assert.match(amended(), /unavailable/);
+    const copy = structuredClone(first);
+    const msg = copy.entry.model?.[0];
+    assert.ok(msg?.role === "assistant");
+    msg.usage.totalTokens = 0;
+    assert.match(
+      turnUsage({ ...view, items: view.items.map((i) => (i === first ? copy : i)) }),
+      /unavailable/,
+    );
+  } finally {
+    await restored.close();
   }
 });
 

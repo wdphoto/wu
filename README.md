@@ -38,6 +38,7 @@ Only OpenAI is wired up. `/model` shows the local catalog, not a guarantee of ac
 
 ## In the terminal
 
+- `/usage` shows reported model tokens for the last prompt, including all tool rounds. Input includes cache reads and writes; output includes reasoning. The footer instead estimates context from the latest response. Unreported breakdowns are omitted. Truncated turns, missing reports or incomplete history can leave usage unavailable.
 - `/session` shows the conversation ID, project, model, thinking level and configured auth route. It never checks credentials or contacts the provider.
 - Sending SIGINT or SIGTERM to the process closes Wu and preserves unfinished work for review. A keyboard Ctrl+C in the editor is different.
 - Enter submits. During work another message queues a follow-up. If a prompt fails before admission, Wu restores it unless you’ve started another draft. Ctrl+U clears the line. Escape cancels work; Ctrl+C exits when idle.

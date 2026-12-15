@@ -3,6 +3,8 @@
 import { stripVTControlCharacters } from "node:util";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
+  AssistantEntry,
+  UserEntry,
   CompactionEntry,
   ToolResultEntry,
   type ToolDiagnostic,
@@ -91,6 +93,41 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     .filter((d) => d.code !== "full_output" && d.code !== "exit_code")
     .map((d) => clean(d.message));
   row.pages = pages([content, ...notes].filter(Boolean).join("\n"));
+}
+
+// A user turn can include several generations separated by tool results.
+// Don't mistake an incomplete window or an unmetered round for a cheap turn.
+export function turnUsage(view: TranscriptView) {
+  let breakdown = true;
+  let input = 0,
+    output = 0,
+    total = 0;
+  for (let i = view.items.length - 1; i >= 0; i--) {
+    const item = view.items[i];
+    if (item?.kind !== "entry") break;
+    if (UserEntry.is(item.entry)) {
+      if (total)
+        return (
+          `Last turn: ${total} tokens` + (breakdown ? ` · ${input} input · ${output} output` : "")
+        );
+      break;
+    }
+    if (!AssistantEntry.is(item.entry)) continue;
+    const msg = item.entry.model?.[0];
+    if (msg?.role !== "assistant" || (msg.stopReason !== "stop" && msg.stopReason !== "toolUse"))
+      break;
+    if (!total && msg.content.some((part) => part.type === "toolCall")) break;
+    const u = msg.usage;
+    if (!(u.totalTokens > 0)) break;
+    // pi-ai separates cache tokens from input; reasoning is already in output.
+    const prompt = u.input + u.cacheRead + u.cacheWrite;
+    // A provider can report the total without all individual counters.
+    if (prompt + u.output !== u.totalTokens) breakdown = false;
+    input += prompt;
+    output += u.output;
+    total += u.totalTokens;
+  }
+  return "Usage unavailable for the last turn.";
 }
 
 export function rows(view: TranscriptView) {

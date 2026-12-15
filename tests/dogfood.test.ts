@@ -44,6 +44,11 @@ assert.equal(greet(),"hello");
     await expect("exit 1");
     await expect("edit hello.mjs");
     await expect("Edited the greeting.");
+    tty.write("/usage\r");
+    await expect("Last turn: 480");
+    await expect("tokens");
+    await expect("400 input");
+    await expect("80 output");
     tty.write("/fold 2\r");
     await expect("not ok 1");
     tty.write("/fold 3\r");
@@ -68,8 +73,12 @@ assert.equal(greet(),"hello");
     auth,
     async (tty, expect) => {
       await expect("Verified locally.");
+      tty.write("/usage\r");
+      await expect("Last turn: 240 tokens");
       tty.write("Confirm the greeting.\r");
       await expect("Hello");
+      tty.write("/usage\r");
+      await expect("Usage unavailable");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
     },

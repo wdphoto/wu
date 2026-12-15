@@ -33,6 +33,15 @@ globalThis.fetch = async (_url, init) => {
       },
       { status: 400 },
     );
+  const usage = process.env.DOGFOOD
+    ? {
+        input_tokens: 100,
+        input_tokens_details: { cached_tokens: 25 },
+        output_tokens: 20,
+        output_tokens_details: { reasoning_tokens: 10 },
+        total_tokens: 120,
+      }
+    : undefined;
   const item = { type: "message", id: "msg_1", role: "assistant", content: [] };
   const stream = new ReadableStream({
     start(controller) {
@@ -53,7 +62,7 @@ globalThis.fetch = async (_url, init) => {
         emit("response.output_item.done", {
           item: { ...tool, arguments: JSON.stringify(step.arguments) },
         });
-        emit("response.completed", { response: { status: "completed", output: [] } });
+        emit("response.completed", { response: { status: "completed", output: [], usage } });
         controller.close();
         return;
       }
@@ -78,7 +87,7 @@ globalThis.fetch = async (_url, init) => {
       emit("response.output_item.done", {
         item: { ...item, content: [{ type: "output_text", text: answer }] },
       });
-      emit("response.completed", { response: { status: "completed", output: [] } });
+      emit("response.completed", { response: { status: "completed", output: [], usage } });
       controller.close();
     },
   });
