@@ -19,12 +19,13 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { codingTools, readOnlyTools } from "./tools.js";
 import type { ProjectReader } from "./project-read.js";
+import { shortName } from "./names.js";
 
-export const defaultModelId = "gpt-6-luna";
+export const defaultModel = "luna";
 
 // Only Luna gets a thinking preset. Other models may not support low.
 function modelSettings(model: { provider: string; modelId: string }) {
-  const luna = model.provider === "openai" && model.modelId === defaultModelId;
+  const luna = model.provider === "openai" && shortName(model.modelId) === defaultModel;
   return { model, thinkingLevel: luna ? ("low" as const) : null };
 }
 

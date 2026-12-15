@@ -29,7 +29,7 @@ test("the editor recalls this conversation after reopening, not commands or anot
     cli,
     offline,
     async (tty, expect) => {
-      await expect("gpt-6-luna");
+      await expect("luna");
       tty.write("/usage\r");
       await expect("Usage unavailable");
       tty.write(up);
@@ -50,7 +50,7 @@ test("the editor recalls this conversation after reopening, not commands or anot
 test("history restores a multiline draft and its insertion point", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, cli, offline, async (tty, expect) => {
-    await expect("gpt-6-luna");
+    await expect("luna");
     tty.write("\x1b[200~old top\nold bottom\x1b[201~\r");
     await expect("Hello");
     tty.write("\x1b[200~draft top\ndraft end\x1b[201~");

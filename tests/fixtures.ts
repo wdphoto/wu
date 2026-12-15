@@ -17,9 +17,14 @@ export async function workspace(t: TestContext) {
   return realpath(dir);
 }
 
-export function fauxSession(cwd: string, file = join(cwd, "test.sqlite"), contextWindow = 128000) {
+export function fauxSession(
+  cwd: string,
+  file = join(cwd, "test.sqlite"),
+  contextWindow = 128000,
+  tokensPerSecond?: number,
+) {
   const models = createModels();
-  const fake = fauxProvider({ models: [{ id: "faux-1", contextWindow }] });
+  const fake = fauxProvider({ tokensPerSecond, models: [{ id: "faux-1", contextWindow }] });
   models.setProvider(fake.provider);
   const open = (authorize?: () => Promise<void>, readOnly = false) =>
     openSession(

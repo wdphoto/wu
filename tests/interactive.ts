@@ -6,7 +6,12 @@ import { Markdown } from "@earendil-works/pi-tui";
 import { interactive } from "../dist/tui.js";
 import { fauxSession } from "./fixtures.ts";
 
-const { fake, open } = fauxSession(process.cwd());
+const { fake, open } = fauxSession(
+  process.cwd(),
+  undefined,
+  undefined,
+  process.env.METER_TEST ? 50 : undefined,
+);
 fake.setResponses([
   async (_, options) => {
     const signal = options?.signal;
@@ -21,6 +26,8 @@ fake.setResponses([
   reply("Ready again."),
 ]);
 
+if (process.env.METER_TEST)
+  fake.setResponses([reply("Streaming. " + "live ".repeat(50) + "Finished.")]);
 if (process.env.QUEUE_TEST) {
   fake.setResponses([
     async () => {

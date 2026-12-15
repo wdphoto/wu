@@ -13,13 +13,48 @@ const leave = "\x1b[?2004l";
 
 test("new sessions default to Luna low without requiring a login", async (t) => {
   await runTerminal(await workspace(t), cli, {}, async (tty, expect) => {
-    await expect("gpt-6-luna");
+    await expect("luna");
     await expect("low");
     tty.write("/quit\r");
     await expect(leave);
   });
 });
 
+test("short names resolve for new sessions and changes without migrating a saved pin", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(
+    cwd,
+    cli,
+    { ...env, NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}` },
+    async (tty, expect) => {
+      await expect("astra");
+      tty.write("/session\r");
+      await expect("Model: openai/gpt-6.3-astra");
+      tty.write("/model sol\r");
+      await expect("Model set: gpt-6.2-sol");
+      tty.write("/model gpt-6-sol\r");
+      await expect("Model set: gpt-6-sol");
+      tty.write("Save the pin.\r");
+      await expect("Hello");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+    ["--model", "astra"],
+  );
+  await runTerminal(
+    cwd,
+    cli,
+    { WU_MODEL: "luna" },
+    async (tty, expect) => {
+      await expect("sol");
+      tty.write("/session\r");
+      await expect("Model: openai/gpt-6-sol");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+    ["-c"],
+  );
+});
 test("model choices describe local support without proving access or switching", async (t) => {
   await runTerminal(await workspace(t), cli, { WU_MODEL: "gpt-5-pro" }, async (tty, expect) => {
     await expect("gpt-5-pro");
@@ -28,7 +63,7 @@ test("model choices describe local support without proving access or switching",
     await expect("access not checked");
     await expect("Selected: gpt-5-pro");
     await expect("Thinking options: high");
-    await expect("gpt-6-luna");
+    await expect("luna");
     tty.write("/thinking low\r");
     await expect("Unsupported level: low. Thinking options: high");
     tty.write("/session\r");

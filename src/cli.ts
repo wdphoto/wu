@@ -8,7 +8,8 @@ import { stdin, stdout } from "node:process";
 import manifest from "../package.json" with { type: "json" };
 import { openAI } from "./models.js";
 import { latest, project, type SessionSummary } from "./storage.js";
-import { defaultModelId, openSession } from "./session.js";
+import { modelChoices } from "./names.js";
+import { defaultModel, openSession } from "./session.js";
 import { projectReader } from "./project-read.js";
 import { print, PrintInterrupted } from "./print.js";
 import { clean } from "./transcript.js";
@@ -21,7 +22,7 @@ const help = `wu ${manifest.version} — a local Durable coding agent
   wu --read-only     project text reads only; separate history (supported macOS)
   wu -c              continue the latest prompt (use -r if ambiguous)
   wu -r              pick a project session
-  wu --model ID      choose the OpenAI model (default: ${defaultModelId}, low thinking)
+  wu --model ID      choose an OpenAI name or ID (default: ${defaultModel}, low thinking)
 
 Use only in trusted projects. The agent can run shell commands and edit files
 with your account's permissions. In Wu, type /help for controls.`;
@@ -48,7 +49,9 @@ async function main() {
   const readOnly = values["read-only"];
   const reader = readOnly ? projectReader(cwd) : undefined;
   const { models, authorize, authRoute } = openAI();
-  const modelId = values.model || process.env.WU_MODEL || defaultModelId;
+  const requested = values.model || process.env.WU_MODEL || defaultModel;
+  const modelId =
+    modelChoices(models.getModels("openai").map((m) => m.id)).get(requested) ?? requested;
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
 
   while (mode !== "quit") {

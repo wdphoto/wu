@@ -53,7 +53,7 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
   assert.equal(before.status, 1);
   assert.match(before.stdout, /helo/);
   await runTerminal(cwd, cli, { ...auth, DOGFOOD: "1" }, async (tty, expect) => {
-    await expect("gpt-6-luna");
+    await expect("luna");
     await expect("low");
     tty.write("/context\r");
     await expect("Context estimate unavailable");

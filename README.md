@@ -9,7 +9,7 @@ wu                 # Start a session
 wu -c              # Continue the latest session
 wu -r              # Pick a saved session
 wu -p "question"   # Stream one answer to stdout
-wu --model ID      # Choose an OpenAI model
+wu --model luna    # Choose the newest local Luna or pass an exact OpenAI model ID
 wu --read-only     # Read project text only (supported macOS systems)
 wu -v              # Show the version
 ```

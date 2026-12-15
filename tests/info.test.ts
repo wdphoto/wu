@@ -22,7 +22,7 @@ for (const status of ["missing", "loaded", "empty", "unreadable"]) {
       tty.onData((data) => {
         output += data;
       });
-      await expect("gpt-6-luna");
+      await expect("luna");
       if (status !== "unreadable") await writeFile(path, "changed after launch");
       tty.write("/instructions\r");
       await expect("AGENTS.md: " + status);
@@ -44,7 +44,7 @@ test("/session shows the saved conversation and current auth route without a log
       NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
     },
     async (tty, expect) => {
-      await expect("gpt-6-luna");
+      await expect("luna");
       tty.write("/session extra\r");
       await expect("Unexpected argument");
       tty.write("/session\r");
@@ -66,7 +66,7 @@ test("/session shows the saved conversation and current auth route without a log
     cli,
     {},
     async (tty, expect) => {
-      await expect("gpt-6-luna");
+      await expect("luna");
       tty.resize(42, 24);
       tty.write("/session\r");
       await expect("Session:");

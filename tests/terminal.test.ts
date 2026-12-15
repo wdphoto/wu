@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdir } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readdir, watch, writeFile } from "node:fs/promises";
 import test from "node:test";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -27,7 +28,9 @@ test("empty sessions anchor the editor and footer on first paint and resize", as
         const beforeFooter = output.slice(0, output.indexOf("faux-1"));
         const lines = stripVTControlCharacters(beforeFooter).split("\n");
         assert.equal(lines.length, height);
-        assert.match(lines.at(-2) ?? "", /──/);
+        assert.match(lines.at(-3) ?? "", /──/);
+        assert.match(lines.at(-2) ?? "", /\//);
+        assert.match(lines.at(-1) ?? "", /■ 0\/0↑ t\/s/);
         return lines;
       }
       await frame(30);
@@ -38,8 +41,8 @@ test("empty sessions anchor the editor and footer on first paint and resize", as
         tty.resize(40, height);
         await expect("\x1b[2J");
         const lines = await frame(height);
-        assert.match(lines.at(-3) ?? "", /\/m/);
-        assert.match(lines.slice(0, -4).join("\n"), /Choose model/);
+        assert.match(lines.at(-4) ?? "", /\/m/);
+        assert.match(lines.slice(0, -5).join("\n"), /Choose model/);
       }
       tty.write("\x15");
       tty.write("/quit\r");
@@ -48,6 +51,87 @@ test("empty sessions anchor the editor and footer on first paint and resize", as
   );
 });
 
+test("quitting cancels a Git lookup even when it ignores SIGTERM", async (t) => {
+  const cwd = await workspace(t);
+  const git = join(cwd, "git");
+  await writeFile(git, "#!/bin/sh\ntrap '' TERM\n: > ready\nexec /bin/sleep 7\n", { mode: 0o700 });
+  async function waitForGit() {
+    for await (const event of watch(cwd, { signal: AbortSignal.timeout(4500) })) {
+      if (event.filename === "ready") return;
+    }
+  }
+  // fs.promises.watch is lazy: start consuming before the PTY can spawn Git.
+  const ready = waitForGit();
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { PATH: cwd },
+    async (tty, expect) => {
+      await Promise.all([ready, expect("faux-1")]);
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
+});
+
+test("the footer refreshes the working branch when the queue drains", async (t) => {
+  const cwd = await workspace(t);
+  execFileSync("git", ["init", "-q", "-b", "footer-topic"], {
+    cwd,
+    env: { HOME: cwd, PATH: "/usr/bin:/bin" },
+  });
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { TOOL_TEST: "1", PATH: "/usr/bin:/bin" },
+    async (tty, expect) => {
+      await expect("~/ (footer-topic)");
+      let data = "";
+      tty.onData((chunk) => {
+        data += chunk;
+      });
+      execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/next-topic"], {
+        cwd,
+        env: { HOME: cwd, PATH: "/usr/bin:/bin" },
+      });
+      tty.write("test\r");
+      await expect("Tool done.");
+      await expect("~/ (next-topic)");
+      assert.doesNotMatch(data, /Esc to stop/);
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
+});
+
+test("streaming paints a nonzero speed before completion and resets live speed", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    join(import.meta.dirname, "interactive.ts"),
+    { METER_TEST: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.resize(40, 12);
+      await expect("faux-1");
+      let data = "";
+      tty.onData((chunk) => {
+        data += chunk;
+      });
+      tty.write("stream\r");
+      await expect("Streaming.");
+      await expect("Finished.");
+      await expect("~/");
+      await expect("↑ t/s");
+      await expect("faux-1");
+      const plain = stripVTControlCharacters(data);
+      assert.match(plain.split("Finished.")[0] ?? "", /■ [1-9]\d*\/[1-9]\d*↑ t\/s/);
+      assert.match(plain.slice(plain.lastIndexOf("~/")), /■ 0\/[1-9]\d*↑ t\/s/);
+      assert.ok(!data.includes("\x1b[3J"));
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
+});
 function assertAnchored(output: string, height: number) {
   // Replay just the vertical motions and line clears in Pi's incremental
   // updates. A newline on the bottom row scrolls the footer up with it.

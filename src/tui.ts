@@ -2,7 +2,12 @@
  * both startup history and live updates. Only presentation choices live here. */
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { ConversationTranscript, UserEntry } from "@earendil-works/pi-durable";
+import {
+  AssistantEntry,
+  ConversationTranscript,
+  UserEntry,
+  type TranscriptView,
+} from "@earendil-works/pi-durable";
 import {
   getKeybindings,
   setKeybindings,
@@ -12,8 +17,10 @@ import {
   isKeyRelease,
   matchesKey,
 } from "@earendil-works/pi-tui";
-import { type CodingSession, defaultModelId, hasQueuedWrite, live } from "./session.js";
+import { modelChoices } from "./names.js";
+import { type CodingSession, defaultModel, hasQueuedWrite, live } from "./session.js";
 import { clean, turnUsage } from "./transcript.js";
+import type { Tokometer } from "./tokometer.js";
 import { screen } from "./screen.js";
 
 const help =
@@ -58,6 +65,52 @@ export async function interactive(session: CodingSession, authRoute = "custom"):
   }
 }
 
+function outputLength(parts: readonly { text?: string; thinking?: string; arguments?: unknown }[]) {
+  let length = 0;
+  for (const part of parts) {
+    const text =
+      part.text ?? part.thinking ?? (part.arguments ? JSON.stringify(part.arguments) : "");
+    for (const _ of text) length++;
+  }
+  return length;
+}
+
+function latestAnswer(view: TranscriptView) {
+  for (let i = view.items.length - 1; i >= 0; i--) {
+    const item = view.items[i];
+    if (item?.kind !== "entry") break;
+    if (AssistantEntry.is(item.entry)) return item.entry;
+    if (UserEntry.is(item.entry)) break;
+  }
+}
+
+// Only watch transitions count. Opening history, folding tools and repainting
+// the editor must not replay an old answer into the speed estimate.
+export function observeMeter(
+  meter: Tokometer,
+  view: TranscriptView,
+  next: TranscriptView,
+  paused: boolean,
+  now: number,
+) {
+  if (paused) return;
+  const entry = latestAnswer(next);
+  const final = entry && entry.id !== latestAnswer(view)?.id ? entry.model?.[0] : undefined;
+  const { run, generation } = live(next);
+  // An overflow may commit an error and restart after compaction without
+  // incrementing the attempt. A coalesced watch still sees the new entry.
+  const key =
+    run && generation && !generation.retry
+      ? [run.taskId, run.turns, generation.attempt, entry?.id].join(":")
+      : undefined;
+  meter.observe(
+    key,
+    generation?.message ? outputLength(generation.message.content) : 0,
+    now,
+    final?.role === "assistant" ? final.usage.output : 0,
+  );
+}
+
 async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, authRoute: string) {
   const { root, watch, models } = session;
   const transcript = new ConversationTranscript((query, limit, context) =>
@@ -68,7 +121,15 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
     expandAll = false;
   const toggled = new Set<string>();
   const running = new Set<Promise<void>>();
-  const { ui, editor, render: paint } = screen(session, exit.reject);
+  const {
+    ui,
+    editor,
+    render: paint,
+    meter,
+    tick,
+    refreshBranch,
+    dispose,
+  } = screen(session, exit.reject);
   function remember(text: string) {
     if (!text.trimStart().startsWith("/") && clean(text) === text) editor.addToHistory(text);
   }
@@ -141,16 +202,19 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
     } else if (cmd === "/model") {
-      if (arg) await session.setModel(arg);
-      const ref = arg ? { provider: "openai", modelId: arg } : (await session.agent()).model;
+      const choices = modelChoices(models.getModels("openai").map((m) => m.id));
+      const id = arg && (choices.get(arg) ?? arg);
+      if (id) await session.setModel(id);
+      const ref = id ? { provider: "openai", modelId: id } : (await session.agent()).model;
       const selected = ref && models.getModel(ref.provider, ref.modelId);
-      const catalog = models.getModels("openai").map((m) => m.id);
-      const other = catalog.filter((id) => id !== defaultModelId && id !== selected?.id);
-      if (defaultModelId !== selected?.id && catalog.includes(defaultModelId))
-        other.unshift(defaultModelId);
+      const other = [...choices.keys()].filter(
+        (name) => name !== defaultModel && choices.get(name) !== selected?.id,
+      );
+      if (choices.has(defaultModel) && choices.get(defaultModel) !== selected?.id)
+        other.unshift(defaultModel);
       note = [
         arg
-          ? "Model set: " + arg + " · access not checked"
+          ? "Model set: " + id + " · access not checked"
           : "Local OpenAI catalog · account access not checked",
         !arg && "Selected: " + (ref?.modelId ?? "none") + (selected ? "" : " (not in catalog)"),
         selected && "Thinking options: " + getSupportedThinkingLevels(selected).join(" · "),
@@ -257,9 +321,15 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       }),
     );
     watch.start(async (call) => {
+      if (stopped) return;
       if (call.kind === "failed") exit.reject(call.error);
       else {
-        view = transcript.merge(call.value);
+        const next = transcript.merge(call.value);
+        observeMeter(meter, view, next, !!session.recovery, performance.now());
+        // A follow-up can start in the same commit. Refresh when the queue drains.
+        if (live(view).run && !live(next).run) refreshBranch();
+        tick();
+        view = next;
         render();
       }
     });
@@ -269,11 +339,13 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
         exit.reject("error" in end ? end.error : Error("Conversation watch " + end.kind));
     });
     ui.start();
+    refreshBranch();
     render();
     return await exit.promise;
   } finally {
     setKeybindings(previous);
     stopped = true;
+    dispose();
     ui.stop();
   }
 }

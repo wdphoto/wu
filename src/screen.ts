@@ -1,10 +1,15 @@
 /** Build Pi's widgets once. Each repaint projects a transcript and local
  * presentation choices; no key handling or scheduling lives here. */
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { shortName } from "./names.js";
+import { Tokometer } from "./tokometer.js";
 import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
 import {
   Editor,
   CURSOR_MARKER,
   truncateToWidth,
+  sliceByColumn,
   visibleWidth,
   SelectList,
   matchesKey,
@@ -114,17 +119,6 @@ class CommandEditor extends Editor {
 }
 
 // Important messages may wrap. Drop optional fields as a group from the right.
-function footer(width: number, important: string[], details: string[]) {
-  let line = important.join(" · ");
-  for (const detail of details) {
-    if (!detail) continue;
-    const next = line ? line + " · " + detail : detail;
-    if (visibleWidth(next) > width) break;
-    line = next;
-  }
-  return line;
-}
-
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 export class EditDiff {
   constructor(private readonly text: string) {}
@@ -181,11 +175,40 @@ export class Footer extends Text {
   }
   important: string[] = [];
   details: string[] = [];
-  override render(width: number) {
-    // Resize can repaint without another Durable watch update.
-    this.setText(dim(footer(width - 2, this.important, this.details)));
+  location = "";
+  meter = new Tokometer();
+
+  override render(width: number, compact = false) {
+    const space = Math.max(1, width - 2);
+    const alert = this.important.join(" · ");
+    const path = clean(this.location).replace(/\s+/g, " ");
+    const room = space - (alert ? visibleWidth(alert) + 2 : 0);
+    const length = visibleWidth(path);
+    const location =
+      length <= room
+        ? path
+        : room < 8
+          ? ""
+          : "…" + sliceByColumn(path, length - room + 1, room - 1, true);
+    const { lit, color, speed, peak } = this.meter.read(performance.now());
+    const light = lit ? "\x1b[38;2;" + color + "m■\x1b[0m" : dim("■");
+    const meter = light + dim(" " + speed + "/" + peak + "↑ t/s");
+    const info = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
+    const gap = space - visibleWidth(info);
+    const left = visibleWidth(meter) < gap ? meter : gap > 1 ? light : "";
+    const line = left + " ".repeat(Math.max(0, gap - visibleWidth(left))) + info;
+    // Keep alerts intact even when only one footer row fits.
+    const first = [location, alert].filter(Boolean).join("  ");
+    if (compact) this.setText(alert ? dim(alert) : line);
+    else this.setText(first ? dim(first) + "\n" + line : line);
     return super.render(width);
   }
+}
+
+function directory(cwd: string) {
+  const home = homedir();
+  const path = cwd === home ? "~" : cwd.startsWith(home + "/") ? "~" + cwd.slice(home.length) : cwd;
+  return path.endsWith("/") ? path : path + "/";
 }
 
 function queuedPrompts(inbox: unknown) {
@@ -250,7 +273,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       this.previousNote = note;
       this.previousHistory = history;
       const input = editor.render(width);
-      const footer = status.render(width);
+      const compact = height <= 10 || input.length + 2 > height;
+      const footer = status.render(width, compact);
       // Keep wrapped diagnostics intact above the editor if they would bury the cursor.
       const overflow = footer.length + input.length > height && footer.length > 1;
       const bottom = overflow
@@ -298,6 +322,39 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   const body = new Container();
   const message = new Text("", 1, 0);
   const status = new Footer();
+  const path = directory(session.cwd);
+  status.location = path;
+  let git: ReturnType<typeof execFile> | undefined;
+  function refreshBranch() {
+    if (session.readOnly) return;
+    git?.kill("SIGKILL");
+    const child = execFile(
+      "git",
+      ["symbolic-ref", "--quiet", "--short", "HEAD"],
+      { cwd: session.cwd, timeout: 1500, killSignal: "SIGKILL", maxBuffer: 8192, encoding: "utf8" },
+      (error, out) => {
+        if (git !== child) return;
+        git = undefined;
+        status.location = error ? path : path + " (" + out.trim() + ")";
+        ui.requestRender();
+      },
+    );
+    git = child;
+  }
+  // Blink by scheduling Pi frames, never a transcript rebuild. At idle the
+  // meter returns no deadline, so there is no background polling.
+  let timer: NodeJS.Timeout | undefined;
+  function tick() {
+    clearTimeout(timer);
+    const { delay } = status.meter.read(performance.now());
+    if (delay !== undefined) timer = setTimeout(tick, Math.ceil(delay));
+    ui.requestRender();
+  }
+  function dispose() {
+    clearTimeout(timer);
+    git?.kill("SIGKILL");
+    git = undefined;
+  }
   const editor = new CommandEditor(ui, {
     borderColor: dim,
     selectList,
@@ -354,9 +411,9 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const activity =
       session.recovery ??
       (state.generation?.retry
-        ? "Retrying… · Esc to stop"
+        ? "Retrying…"
         : state.run
-          ? "Working · Esc to stop"
+          ? "Working"
           : state.compactions?.length
             ? "Compacting…"
             : state.runFailure?.reason);
@@ -364,23 +421,29 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       measured && measured.model === ref?.modelId && measured.provider === ref.provider
         ? measured.tokens
         : 0;
-    const usage =
+    const pressure =
       model &&
       Number.isFinite(model.contextWindow) &&
       model.contextWindow > 0 &&
       Number.isSafeInteger(tokens) &&
       tokens > 0
         ? tokens * 100 < model.contextWindow
-          ? "<1% context"
-          : "~" + Math.round((tokens / model.contextWindow) * 100) + "% context"
+          ? "<1%"
+          : Math.round((tokens / model.contextWindow) * 100) + "%"
         : "";
     // Command output can span many lines. Keep the live footer below it.
     const messageText =
       typeof note === "string"
         ? note
         : [
-            usage && model
-              ? usage + ": " + tokens + " / " + model.contextWindow + " tokens"
+            pressure && model
+              ? (pressure === "<1%" ? "" : "~") +
+                pressure +
+                " context: " +
+                tokens +
+                " / " +
+                model.contextWindow +
+                " tokens"
               : "Context estimate unavailable",
             "Model: " + (ref?.modelId ?? "none"),
             "Basis: latest assistant usage total divided by the model window. Requires a model match and fresh usage after compaction or a history gap. Excludes later input and tool results.",
@@ -396,10 +459,14 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       !model && (ref ? clean(ref.modelId) : "Model") + " unavailable · choose /model",
       session.warning,
     ].filter((part): part is string => typeof part === "string" && part.length > 0);
-    status.details = [model && ref ? clean(ref.modelId) : "", agent.thinkingLevel ?? "", usage];
+    status.details = [
+      model && ref ? clean(shortName(ref.modelId)) : "",
+      agent.thinkingLevel ?? "",
+      pressure,
+    ];
     ui.requestRender();
     return tools;
   }
 
-  return { ui, editor, render };
+  return { ui, editor, render, meter: status.meter, tick, refreshBranch, dispose };
 }

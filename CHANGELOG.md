@@ -7,6 +7,13 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+## [0.0.36] - 2026-12-15
+
+### Added
+
+- The footer shows the project path, Git branch when available, estimated live and peak output speed, model, thinking level and context pressure. Short panes prioritize alerts and the editor.
+- Use `luna`, `sol`, `astra`, `terra` or `cyber` with `--model`, `WU_MODEL` or `/model` for the newest matching generation in the local OpenAI catalog. Exact IDs and saved sessions keep their selected generation.
+
 ## [0.0.35] - 2026-12-15
 
 ### Changed
@@ -215,7 +222,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.35...HEAD
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.36...HEAD
+[0.0.36]: https://github.com/wdphoto/wu/compare/v0.0.35...v0.0.36
 [0.0.35]: https://github.com/wdphoto/wu/compare/v0.0.34...v0.0.35
 [0.0.34]: https://github.com/wdphoto/wu/compare/v0.0.33...v0.0.34
 [0.0.33]: https://github.com/wdphoto/wu/compare/v0.0.32...v0.0.33
