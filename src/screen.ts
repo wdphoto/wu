@@ -3,6 +3,7 @@
 import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
 import {
   Editor,
+  visibleWidth,
   SelectList,
   matchesKey,
   Markdown,
@@ -101,6 +102,31 @@ class CommandEditor extends Editor {
   }
 }
 
+// Important messages may wrap. Drop optional fields as a group from the right.
+function footer(width: number, important: string[], details: string[]) {
+  let line = important.join(" · ");
+  for (const detail of details) {
+    if (!detail) continue;
+    const next = line ? line + " · " + detail : detail;
+    if (visibleWidth(next) > width) break;
+    line = next;
+  }
+  return line;
+}
+
+export class Footer extends Text {
+  constructor() {
+    super("", 1, 0);
+  }
+  important: string[] = [];
+  details: string[] = [];
+  override render(width: number) {
+    // Resize can repaint without another Durable watch update.
+    this.setText(dim(footer(width - 2, this.important, this.details)));
+    return super.render(width);
+  }
+}
+
 export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   // Pi draws on a later tick, after requestRender and the watch listener
   // return. Catch failures at that boundary, not at process level.
@@ -117,7 +143,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   const terminal = new ProcessTerminal();
   const ui: TuiMainScreen = new Screen(terminal);
   const body = new Container();
-  const status = new Text("", 1, 0);
+  const message = new Text("", 1, 0);
+  const status = new Footer();
   const editor = new CommandEditor(ui, {
     borderColor: dim,
     selectList,
@@ -125,6 +152,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   ui.addChild(new Text(bold("wu") + dim("  " + clean(process.cwd())), 1, 0));
   ui.addChild(body);
   ui.addChild(editor);
+  ui.addChild(message);
   ui.addChild(status);
   ui.setFocus(editor);
 
@@ -176,7 +204,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const activity =
       session.recovery ??
       (state.generation?.retry
-        ? "Retrying…"
+        ? "Retrying… · Esc to stop"
         : state.run
           ? "Working · Esc to stop"
           : state.compactions?.length
@@ -190,25 +218,18 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       model && Number.isFinite(model.contextWindow) && model.contextWindow > 0 && tokens > 0
         ? "~" + Math.ceil((tokens / model.contextWindow) * 100) + "% context"
         : "";
-    status.setText(
-      dim(
-        [
-          session.readOnly && "read-only",
-          ref && clean(ref.modelId),
-          !model && "Model unavailable · choose /model",
-          agent.thinkingLevel,
-          usage,
-          activity,
-          queued && !session.recovery && queued + " queued",
-          hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
-          state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
-          session.warning,
-          clean(note),
-        ]
-          .filter(Boolean)
-          .join("  ·  "),
-      ),
-    );
+    // Command output can span many lines. Keep the live footer below it.
+    message.setText(note ? dim(clean(note)) : "");
+    status.important = [
+      activity,
+      queued && !session.recovery && queued + " queued",
+      hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
+      session.readOnly && "read-only",
+      state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
+      !model && (ref ? clean(ref.modelId) : "Model") + " unavailable · choose /model",
+      session.warning,
+    ].filter((part): part is string => typeof part === "string" && part.length > 0);
+    status.details = [model && ref ? clean(ref.modelId) : "", agent.thinkingLevel ?? "", usage];
     ui.requestRender();
     return tools;
   }
