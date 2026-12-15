@@ -8,7 +8,7 @@ import { turnUsage } from "./transcript.js";
 import { screen } from "./screen.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /instructions · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+O all tools · Esc abort · /quit";
 // Number() alone also accepts exponents, hex and fractional forms.
 export function positiveIndex(value: string) {
   const n = Number(value);
@@ -91,6 +91,8 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       if (running.size > 1 || (!session.recovery && busy())) throw Error("Esc to stop work first");
       exit.resolve(next);
     } else if (cmd === "/help") note = help;
+    else if (cmd === "/instructions")
+      note = `\nAGENTS.md: ${session.instructionStatus} at open\nLaunch directory only: ${session.cwd}`;
     else if (cmd === "/usage") note = turnUsage(view);
     else if (cmd === "/session") {
       const { model, thinkingLevel } = await session.agent();

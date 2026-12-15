@@ -87,9 +87,11 @@ async function projectInstructions(cwd: string) {
       if (err instanceof Error && "code" in err && err.code === "ENOENT") return;
       throw err;
     });
-    if (!info) return "";
-    if ((info.isSymbolicLink() ? await stat(path) : info).isFile())
-      return await readFile(path, "utf8");
+    if (!info) return { status: "missing", text: "" };
+    if ((info.isSymbolicLink() ? await stat(path) : info).isFile()) {
+      const text = await readFile(path, "utf8");
+      return { status: text ? "loaded" : "empty", text };
+    }
   } catch {
     // Keep the local transcript and cancellation available.
   }
@@ -130,7 +132,7 @@ export async function openSession(
           { tag: false },
         ),
         section("cwd", () => cwd),
-        section("project", () => instructions ?? ""),
+        section("project", () => instructions?.text ?? ""),
       ],
     }),
   );
@@ -205,6 +207,7 @@ export async function openSession(
         watch,
         models,
         warning,
+        instructionStatus: instructions?.status ?? "unreadable",
         ready: recovery.ready,
         get recovery() {
           return recovery.message;

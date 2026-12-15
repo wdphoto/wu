@@ -1,12 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
 import { cli, workspace, withHome } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 import { project } from "../dist/storage.js";
 
 const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };
 const leave = "\x1b[?2004l";
+
+for (const status of ["missing", "loaded", "empty", "unreadable"]) {
+  test("/instructions reports the opening snapshot: " + status, async (t) => {
+    const cwd = await workspace(t);
+    const path = join(cwd, "AGENTS.md");
+    if (status === "unreadable") await mkdir(path);
+    if (status === "loaded" || status === "empty")
+      await writeFile(path, status === "empty" ? "" : "PRIVATE_SENTINEL");
+    await writeFile(join(cwd, "AGENTS.local.md"), "PRIVATE_SENTINEL");
+    await runTerminal(cwd, cli, {}, async (tty, expect) => {
+      let output = "";
+      tty.onData((data) => {
+        output += data;
+      });
+      await expect("gpt-6-luna");
+      if (status !== "unreadable") await writeFile(path, "changed after launch");
+      tty.write("/instructions\r");
+      await expect("AGENTS.md: " + status);
+      await expect("Launch directory only");
+      assert.doesNotMatch(output, /PRIVATE_SENTINEL|changed after launch/);
+      tty.write("/quit\r");
+      await expect(leave);
+    });
+  });
+}
 
 test("/session shows the saved conversation and current auth route without a login", async (t) => {
   const cwd = await workspace(t);

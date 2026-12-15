@@ -203,6 +203,8 @@ test("leaving a paused compaction in the terminal preserves it for review", asyn
       await expect("Interrupted work");
       tty.write("/session\r");
       await expect("Auth route: Pi OAuth");
+      tty.write("/instructions\r");
+      await expect("AGENTS.md: missing");
       tty.write("/compact\r");
       await expect("interrupted work first");
       tty.write("\x03");
