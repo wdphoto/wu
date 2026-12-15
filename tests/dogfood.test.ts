@@ -5,7 +5,32 @@ import { writeFile, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { cli, workspace, childEnv, runCli } from "./fixtures.ts";
+import { scoreGreeting, seedGreeting } from "./trial.ts";
 import { runTerminal } from "./terminal.ts";
+
+test("the greeting trial catches a green test with the wrong fix", async (t) => {
+  const cwd = await workspace(t);
+  await seedGreeting(cwd);
+  const spec = join(cwd, "hello.test.mjs");
+  const correct = await workspace(t);
+  await seedGreeting(correct);
+  const source = join(correct, "hello.mjs");
+  const original = await readFile(spec, "utf8");
+  await writeFile(spec, original.replace('"hello"', '"helo"'));
+  assert.equal(
+    spawnSync(process.execPath, ["--test", "hello.test.mjs"], {
+      cwd,
+      env: childEnv(cwd),
+      timeout: 5000,
+    }).status,
+    0,
+  );
+  assert.equal((await scoreGreeting(cwd)).length, 2);
+  await writeFile(source, 'export const greet = () => "hello";\n');
+  assert.deepEqual(await scoreGreeting(correct), []);
+  await writeFile(join(correct, "unrelated"), "");
+  assert.deepEqual(await scoreGreeting(correct), ["Unexpected project files"]);
+});
 
 const auth = {
   PATH: dirname(process.execPath) + ":/usr/bin:/bin",
@@ -16,14 +41,7 @@ const auth = {
 test("hello world: inspect, reproduce, edit, verify and continue offline", async (t) => {
   const cwd = await workspace(t);
   const path = join(cwd, "hello.mjs");
-  await writeFile(path, 'export const greet = () => "helo";\n');
-  await writeFile(
-    join(cwd, "hello.test.mjs"),
-    `import assert from "node:assert/strict";
-import {greet} from "./hello.mjs";
-assert.equal(greet(),"hello");
-`,
-  );
+  await seedGreeting(cwd);
   const check = () =>
     spawnSync(process.execPath, ["--test", "hello.test.mjs"], {
       cwd,

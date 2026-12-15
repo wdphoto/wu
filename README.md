@@ -78,6 +78,22 @@ After `npm ci`, run `node --test tests/dogfood.test.ts`. It starts the built CLI
 
 The replies and tool requests are scripted; the shell, file edits, terminal and SQLite sessions are real. This checks the workflow, not model judgment, live authentication or provider availability. Compared with stock Pi, Wu is intentionally narrower: OpenAI only, no in-app login or refresh, four built-in tools, no plugin loader, and only the launch directory’s `AGENTS.md`. Use Pi for other providers, extensions or layered project instructions.
 
+### Visible offline trial
+
+After building, run this from the checkout in a visible terminal. The preload replaces fetch with scripted replies; the key is a dummy. The project and session data use separate temporary directories.
+
+```sh
+root="$PWD"
+trial=$(node tests/trial.ts new) &&
+home=$(mktemp -d) &&
+(cd "$trial" && WU_HOME="$home" WU_AUTH=api-key OPENAI_API_KEY=dummy \
+  NODE_OPTIONS="--import=\"$root/tests/responses.ts\"" DOGFOOD=1 "$root/dist/cli.js")
+```
+
+Send `Inspect and fix the greeting.`, then `Rerun the tests.`, then `/quit`. Back in the checkout, run `node tests/trial.ts check "$trial"`. A passing replay has four calls (read, failing test, edit, passing test), one typo fix and no unrelated edits. A green test alone isn't enough: changing the assertion to accept the typo also passes.
+
+The scorer compares file names and contents without running candidate code. It doesn't check permissions or external effects. This tests the harness, **not** model judgment. A future model comparison needs fresh fixtures, a trusted scorer outside Wu's write access and the same prompt for each run. Record model, thinking level, initial failure, verification, tool calls, unnecessary edits, interventions and final diff.
+
 ## Read the code in stages
 
 1. **Start with one turn.** Run `npm test`. Read the first test in `tests/session.test.ts`. The faux provider substitutes only the model; storage, execution and tools are real. No model account is needed.
