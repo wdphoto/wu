@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { copyFile, link, rename, stat, symlink, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
@@ -33,6 +33,81 @@ async function conversation(cwd: string, file: string, prompt?: string) {
     await session.close();
   }
 }
+
+test("filter keeps duplicate session identities and cannot open a hidden row", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const { fresh } = await project(cwd);
+    const first = fresh(),
+      second = fresh(),
+      other = fresh();
+    await conversation(cwd, first, "same [Title]");
+    await conversation(cwd, second, "same [Title]");
+    await conversation(cwd, other, "unrelated");
+    const sessions = (await project(cwd)).sessions;
+    const index = (file: string) => String(sessions.findIndex((s) => s.file === file) + 1);
+    const prompt = "Session (Enter to exit)";
+    const id = (file: string) => basename(file, ".sqlite");
+    await runTerminal(
+      cwd,
+      cli,
+      env,
+      async (tty, expect) => {
+        await expect(prompt);
+        tty.write("/xyz\r");
+        await expect("No matches");
+        await expect(prompt);
+        tty.write("/\r");
+        await expect("unrelated");
+        await expect(prompt);
+        tty.write("/[TITLE]\r");
+        for (const session of sessions)
+          if (session.file !== other)
+            await expect(index(session.file) + " " + id(session.file).slice(0, 8));
+        await expect(prompt);
+        tty.write(index(first) + "\r");
+        await expect("same [Title]");
+        tty.write("/session\r");
+        await expect(id(first));
+        tty.write("/quit\r");
+      },
+      ["-r"],
+    );
+    await runTerminal(
+      cwd,
+      cli,
+      env,
+      async (tty, expect) => {
+        await expect(prompt);
+        tty.write("/same\r");
+        await expect(prompt);
+        tty.write(index(other) + "\r");
+        await expect("No such session");
+      },
+      ["-r"],
+      1,
+    );
+    const writer = await fauxSession(cwd, second).open();
+    try {
+      await runTerminal(
+        cwd,
+        cli,
+        env,
+        async (tty, expect) => {
+          await expect(prompt);
+          tty.write("/same\r");
+          await expect(prompt);
+          tty.write(index(second) + "\r");
+          await expect("Session in use");
+        },
+        ["-r"],
+        1,
+      );
+    } finally {
+      await writer.close();
+    }
+  });
+});
 
 test("same basename, separate session lists", async (t) => {
   const cwd = await workspace(t);

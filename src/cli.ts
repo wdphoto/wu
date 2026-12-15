@@ -59,21 +59,40 @@ async function main() {
     else {
       const sessions = history.sessions;
       if (!sessions.length) throw Error("No sessions here yet. Start with wu.");
-      for (const [index, session] of sessions.entries()) {
-        console.log(
-          index + 1,
-          basename(session.file).slice(0, 8),
-          session.time === undefined ? "unknown time" : new Date(session.time).toLocaleString(),
-          clean(session.preview),
-        );
-      }
+      // Keep the original row numbers even when a filter hides earlier rows.
+      // Never rescan here: the selected snapshot is revalidated under lock.
+      const all = sessions.map((session, index) => ({
+        number: index + 1,
+        session,
+        preview: clean(session.preview),
+      }));
+      let visible = all;
       const picker = createInterface({ input: stdin, output: stdout });
       try {
-        const choice = (await picker.question("Session (Enter to exit): ")).trim();
-        if (!choice) return;
-        const selected = sessions[positiveIndex(choice) - 1];
-        if (!selected) throw Error("No such session");
-        target = selected;
+        console.log("/text filters previews · / shows all");
+        while (true) {
+          for (const { number, session, preview } of visible) {
+            console.log(
+              String(number),
+              basename(session.file).slice(0, 8),
+              session.time === undefined ? "unknown time" : new Date(session.time).toLocaleString(),
+              preview,
+            );
+          }
+          if (!visible.length) console.log("No matches. Try /text or / to reset.");
+          const choice = (await picker.question("Session (Enter to exit): ")).trim();
+          if (!choice) return;
+          if (choice.startsWith("/")) {
+            const query = choice.slice(1).trim().toLowerCase();
+            visible = all.filter((item) => item.preview.toLowerCase().includes(query));
+            continue;
+          }
+          const number = positiveIndex(choice);
+          const selected = visible.find((item) => item.number === number);
+          if (!selected) throw Error("No such session");
+          target = selected.session;
+          break;
+        }
       } finally {
         picker.close();
       }
