@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readdir } from "node:fs/promises";
 import test from "node:test";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { cli, workspace, fauxSession } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
@@ -9,6 +10,138 @@ import { runTerminal } from "./terminal.ts";
 // boundaries distinguish a new session from a redraw of the old one.
 const enter = "\x1b[?2004h";
 const leave = "\x1b[?2004l";
+
+test("empty sessions anchor the editor and footer on first paint and resize", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    join(import.meta.dirname, "interactive.ts"),
+    {},
+    async (tty, expect) => {
+      // Pi writes full frames top to bottom on startup and dimension changes.
+      let output = "";
+      tty.onData((chunk) => {
+        output += chunk;
+      });
+      async function frame(height: number) {
+        await expect("faux-1");
+        const beforeFooter = output.slice(0, output.indexOf("faux-1"));
+        const lines = stripVTControlCharacters(beforeFooter).split("\n");
+        assert.equal(lines.length, height);
+        assert.match(lines.at(-2) ?? "", /──/);
+        return lines;
+      }
+      await frame(30);
+      tty.write("/m");
+      await expect("Choose model");
+      for (const height of [12, 24]) {
+        output = "";
+        tty.resize(40, height);
+        await expect("\x1b[2J");
+        const lines = await frame(height);
+        assert.match(lines.at(-3) ?? "", /\/m/);
+        assert.match(lines.slice(0, -4).join("\n"), /Choose model/);
+      }
+      tty.write("\x15");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
+});
+
+function assertAnchored(output: string, height: number) {
+  // Replay just the vertical motions and line clears in Pi's incremental
+  // updates. A newline on the bottom row scrolls the footer up with it.
+  let row = height - 2;
+  let footer = height;
+  assert.ok(!output.includes("\x1b[2J") && !output.includes("\x1b[3J"));
+  for (const [token, count, direction] of output.matchAll(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: match literal PTY escape sequences.
+    /\x1b\[(\d+)([AB])|\n|\x1b\[2K|faux-1/g,
+  )) {
+    if (direction === "A") row -= Number(count);
+    else if (direction === "B") row += Number(count);
+    else if (token === "faux-1") footer = row;
+    else if (token === "\n") {
+      if (row === height) footer--;
+      else row++;
+    } else if (row === footer) footer = 0;
+  }
+  assert.equal(footer, height);
+  assert.equal(row, height - 2);
+}
+
+test("undo after dismissing help keeps the caret and footer anchored", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    join(import.meta.dirname, "interactive.ts"),
+    {},
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.resize(36, 10);
+      await expect("\x1b[2J");
+      await expect("faux-1");
+      tty.write("/help\r");
+      await expect("/earlier");
+      await expect("faux-1");
+      tty.write("\x1b[200~one\ntwo\nthree\nfour\nfive\x1b[201~");
+      await expect("five");
+      await expect("\x1b[2A\x1b[5G");
+      let output = "";
+      tty.onData((chunk) => {
+        output += chunk;
+      });
+      tty.write("\x1b");
+      await expect("\x1b[5G");
+      tty.write("\x1f");
+      await expect("\x1b[1G");
+      assertAnchored(output, 10);
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
+});
+
+test("dismissing a menu over overflowing help keeps the caret and footer anchored", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    join(import.meta.dirname, "interactive.ts"),
+    {},
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("/help\r");
+      await expect("/earlier");
+      tty.resize(40, 8);
+      await expect("\x1b[2J");
+      await expect("faux-1");
+      await expect("\x1b[2A\x1b[1G");
+      let output = "";
+      tty.onData((chunk) => {
+        output += chunk;
+      });
+      tty.write("/");
+      await expect("Explain context");
+      await expect("\x1b[2G");
+      tty.write("\x1b");
+      await expect("\x1b[2G");
+      assertAnchored(output, 8);
+      // Escape again to dismiss help itself. Its first rows have already
+      // scrolled off screen, so deleting them would clear terminal history.
+      output = "";
+      tty.write("\x1b");
+      await expect("\x1b[2G");
+      tty.write("x");
+      await expect("\x1b[3G");
+      assertAnchored(output, 8);
+      output = "";
+      tty.write("\x15/usage\r");
+      await expect("Usage unavailable");
+      await expect("\x1b[1G");
+      assertAnchored(output, 8);
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
+});
 
 test("CLI redraws on resize, switches sessions and restores the terminal", async (t) => {
   const cwd = await workspace(t);

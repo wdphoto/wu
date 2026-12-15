@@ -7,6 +7,12 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+## [0.0.35] - 2026-12-15
+
+### Changed
+
+- The terminal editor and footer stay at the bottom of short sessions. Multiline drafts and command menus grow upward.
+
 ## [0.0.34] - 2026-12-15
 
 **Study only.** Measured long transcript redraws offline. Rebuilding unchanged widgets accounted for most of the simulated streaming cost. The renderer is unchanged.
@@ -209,7 +215,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.34...HEAD
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.35...HEAD
+[0.0.35]: https://github.com/wdphoto/wu/compare/v0.0.34...v0.0.35
 [0.0.34]: https://github.com/wdphoto/wu/compare/v0.0.33...v0.0.34
 [0.0.33]: https://github.com/wdphoto/wu/compare/v0.0.32...v0.0.33
 [0.0.32]: https://github.com/wdphoto/wu/compare/v0.0.31...v0.0.32

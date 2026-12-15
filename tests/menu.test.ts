@@ -36,9 +36,10 @@ test("Escape dismisses the menu before cancelling work", async (t) => {
     await expect("[provider started]");
     tty.write("/qu");
     await expect("Exit Wu");
+    // Dismissing a menu no longer moves or repaints the busy footer.
+    await expect("\x1b[?2026l");
     tty.write("\x1b");
-    await expect("Working");
-    await expect("Working");
+    await expect("\x1b[?2026l");
     tty.write("\x1b");
     await expect("[provider cancelled]");
     await expect("aborted");

@@ -3,6 +3,8 @@
 import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
 import {
   Editor,
+  CURSOR_MARKER,
+  truncateToWidth,
   visibleWidth,
   SelectList,
   matchesKey,
@@ -97,9 +99,17 @@ class CommandEditor extends Editor {
     }
   }
 
-  override render(width: number) {
-    const lines = super.render(width);
-    return this.menu ? [...lines, ...this.menu.render(width)] : lines;
+  menuLines(width: number, available: number) {
+    if (!this.menu) return [];
+    if (available < 1) {
+      // Never let an invisible selection intercept Enter.
+      this.menu = undefined;
+      return [];
+    }
+    const lines = this.menu.render(width);
+    if (lines.length <= available) return lines;
+    const selected = this.menu.getSelectedItem();
+    return selected ? new SelectList([selected], 1, selectList).render(width) : [];
   }
 }
 
@@ -213,6 +223,67 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   // Pi draws on a later tick, after requestRender and the watch listener
   // return. Catch failures at that boundary, not at process level.
   class Screen extends TuiMainScreen {
+    private frameRows = 0;
+    private lastWidth = 0;
+    private lastHeight = 0;
+    private previousHistory: readonly string[] = [];
+    private previousNote: readonly string[] = [];
+    private noteLines: readonly string[] = [];
+
+    override render(width: number): readonly string[] {
+      const height = this.terminal.rows;
+      const history = top.render(width);
+      const resized = width !== this.lastWidth || height !== this.lastHeight;
+      const note = message.render(width);
+      // Pi reuses unchanged Container and Text lines. When a command result
+      // changes, keep its scrolled prefix: rewriting it would clear scrollback
+      // and could put the new result above the viewport. Bound repeated commands
+      // without transcript progress rather than building a second history.
+      if (resized || history !== this.previousHistory) this.noteLines = note;
+      else if (note !== this.previousNote) {
+        const hidden = Math.max(0, this.frameRows - height - history.length);
+        // Folding output can leave padding in scrollback as well as text.
+        const retained = hidden <= 1000 ? hidden : 0;
+        const prefix = this.noteLines.slice(0, retained);
+        this.noteLines = [...prefix, ...Array<string>(retained - prefix.length).fill(""), ...note];
+      }
+      this.previousNote = note;
+      this.previousHistory = history;
+      const input = editor.render(width);
+      const footer = status.render(width);
+      // Keep wrapped diagnostics intact above the editor if they would bury the cursor.
+      const overflow = footer.length + input.length > height && footer.length > 1;
+      const bottom = overflow
+        ? [dim(truncateToWidth(" ↑ " + status.important.join(" · ").replaceAll("\n", " "), width))]
+        : footer;
+      const budget = Math.max(1, height - bottom.length);
+      const cursor = input.findIndex((line) => line.includes(CURSOR_MARKER));
+      const start = Math.max(0, cursor - budget + 1);
+      const draft = input.slice(start, start + budget);
+      const menu = editor.menuLines(width, budget - draft.length);
+      const controls = [
+        ...(overflow ? footer : []),
+        ...menu,
+        ...draft,
+        ...(height > 1 ? bottom : []),
+      ];
+      const rows = history.length + this.noteLines.length + controls.length;
+
+      // Pi keeps the viewport top on incremental shrink. Reuse those rows as
+      // space until new transcript lines fill them. Resize and deletions larger
+      // than a viewport cause Pi to repaint from scratch instead.
+      if (resized || this.frameRows - Math.max(height, rows) > height) this.frameRows = 0;
+      this.lastWidth = width;
+      this.lastHeight = height;
+      this.frameRows = Math.max(this.frameRows, height, rows);
+      return [
+        ...history,
+        ...this.noteLines,
+        ...Array<string>(this.frameRows - rows).fill(""),
+        ...controls,
+      ];
+    }
+
     protected override doRender() {
       try {
         super.doRender();
@@ -231,10 +302,12 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     borderColor: dim,
     selectList,
   });
-  ui.addChild(new Text(bold("wu") + dim("  " + clean(process.cwd())), 1, 0));
-  ui.addChild(body);
-  ui.addChild(editor);
+  const top = new Container();
+  top.addChild(new Text(bold("wu") + dim("  " + clean(process.cwd())), 1, 0));
+  top.addChild(body);
+  ui.addChild(top);
   ui.addChild(message);
+  ui.addChild(editor);
   ui.addChild(status);
   ui.setFocus(editor);
 
