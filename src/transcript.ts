@@ -23,6 +23,7 @@ type ToolRow = {
   pages?: string[];
   spill?: string;
   failed?: boolean;
+  diff?: boolean;
 };
 
 function label(value: unknown, limit = 96) {
@@ -74,13 +75,28 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     if (details.truncated) row.text += " (partial)";
   }
   const diff =
-    details && typeof details === "object" && "diff" in details && typeof details.diff === "string"
+    msg.toolName === "edit" &&
+    !msg.isError &&
+    details &&
+    typeof details === "object" &&
+    "diff" in details &&
+    typeof details.diff === "string"
       ? details.diff
       : "";
   const content = clean(diff || outputText);
   if (diff)
     row.text +=
       "  +" + (diff.match(/^\+/gm)?.length ?? 0) + " −" + (diff.match(/^-/gm)?.length ?? 0);
+  if (diff && details && typeof details === "object") {
+    row.diff = true;
+    if (
+      "firstChangedLine" in details &&
+      typeof details.firstChangedLine === "number" &&
+      Number.isSafeInteger(details.firstChangedLine) &&
+      details.firstChangedLine > 0
+    )
+      row.text += "  line " + details.firstChangedLine;
+  }
   const error =
     diagnostics.find((d) => d.code === "aborted" || d.code === "interrupted") ??
     diagnostics.find((d) => d.severity === "error");
@@ -106,6 +122,17 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     .filter((d) => d.code !== "full_output" && d.code !== "exit_code")
     .map((d) => clean(d.message));
   row.pages = pages([content, ...notes].filter(Boolean).join("\n"));
+  // A 6000-character boundary may cut through one changed line.
+  if (row.diff) {
+    let continuation = "";
+    row.pages = row.pages.map((part) => {
+      // A leading separator finishes the previous page, not a new change.
+      const page = continuation && part.startsWith("\n") ? part.slice(1) : continuation + part;
+      const tail = page.slice(page.lastIndexOf("\n") + 1);
+      continuation = tail ? (tail[0] ?? " ") + "↳ " : "";
+      return page;
+    });
+  }
 }
 
 // A user turn can include several generations separated by tool results.

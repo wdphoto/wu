@@ -114,6 +114,56 @@ function footer(width: number, important: string[], details: string[]) {
   return line;
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export class EditDiff {
+  constructor(private readonly text: string) {}
+  invalidate() {}
+  render(width: number) {
+    return this.text
+      .replaceAll("\t", "    ")
+      .split("\n")
+      .flatMap((line) => {
+        if (width < 1) return [];
+        const match = /^([+-]| )( *\d+|↳) /.exec(line);
+        const prefix = match && width >= match[0].length + 6 ? match[0] : "";
+        const gutter = prefix ? "    " + prefix : "";
+        const next = prefix ? "    " + prefix[0] + "↳".padStart(prefix.length - 2) + " " : "";
+        const output: string[] = [];
+        let row = gutter,
+          used = gutter.length;
+        function flush() {
+          if (visibleWidth(row) <= width) {
+            output.push(row);
+            return;
+          }
+          // Combining marks can change width next to the gutter. Only for
+          // overflowing rows, reflow by code point against the actual prefix.
+          let physical = row.slice(0, gutter.length);
+          for (const point of row.slice(gutter.length)) {
+            if (visibleWidth(physical + point) > width && physical.length > gutter.length) {
+              output.push(physical);
+              physical = next;
+            }
+            physical = visibleWidth(physical + point) > width ? physical + "…" : physical + point;
+          }
+          output.push(physical);
+        }
+        for (const { segment } of graphemes.segment(line.slice(prefix.length))) {
+          const size = visibleWidth(segment);
+          if (used + size > width && row.length > gutter.length) {
+            flush();
+            row = next;
+            used = next.length;
+          }
+          row += segment;
+          used += size;
+        }
+        flush();
+        return output;
+      });
+  }
+}
+
 export class Footer extends Text {
   constructor() {
     super("", 1, 0);
@@ -177,7 +227,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         const label = (open ? "⌄ " : "› ") + index + "  " + row.text + more;
         body.addChild(new Text(row.failed ? style(31)(label) : dim(label), 1, 0));
         const details = row.pages?.[page - 1];
-        if (open && details) body.addChild(new Text(details, 4, 0));
+        if (open && details)
+          body.addChild(row.diff ? new EditDiff(details) : new Text(details, 4, 0));
         if (open && row.spill) body.addChild(new Text(dim(row.spill), 4, 0));
       } else
         body.addChild(new Text(row.kind === "user" ? bold("› " + row.text) : dim(row.text), 1, 1));
