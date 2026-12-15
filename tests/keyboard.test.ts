@@ -11,6 +11,77 @@ const script = join(import.meta.dirname, "interactive.ts");
 const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };
 const leave = "\x1b[?2004l";
 
+test("new sessions default to Luna low without requiring a login", async (t) => {
+  await runTerminal(await workspace(t), cli, {}, async (tty, expect) => {
+    await expect("gpt-6-luna");
+    await expect("low");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("an unavailable account model leaves the editor ready to switch to Luna", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    cli,
+    {
+      ...env,
+      NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+      WU_MODEL: "gpt-5.4",
+      REJECT_MODEL: "1",
+    },
+    async (tty, expect) => {
+      await expect("gpt-5.4");
+      tty.write("hello\r");
+      await expect("Model unavailable for this account");
+      await expect("/model ID");
+      tty.write("/help\r");
+      await expect("model_error");
+      await expect("/new");
+      tty.write("/model gpt-6-luna\r");
+      await expect("Model set: gpt-6-luna");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
+});
+
+test("an explicit model wins over WU_MODEL and saved thinking survives -c", async (t) => {
+  const cwd = await workspace(t);
+  const settings = {
+    ...env,
+    WU_MODEL: "gpt-4.1",
+    NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+  };
+  await runTerminal(
+    cwd,
+    cli,
+    settings,
+    async (tty, expect) => {
+      await expect("gpt-5.4");
+      tty.write("/thinking high\r");
+      await expect("Thinking set: high");
+      tty.write("first\r");
+      await expect("Hello");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+    ["--model", "gpt-5.4"],
+  );
+  await runTerminal(
+    cwd,
+    cli,
+    {},
+    async (tty, expect) => {
+      await expect("gpt-5.4");
+      await expect("high");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+    ["-c"],
+  );
+});
+
 test("Kitty Ctrl+C release does not quit after cancellation", async (t) => {
   await runTerminal(await workspace(t), script, {}, async (tty, expect) => {
     await expect("faux-1");

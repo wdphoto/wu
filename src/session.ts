@@ -24,6 +24,36 @@ import {
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
 
+export const defaultModelId = "gpt-6-luna";
+
+// Only Luna gets a thinking preset. Other models may not support low.
+function modelSettings(model: { provider: string; modelId: string }) {
+  const luna = model.provider === "openai" && model.modelId === defaultModelId;
+  return { model, thinkingLevel: luna ? ("low" as const) : null };
+}
+
+// Only translate an OpenAI catalog response. Other diagnostics may quote
+// model IDs and error codes as examples inside an unrelated failure.
+function catalogRejection(detail: unknown) {
+  const prefix = "OpenAI API error (400):";
+  if (typeof detail !== "string" || !detail.startsWith(prefix)) return false;
+  try {
+    const body: unknown = JSON.parse(detail.slice(prefix.length));
+    return (
+      !!body &&
+      typeof body === "object" &&
+      "type" in body &&
+      body.type === "invalid_request_error" &&
+      "code" in body &&
+      body.code === "model_not_found" &&
+      "subreason" in body &&
+      body.subreason === "model_not_in_accessible_catalog"
+    );
+  } catch {
+    return false;
+  }
+}
+
 // An overlay on process.env would still expose keys and Bash startup hooks.
 // Give commands a small working environment without changing provider auth.
 const bash = createBashTool({
@@ -127,7 +157,10 @@ export async function openSession(
       throw err;
     });
     try {
-      const root = await harness.root(ctx, model ? { agent: { model, cwd } } : undefined);
+      const root = await harness.root(
+        ctx,
+        model ? { agent: { ...modelSettings(model), cwd } } : undefined,
+      );
       const watch = await root.watch(ctx);
 
       const recovery = await inspectRecovery(harness, root, live(watch.value));
@@ -204,10 +237,7 @@ export async function openSession(
         setModel(modelId: string) {
           return ordered(async () => {
             if (!models.getModel("openai", modelId)) throw Error("Unknown model; see /model");
-            await root.configure(
-              { model: { provider: "openai", modelId }, thinkingLevel: null },
-              ctx,
-            );
+            await root.configure(modelSettings({ provider: "openai", modelId }), ctx);
           });
         },
         thinking(arg?: string) {
@@ -222,8 +252,13 @@ export async function openSession(
           const submission = await admit(() => root.submit({ type: "input", content }, ctx));
           onAdmitted?.();
           const result = await submission.wait(ctx);
-          if (result.status !== "done" || result.type !== "input")
+          if (result.status !== "done" || result.type !== "input") {
+            if (result.reason === "model_error" && catalogRejection(result.detail))
+              throw Error(
+                "Model unavailable for this account. Use /model ID in Wu or --model ID for a new session.",
+              );
             throw Error([result.reason, result.detail].filter(Boolean).join(": "));
+          }
           const answer = await root.commit((tx) => tx.entry(AssistantEntry, result.answer), ctx);
           const message = answer?.model?.[0];
           return message?.role === "assistant" ? textOf(message.content) : "";

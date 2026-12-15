@@ -8,7 +8,7 @@ import { stdin, stdout } from "node:process";
 import manifest from "../package.json" with { type: "json" };
 import { openAI } from "./models.js";
 import { latest, project, type SessionSummary } from "./storage.js";
-import { openSession } from "./session.js";
+import { defaultModelId, openSession } from "./session.js";
 import { print, PrintInterrupted } from "./print.js";
 import { clean } from "./transcript.js";
 import { interactive, positiveIndex, type Exit } from "./tui.js";
@@ -19,7 +19,7 @@ const help = `wu ${manifest.version} — a local Durable coding agent
   wu -p "question"   stream a single turn to stdout
   wu -c              continue the latest prompt (use -r if ambiguous)
   wu -r              pick a project session
-  wu --model ID      choose the OpenAI model for new sessions
+  wu --model ID      choose the OpenAI model (default: ${defaultModelId}, low thinking)
 
 Use only in trusted projects. The agent can run shell commands and edit files
 with your account's permissions. In Wu, type /help for controls.`;
@@ -43,7 +43,7 @@ async function main() {
     throw Error('Use wu -p "question" without a terminal.');
   const cwd = process.cwd();
   const { models, authorize } = openAI();
-  const modelId = values.model || process.env.WU_MODEL || "gpt-5.4";
+  const modelId = values.model || process.env.WU_MODEL || defaultModelId;
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
 
   while (mode !== "quit") {

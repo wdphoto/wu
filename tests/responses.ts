@@ -18,6 +18,21 @@ const walkthrough = [
 let next = 0;
 /** Offline Responses stream for the actual CLI, including pi-ai's decoder. */
 globalThis.fetch = async (_url, init) => {
+  if (process.env.REJECT_MODEL === "nested")
+    return Response.json(
+      { message: "Invalid schema", example: { code: "model_not_found" } },
+      { status: 400 },
+    );
+  if (process.env.REJECT_MODEL)
+    return Response.json(
+      {
+        type: "invalid_request_error",
+        code: "model_not_found",
+        message: "Model isn't supported with this account.",
+        subreason: "model_not_in_accessible_catalog",
+      },
+      { status: 400 },
+    );
   const item = { type: "message", id: "msg_1", role: "assistant", content: [] };
   const stream = new ReadableStream({
     start(controller) {

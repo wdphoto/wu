@@ -35,7 +35,8 @@ assert.equal(greet(),"hello");
   assert.equal(before.status, 1);
   assert.match(before.stdout, /helo/);
   await runTerminal(cwd, cli, { ...auth, DOGFOOD: "1" }, async (tty, expect) => {
-    await expect("gpt-5.4");
+    await expect("gpt-6-luna");
+    await expect("low");
     tty.resize(58, 22);
     await expect("\x1b[2J");
     tty.write("Inspect and fix the greeting.\r");

@@ -182,7 +182,7 @@ test("tied prompt times need an explicit choice, never a filename tiebreak", asy
     const [first, second] = (await project(cwd)).sessions;
     assert.ok(first && second);
     await runTerminal(cwd, cli, env, async (tty, expect) => {
-      await expect("gpt-5.4");
+      await expect("gpt-6-luna");
       tty.write("/resume\r");
       await expect(first.preview);
       await expect(second.preview);
