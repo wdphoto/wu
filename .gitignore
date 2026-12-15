@@ -2,7 +2,6 @@ node_modules/
 dist/
 .kaiju/
 /AGENTS.md
-/AGENTS.local.md
 .env
 .env.*
 !.env.example

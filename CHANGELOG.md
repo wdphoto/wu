@@ -1,0 +1,246 @@
+# Changelog
+
+All notable changes to Wu are documented here.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Study-only releases are marked separately and do not change Wu’s behavior.
+
+## [Unreleased]
+
+## [0.0.34] - 2026-12-15
+
+**Study only.** Measured long transcript redraws offline. Rebuilding unchanged widgets accounted for most of the simulated streaming cost. The renderer is unchanged.
+
+## [0.0.33] - 2026-12-15
+
+### Changed
+
+- `/model` distinguishes the local catalog from confirmed account access and shows the selected model’s thinking options. `/session` no longer guesses a provider default.
+
+## [0.0.32] - 2026-12-15
+
+### Added
+
+- In the session picker, `/text` filters previews and `/` clears the filter. Matching sessions keep their original numbers.
+
+## [0.0.31] - 2026-12-15
+
+**Study only.** Studied URL approval and response limits offline. Wu did not add a web-fetch tool.
+
+## [0.0.30] - 2026-12-15
+
+**Study only.** Evaluated chaining tools through Codemode. Scripted calls did not establish model support, so Wu kept direct tools.
+
+## [0.0.29] - 2026-12-15
+
+**Study only.** Tested workspace isolation on macOS. The configuration still allowed access to neighboring temporary files, so Wu did not add a sandbox mode.
+
+## [0.0.28] - 2026-12-15
+
+### Added
+
+- `/context` explains the footer’s estimate and shows the latest loaded compaction time when available.
+
+## [0.0.27] - 2026-12-15
+
+### Added
+
+- Numbered pending prompts show queue order during a turn and when reopening interrupted work.
+
+## [0.0.26] - 2026-12-15
+
+### Changed
+
+- Folded edits show change counts and the first changed line. Expanded diffs keep their signs and indentation across wrapped lines.
+
+## [0.0.25] - 2026-12-15
+
+### Changed
+
+- The footer prioritizes operational status over optional model, thinking, and context details in narrow terminals.
+
+## [0.0.24] - 2026-12-15
+
+### Added
+
+- A filterable slash-command menu. Tab or Enter completes a command before you run it.
+
+## [0.0.23] - 2026-12-14
+
+### Added
+
+- Recall prompts from the current conversation with Up/Down or Ctrl+P/Ctrl+N and return to your draft.
+
+## [0.0.22] - 2026-12-14
+
+### Added
+
+- Read-only literal text search reports matching paths and line numbers, including a warning when a partial search finds no matches.
+
+## [0.0.21] - 2026-12-14
+
+### Added
+
+- Read-only filename search by case-insensitive literal text, with limits and an explicit indication when results are incomplete.
+
+## [0.0.20] - 2026-12-14
+
+### Added
+
+- `--read-only` for terminal and print sessions, with separate histories and restricted project file reads on supported macOS systems. This is not a sandbox.
+
+## [0.0.19] - 2026-12-14
+
+### Security
+
+- Wu checks direct and nested tool calls against the allowed tool list before execution.
+
+## [0.0.18] - 2026-12-14
+
+An offline comparison of two system prompts did not establish a model behavior improvement. Wu kept the original prompt.
+
+### Added
+
+- An MIT license and project credits.
+
+### Changed
+
+- Updated the local TypeScript compiler from 5.9.3 to 7.0.2 to match Pi.
+
+## [0.0.17] - 2026-12-14
+
+### Added
+
+- `/instructions` reports whether Wu loaded the project’s `AGENTS.md` when the session opened, without displaying its contents.
+
+## [0.0.16] - 2026-12-14
+
+### Added
+
+- A repeatable coding trial you can watch in a terminal, using scripted replies and real tools in a temporary project.
+
+## [0.0.15] - 2026-12-14
+
+### Added
+
+- `/usage` reports token usage for the last prompt across tool rounds, separately from the footer’s context estimate.
+
+## [0.0.14] - 2026-12-14
+
+### Added
+
+- `/session` shows the conversation ID, project, model, thinking level, and authentication route without contacting the provider.
+
+## [0.0.13] - 2026-12-14
+
+### Changed
+
+- New sessions default to `gpt-6-luna` with low thinking. Resumed sessions keep their saved settings.
+
+## [0.0.12] - 2026-12-14
+
+### Added
+
+- A scripted offline walkthrough that reproduces a failing greeting test, edits the project, and reruns the test through the CLI.
+
+## [0.0.11] - 2026-12-14
+
+### Added
+
+- Expanded tool output opens on the newest retained page. Use `/more N` to step backward through earlier pages.
+
+## [0.0.10] - 2026-12-14
+
+### Changed
+
+- Wu restores prompts rejected before submission unless you’ve started a new draft. Use `/model ID` to replace an unavailable saved model.
+
+## [0.0.9] - 2026-12-14
+
+### Fixed
+
+- Wu restores the terminal on shutdown and preserves unfinished work for review after SIGINT or SIGTERM.
+
+## [0.0.8] - 2026-12-14
+
+### Fixed
+
+- Print mode handles slow readers and broken pipes, and separates retried assistant text from earlier output.
+
+## [0.0.7] - 2026-12-14
+
+### Changed
+
+- Wu tracks conversation summaries through cancellation and recovery and reports when there is too little history to compact.
+
+## [0.0.6] - 2026-12-14
+
+### Changed
+
+- Reopening interrupted work now shows pending actions and queued prompts before anything resumes. You can inspect and discard work without signing in.
+
+## [0.0.5] - 2026-12-14
+
+### Fixed
+
+- Paused sessions keep their writer lock. Wu verifies the selected conversation under lock before opening it.
+
+## [0.0.4] - 2026-12-14
+
+### Security
+
+- Wu now reads Pi logins without refreshing or rewriting them, rejects invalid or expiring credentials, and limits the environment inherited by Bash tools.
+
+## [0.0.3] - 2026-12-14
+
+### Added
+
+- Offline tests that drive the CLI in a pseudo-terminal and cancel simulated model requests in isolated projects.
+
+## [0.0.2] - 2026-12-14
+
+### Changed
+
+- The CLI now reads its version from `package.json`. Added pinned formatting, linting, and type checks for contributors.
+
+## [0.0.1] - 2026-12-14
+
+### Added
+
+- The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
+
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.34...HEAD
+[0.0.34]: https://github.com/wdphoto/wu/compare/v0.0.33...v0.0.34
+[0.0.33]: https://github.com/wdphoto/wu/compare/v0.0.32...v0.0.33
+[0.0.32]: https://github.com/wdphoto/wu/compare/v0.0.31...v0.0.32
+[0.0.31]: https://github.com/wdphoto/wu/compare/v0.0.30...v0.0.31
+[0.0.30]: https://github.com/wdphoto/wu/compare/v0.0.29...v0.0.30
+[0.0.29]: https://github.com/wdphoto/wu/compare/v0.0.28...v0.0.29
+[0.0.28]: https://github.com/wdphoto/wu/compare/v0.0.27...v0.0.28
+[0.0.27]: https://github.com/wdphoto/wu/compare/v0.0.26...v0.0.27
+[0.0.26]: https://github.com/wdphoto/wu/compare/v0.0.25...v0.0.26
+[0.0.25]: https://github.com/wdphoto/wu/compare/v0.0.24...v0.0.25
+[0.0.24]: https://github.com/wdphoto/wu/compare/v0.0.23...v0.0.24
+[0.0.23]: https://github.com/wdphoto/wu/compare/v0.0.22...v0.0.23
+[0.0.22]: https://github.com/wdphoto/wu/compare/v0.0.21...v0.0.22
+[0.0.21]: https://github.com/wdphoto/wu/compare/v0.0.20...v0.0.21
+[0.0.20]: https://github.com/wdphoto/wu/compare/v0.0.19...v0.0.20
+[0.0.19]: https://github.com/wdphoto/wu/compare/v0.0.18...v0.0.19
+[0.0.18]: https://github.com/wdphoto/wu/compare/v0.0.17...v0.0.18
+[0.0.17]: https://github.com/wdphoto/wu/compare/v0.0.16...v0.0.17
+[0.0.16]: https://github.com/wdphoto/wu/compare/v0.0.15...v0.0.16
+[0.0.15]: https://github.com/wdphoto/wu/compare/v0.0.14...v0.0.15
+[0.0.14]: https://github.com/wdphoto/wu/compare/v0.0.13...v0.0.14
+[0.0.13]: https://github.com/wdphoto/wu/compare/v0.0.12...v0.0.13
+[0.0.12]: https://github.com/wdphoto/wu/compare/v0.0.11...v0.0.12
+[0.0.11]: https://github.com/wdphoto/wu/compare/v0.0.10...v0.0.11
+[0.0.10]: https://github.com/wdphoto/wu/compare/v0.0.9...v0.0.10
+[0.0.9]: https://github.com/wdphoto/wu/compare/v0.0.8...v0.0.9
+[0.0.8]: https://github.com/wdphoto/wu/compare/v0.0.7...v0.0.8
+[0.0.7]: https://github.com/wdphoto/wu/compare/v0.0.6...v0.0.7
+[0.0.6]: https://github.com/wdphoto/wu/compare/v0.0.5...v0.0.6
+[0.0.5]: https://github.com/wdphoto/wu/compare/v0.0.4...v0.0.5
+[0.0.4]: https://github.com/wdphoto/wu/compare/v0.0.3...v0.0.4
+[0.0.3]: https://github.com/wdphoto/wu/compare/v0.0.2...v0.0.3
+[0.0.2]: https://github.com/wdphoto/wu/compare/v0.0.1...v0.0.2
+[0.0.1]: https://github.com/wdphoto/wu/releases/tag/v0.0.1
