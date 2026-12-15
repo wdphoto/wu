@@ -1,4 +1,4 @@
-import { projectRead, projectFind, type ProjectReader } from "./project-read.js";
+import { projectRead, projectSearch, type ProjectReader } from "./project-read.js";
 import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import {
   createBashTool,
@@ -39,7 +39,7 @@ export const codingTools = defineExtension({
 export function readOnlyTools(reader: ProjectReader) {
   return defineExtension({
     name: "coding-tools",
-    tools: [projectRead(reader.read), projectFind(reader.find)],
-    hooks: [allow("read", "find")],
+    tools: [projectRead(reader.read), projectSearch(reader, "find"), projectSearch(reader, "grep")],
+    hooks: [allow("read", "find", "grep")],
   });
 }

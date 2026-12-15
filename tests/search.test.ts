@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
+import { rows } from "../dist/transcript.js";
 import { existsSync } from "node:fs";
 import { link, mkdir, open, rename, symlink, writeFile } from "node:fs/promises";
 import { directoryEntries } from "../dist/directory.js";
@@ -9,7 +13,7 @@ import {
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
 import { projectReader } from "../dist/project-read.js";
-import { fauxSession, workspace } from "./fixtures.ts";
+import { childEnv, fauxSession, workspace } from "./fixtures.ts";
 
 const hasHelper = existsSync(new URL("../dist/wu-entries", import.meta.url));
 const native = process.platform === "darwin" && hasHelper ? test : test.skip;
@@ -20,6 +24,7 @@ if (process.platform === "darwin" && !hasHelper) {
     await writeFile("example", "readable");
     const project = projectReader(cwd);
     await assert.rejects(project.find("example"), /Project search unavailable/);
+    await assert.rejects(project.grep("example"), /Project search unavailable/);
     assert.equal(await project.read("example"), "readable");
   });
 }
@@ -126,3 +131,100 @@ native("find caps results and marks incomplete traversals even without matches",
   assert.deepEqual(await project.find("missing"), { paths: [], truncated: true });
   await assert.rejects(project.find("file", AbortSignal.abort()), { name: "AbortError" });
 });
+
+native("grep agrees with Bash fixed-string locations, without sending excerpts", async (t) => {
+  const { cwd, home } = await setup(t);
+  await mkdir("src");
+  const query = "hit.*";
+  await writeFile("src/a b.txt", "skip\r\nhit.* hit.* secret-sentinel\r\nhit99\nhit.*");
+  await writeFile("z.txt", "hit.*\nHIT.*\n");
+  const reference = execFileSync(
+    "/bin/bash",
+    ["-c", 'LC_ALL=C grep -nHF -- "$@"', "reference", query, "src/a b.txt", "z.txt"],
+    { cwd, env: childEnv(cwd), encoding: "utf8" },
+  );
+  const { fake, open } = fauxSession(cwd, join(home, "test.sqlite"));
+  const session = await open(undefined, true);
+  t.after(() => session.close());
+  let text = "";
+  fake.setResponses([
+    reply(call("grep", { query }), { stopReason: "toolUse" }),
+    ({ messages }) => {
+      const first = messages.find((m) => m.role === "toolResult")?.content[0];
+      if (first?.type === "text") text = first.text;
+      return reply("done");
+    },
+  ]);
+  await session.send("locate");
+  const expected = reference
+    .trimEnd()
+    .split("\n")
+    .map((row) => {
+      const [path, line] = row.split(":");
+      return { path, line: Number(line) };
+    });
+  assert.deepEqual(JSON.parse(text), { matches: expected, truncated: false });
+  assert.doesNotMatch(text, /secret-sentinel/);
+  const transcript = new ConversationTranscript((q, n, c) =>
+    session.root.entries(q, n, undefined, c),
+  );
+  const watch = await session.root.watch(ctx);
+  const tool = rows(transcript.merge(watch.value)).output.find((row) => row.kind === "tool");
+  await watch.stop();
+  assert.match(tool?.text ?? "", /grep hit\.\* +3 matches/);
+});
+
+native("grep validates complete files and never follows links or ignored entries", async (t) => {
+  const { cwd } = await setup(t);
+  const p = projectReader(cwd);
+  for (const query of ["", "a\nb", "a\rb", "a\0b", "a".repeat(256)])
+    await assert.rejects(p.grep(query));
+  await mkdir("dist");
+  await writeFile("bad", Buffer.concat([Buffer.from("needle\n"), Buffer.from([255])]));
+  await writeFile("binary", "needle\n\0");
+  await writeFile("huge", "needle\n" + "X".repeat(51200));
+  for (const file of ["auth.json", ".env", "dist/out", "../other", "../linked"])
+    await writeFile(file, "needle");
+  await symlink("../other", "alias");
+  await link("../linked", "hard");
+  await writeFile("notes", "nothing");
+  assert.deepEqual(await p.grep("needle"), { matches: [], truncated: false });
+});
+
+native("grep bounds serialized results before the hit cap for long escaped paths", async (t) => {
+  const { cwd } = await setup(t);
+  await writeFile('"'.repeat(160), "hit\n".repeat(90));
+  const result = await projectReader(cwd).grep("hit");
+  assert.ok(result.truncated);
+  assert.ok(result.matches.length > 0 && result.matches.length < 90);
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 16000);
+});
+
+native("grep flags match and byte limits, counting discarded binary bytes", async (t) => {
+  const { cwd } = await setup(t);
+  const p = projectReader(cwd);
+  await writeFile("lines", "ok\n".repeat(101));
+  const hits = await p.grep("ok");
+  assert.equal(hits.truncated, true);
+  assert.equal(hits.matches.length, 100);
+  for (let n = 0; n < 25; n++) await writeFile("binary" + n, Buffer.alloc(50 * 1024));
+  assert.deepEqual(await p.grep("absent"), { matches: [], truncated: true });
+  await assert.rejects(p.grep("ok", AbortSignal.abort()), { name: "AbortError" });
+});
+
+native(
+  "grep has an independent file budget rather than searching the first find page",
+  async (t) => {
+    const { cwd } = await setup(t);
+    const p = projectReader(cwd);
+    for (let n = 0; n < 110; n++) await writeFile("empty" + n, "");
+    await mkdir("src");
+    await writeFile("src/last", "match");
+    assert.deepEqual(await p.grep("match"), {
+      matches: [{ path: "src/last", line: 1 }],
+      truncated: false,
+    });
+    for (let n = 110; n < 130; n++) await writeFile("empty" + n, "");
+    assert.deepEqual(await p.grep("absent"), { matches: [], truncated: true });
+  },
+);

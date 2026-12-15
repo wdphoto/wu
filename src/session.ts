@@ -119,7 +119,7 @@ export async function openSession(
           "preamble",
           () =>
             readOnly
-              ? "You are Wu, a concise coding agent in read-only mode. Find files by name and read project-relative text files. You cannot edit files or run commands."
+              ? "You are Wu, a concise coding agent in read-only mode. Find files by name, search text and read project-relative text files. You cannot edit files or run commands."
               : "You are Wu, a concise coding agent. Inspect before editing. Verify your work. Ask before destructive actions.",
           { tag: false },
         ),

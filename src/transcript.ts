@@ -60,6 +60,19 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
   // Use its structured counterpart; never parse tags in shell text.
   const outputText = textOf(diagnostics.length ? msg.content.slice(0, -1) : msg.content);
   const details = msg.details;
+  if (
+    (msg.toolName === "grep" || msg.toolName === "find") &&
+    !msg.isError &&
+    details &&
+    typeof details === "object" &&
+    "count" in details &&
+    typeof details.count === "number" &&
+    "truncated" in details &&
+    typeof details.truncated === "boolean"
+  ) {
+    row.text += "  " + details.count + (details.count === 1 ? " match" : " matches");
+    if (details.truncated) row.text += " (partial)";
+  }
   const diff =
     details && typeof details === "object" && "diff" in details && typeof details.diff === "string"
       ? details.diff

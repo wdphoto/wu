@@ -16,9 +16,9 @@ wu -v              # Show the version
 
 In Wu: `/help` lists commands, `/session` shows session details, `/usage` shows token counts, and `/quit` exits.
 
-`--read-only` offers `read` for UTF-8 files up to 50 KiB (including `AGENTS.md`) and `find` for literal filename substrings. Use relative ASCII paths. Links, hidden paths and common credential and session filenames are excluded. Wu refuses this mode without macOS kernel path confinement. It isn't a sandbox or a secret scanner: allowed text can reach OpenAI, and Wu still saves sessions. Use the flag again with `-c` or `-r` to see read-only history.
+`--read-only` offers `read` for UTF-8 files up to 50 KiB (including `AGENTS.md`), `find` for filename substrings and `grep` for case-sensitive literal text. Use relative ASCII paths. Links, hidden paths and common credential and session filenames are excluded. Wu refuses this mode without macOS kernel path confinement. It isn't a sandbox or a secret scanner: allowed text can reach OpenAI, and Wu still saves sessions. Use the flag again with `-c` or `-r` to see read-only history.
 
-On macOS, building with Apple Command Line Tools enables `find`. It skips common dependency and build directories, not arbitrary `.gitignore` rules. An empty query lists files. Search stops at 4,096 entries, 64 directories, 12 levels, 100 results or 16 KB of paths and flags partial results.
+On macOS, building with Apple Command Line Tools enables both searches. `grep` reports paths and line numbers, not excerpts. It checks up to 128 files within a 1 MiB read budget and skips binary files. Both searches skip common dependency and build directories, not arbitrary `.gitignore` rules. An empty `find` query lists files. Search stops at 4,096 entries, 64 directories, 12 levels, 100 results or 16 KB of output and flags partial results.
 
 ## Specs
 
