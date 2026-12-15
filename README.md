@@ -14,6 +14,8 @@ wu --read-only     # Read project text only (supported macOS systems)
 wu -v              # Show the version
 ```
 
+Ctrl+P and Ctrl+N browse recent prompts in this conversation. Move past the newest prompt to restore your draft and cursor.
+
 In Wu: `/help` lists commands, `/session` shows session details, `/usage` shows token counts, and `/quit` exits.
 
 `--read-only` offers `read` for UTF-8 files up to 50 KiB (including `AGENTS.md`), `find` for filename substrings and `grep` for case-sensitive literal text. Use relative ASCII paths. Links, hidden paths and common credential and session filenames are excluded. Wu refuses this mode without macOS kernel path confinement. It isn't a sandbox or a secret scanner: allowed text can reach OpenAI, and Wu still saves sessions. Use the flag again with `-c` or `-r` to see read-only history.

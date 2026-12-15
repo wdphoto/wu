@@ -1,14 +1,22 @@
 /** The terminal is a view, not a second conversation. Durable's watch supplies
  * both startup history and live updates. Only presentation choices live here. */
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { ConversationTranscript } from "@earendil-works/pi-durable";
-import { isKeyRepeat, isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
+import { ConversationTranscript, UserEntry } from "@earendil-works/pi-durable";
+import {
+  getKeybindings,
+  setKeybindings,
+  KeybindingsManager,
+  TUI_KEYBINDINGS,
+  isKeyRepeat,
+  isKeyRelease,
+  matchesKey,
+} from "@earendil-works/pi-tui";
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
-import { turnUsage } from "./transcript.js";
+import { clean, turnUsage } from "./transcript.js";
 import { screen } from "./screen.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /instructions · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /instructions · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
 // Number() alone also accepts exponents, hex and fractional forms.
 export function positiveIndex(value: string) {
   const n = Number(value);
@@ -60,6 +68,18 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
   const toggled = new Set<string>();
   const running = new Set<Promise<void>>();
   const { ui, editor, render: paint } = screen(session, exit.reject);
+  function remember(text: string) {
+    if (!text.trimStart().startsWith("/") && clean(text) === text) editor.addToHistory(text);
+  }
+  // Seed once. Replaying updates or /earlier would reorder Pi's history mid-draft.
+  for (const item of view.items) {
+    if (item.kind !== "entry" || !UserEntry.is(item.entry)) continue;
+    const message = item.entry.model?.[0];
+    if (message?.role !== "user") continue;
+    const content = message.content;
+    if (typeof content === "string") remember(content);
+    else if (content.length === 1 && content[0]?.type === "text") remember(content[0].text);
+  }
   // Display numbers shift when /earlier fills a gap. Keep choices with the tool.
   let tools: ReturnType<typeof paint> = [];
   const offsets = new Map<string, number>();
@@ -167,7 +187,7 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       render();
       return;
     }
-    editor.addToHistory(text);
+    remember(text);
     editor.setText("");
     const ticket = revision;
     if (text.startsWith("/")) return run(() => command(text));
@@ -214,7 +234,15 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
     } else return;
     return { consume: true };
   });
+  const previous = getKeybindings();
   try {
+    setKeybindings(
+      new KeybindingsManager(TUI_KEYBINDINGS, {
+        ...previous.getUserBindings(),
+        "tui.editor.historyPrevious": "ctrl+p",
+        "tui.editor.historyNext": "ctrl+n",
+      }),
+    );
     watch.start(async (call) => {
       if (call.kind === "failed") exit.reject(call.error);
       else {
@@ -231,6 +259,7 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
     render();
     return await exit.promise;
   } finally {
+    setKeybindings(previous);
     stopped = true;
     ui.stop();
   }
