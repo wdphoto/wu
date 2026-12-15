@@ -27,6 +27,7 @@ if (process.env.QUEUE_TEST) {
       const release = once(process, "SIGUSR2");
       process.stderr.write("[waiting]");
       await release;
+      if (process.env.QUEUE_CRASH) process.exit(73);
       return reply("First done.");
     },
     reply("Follow-up done."),

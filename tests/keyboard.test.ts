@@ -153,6 +153,60 @@ test("clearing a newer draft during preflight prevents restoration", async (t) =
   }
 });
 
+test("queued prompts stay in Durable order across an interrupted turn", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(
+    cwd,
+    script,
+    { QUEUE_TEST: "1", QUEUE_CRASH: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("first\r");
+      await expect("[waiting]");
+      tty.write("second\r");
+      await expect("Queued 1: second");
+      tty.write("third\r");
+      await expect("Queued 2: third");
+      await expect("2 queued");
+      process.kill(tty.pid, "SIGUSR2");
+    },
+    [],
+    73,
+  );
+  const session = await fauxSession(cwd).open();
+  try {
+    assert.deepEqual(
+      session.queued?.flatMap((item) => (item.mode === "write" ? [] : [item.content])),
+      ["second", "third"],
+    );
+  } finally {
+    await session.close();
+  }
+  await runTerminal(cwd, script, {}, async (tty, expect) => {
+    await expect("Queued 1: second");
+    await expect("Queued 2: third");
+    await expect("2 queued");
+    tty.write("\x1b");
+    await expect("aborted");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+  const cleared = await fauxSession(cwd).open();
+  try {
+    assert.equal(cleared.recovery, undefined);
+    assert.equal(cleared.queued, undefined);
+    assert.deepEqual(
+      cleared.watch.value.entries
+        .flatMap((e) => e.model ?? [])
+        .filter((m) => m.role === "user")
+        .map((m) => m.content),
+      ["first"],
+    );
+  } finally {
+    await cleared.close();
+  }
+});
+
 test("one queued follow-up does not consume the next draft", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, script, { QUEUE_TEST: "1" }, async (tty, expect) => {

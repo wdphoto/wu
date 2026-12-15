@@ -12,7 +12,7 @@ import {
   TuiMainScreen,
   Container,
 } from "@earendil-works/pi-tui";
-import { type CodingSession, hasQueuedWrite, live, textOf } from "./session.js";
+import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import { rows, clean } from "./transcript.js";
 
 const style = (code: number) => (s: string) => "\x1b[" + code + "m" + s + "\x1b[0m";
@@ -177,6 +177,37 @@ export class Footer extends Text {
   }
 }
 
+function queuedPrompts(inbox: unknown) {
+  if (!inbox || typeof inbox !== "object" || !("items" in inbox) || !Array.isArray(inbox.items))
+    return [];
+  const prompts: string[] = [];
+  const items: unknown[] = inbox.items;
+  for (const item of items) {
+    if (!item || typeof item !== "object" || !("mode" in item) || !("content" in item)) continue;
+    if (item.mode !== "followUp" && item.mode !== "steer") continue;
+    const content: unknown = item.content;
+    const text =
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content
+              .map((part: unknown) =>
+                part &&
+                typeof part === "object" &&
+                "type" in part &&
+                "text" in part &&
+                part.type === "text" &&
+                typeof part.text === "string"
+                  ? part.text
+                  : "[attachment]",
+              )
+              .join("")
+          : "[unavailable]";
+    prompts.push(clean(text));
+  }
+  return prompts;
+}
+
 export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   // Pi draws on a later tick, after requestRender and the watch listener
   // return. Catch failures at that boundary, not at process level.
@@ -233,25 +264,19 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       } else
         body.addChild(new Text(row.kind === "user" ? bold("› " + row.text) : dim(row.text), 1, 1));
     }
-    for (const item of session.queued ?? []) {
-      if (item.mode !== "write")
-        body.addChild(new Text(dim("Queued: " + clean(textOf(item.content))), 1, 1));
+    // The paused recovery snapshot and live view can describe the same inbox.
+    // Never append one to the other or reconstruct ordering from local sends.
+    const pending = queuedPrompts(
+      session.queued ? { items: session.queued } : view.docs["pi.inbox"],
+    );
+    for (const [index, prompt] of pending.entries()) {
+      body.addChild(new Text(dim("Queued " + (index + 1) + ": " + prompt), 1, 0));
     }
     const agent = view.docs["pi.agent"] as AgentState;
     const ref = agent.model;
     const model = ref && models.getModel(ref.provider, ref.modelId);
     const state = live(view);
-    const inbox = view.docs["pi.inbox"];
-    const queued =
-      inbox && typeof inbox === "object" && "items" in inbox && Array.isArray(inbox.items)
-        ? inbox.items.filter(
-            (item) =>
-              item &&
-              typeof item === "object" &&
-              "mode" in item &&
-              (item.mode === "steer" || item.mode === "followUp"),
-          ).length
-        : 0;
+    const queued = pending.length;
     const activity =
       session.recovery ??
       (state.generation?.retry

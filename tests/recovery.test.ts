@@ -47,7 +47,7 @@ test("the terminal shows queued input before continuing a not-yet-started comman
   await crash(cwd, file, "tool");
   const script = join(import.meta.dirname, "interactive.ts");
   await runTerminal(cwd, script, {}, async (tty, expect) => {
-    await expect("Queued: queued follow-up");
+    await expect("Queued 1: queued follow-up");
     await expect("bash not started");
     assert.equal(existsSync(join(cwd, "marker")), false);
     tty.write("/continue\r");
