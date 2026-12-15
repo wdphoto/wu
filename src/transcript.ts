@@ -156,7 +156,7 @@ export function rows(view: TranscriptView) {
         for (const part of msg.content) {
           if (part.type === "text") output.push({ kind: "answer", text: clean(part.text) });
           if (part.type !== "toolCall") continue;
-          const target = part.arguments?.path ?? part.arguments?.command;
+          const target = part.arguments?.path ?? part.arguments?.command ?? part.arguments?.query;
           const row: ToolRow = {
             kind: "tool",
             key: item.entry.id + ":" + part.id,

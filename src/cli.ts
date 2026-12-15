@@ -46,7 +46,7 @@ async function main() {
     throw Error('Use wu -p "question" without a terminal.');
   const cwd = process.cwd();
   const readOnly = values["read-only"];
-  const read = readOnly ? projectReader(cwd) : undefined;
+  const reader = readOnly ? projectReader(cwd) : undefined;
   const { models, authorize, authRoute } = openAI();
   const modelId = values.model || process.env.WU_MODEL || defaultModelId;
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
@@ -82,7 +82,7 @@ async function main() {
     const model = mode === "new" ? { provider: "openai", modelId } : undefined;
     if (model && !models.getModel(model.provider, modelId))
       throw Error("Unknown OpenAI model: " + modelId);
-    const session = await openSession(target, cwd, models, model, authorize, read);
+    const session = await openSession(target, cwd, models, model, authorize, reader);
     if (values.print) {
       try {
         await print(session, values.print);

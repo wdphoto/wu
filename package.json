@@ -1,6 +1,6 @@
 {
   "name": "wu",
-  "version": "0.0.20",
+  "version": "0.0.21",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -11,7 +11,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc && chmod +x dist/cli.js",
+    "build": "tsc && chmod +x dist/cli.js && sh native/build.sh",
     "prepare": "npm run build",
     "format": "biome format --write",
     "format:check": "biome format",

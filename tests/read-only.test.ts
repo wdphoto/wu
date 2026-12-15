@@ -40,7 +40,7 @@ const native = process.platform === "darwin" ? test : test.skip;
 
 native("bounded UTF-8 reads reject binary, large, hidden and sensitive paths", async (t) => {
   const { cwd } = await setup(t);
-  const read = projectReader(cwd);
+  const { read } = projectReader(cwd);
   const limit = "a".repeat(50 * 1024);
   await writeFile("exact", limit);
   assert.equal(await read("./exact"), limit);
@@ -88,11 +88,11 @@ native("read-only exposes only project text, including for automatic instruction
   const agent = await session.agent();
   assert.deepEqual(
     agent.tools.map((tool) => tool.name),
-    ["read"],
+    ["read", "find"],
   );
   assert.deepEqual(
     agent.callable.map((tool) => tool.name),
-    ["read"],
+    ["read", "find"],
   );
   let seen = "";
   fake.setResponses([

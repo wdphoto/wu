@@ -1,4 +1,4 @@
-import { projectRead, type ProjectReader } from "./project-read.js";
+import { projectRead, projectFind, type ProjectReader } from "./project-read.js";
 import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import {
   createBashTool,
@@ -36,10 +36,10 @@ export const codingTools = defineExtension({
 
 // Recovery can skip the hook after intent was committed. Do not register
 // unrestricted implementations at all, even for a resumed tool task.
-export function readOnlyTools(read: ProjectReader) {
+export function readOnlyTools(reader: ProjectReader) {
   return defineExtension({
     name: "coding-tools",
-    tools: [projectRead(read)],
-    hooks: [allow("read")],
+    tools: [projectRead(reader.read), projectFind(reader.find)],
+    hooks: [allow("read", "find")],
   });
 }

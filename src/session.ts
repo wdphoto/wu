@@ -63,7 +63,7 @@ export function hasQueuedWrite(inbox: unknown) {
   );
 }
 
-async function projectInstructions(cwd: string, read?: ProjectReader) {
+async function projectInstructions(cwd: string, read?: ProjectReader["read"]) {
   // Only the first lookup can establish absence. A dangling link or a file
   // that disappears after lstat is unreadable, not an empty instruction set.
   function missing(err: unknown): undefined {
@@ -97,10 +97,10 @@ export async function openSession(
   models: Models,
   model?: { provider: string; modelId: string },
   authorize?: () => Promise<void>,
-  read?: ProjectReader,
+  reader?: ProjectReader,
 ) {
-  const readOnly = read !== undefined;
-  const instructions = await projectInstructions(cwd, read);
+  const readOnly = reader !== undefined;
+  const instructions = await projectInstructions(cwd, reader?.read);
   const warning =
     instructions === undefined
       ? "Cannot read AGENTS.md. Fix it and reopen before starting work."
@@ -110,7 +110,7 @@ export async function openSession(
     await authorize?.();
   }
   const registry = createRegistry();
-  registry.install(read ? readOnlyTools(read) : codingTools);
+  registry.install(reader ? readOnlyTools(reader) : codingTools);
   registry.install(
     defineExtension({
       name: "wu",
@@ -119,7 +119,7 @@ export async function openSession(
           "preamble",
           () =>
             readOnly
-              ? "You are Wu, a concise coding agent in read-only mode. Use only project-relative text reads. You cannot edit files or run commands."
+              ? "You are Wu, a concise coding agent in read-only mode. Find files by name and read project-relative text files. You cannot edit files or run commands."
               : "You are Wu, a concise coding agent. Inspect before editing. Verify your work. Ask before destructive actions.",
           { tag: false },
         ),
