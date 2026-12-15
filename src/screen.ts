@@ -3,6 +3,8 @@
 import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
 import {
   Editor,
+  SelectList,
+  matchesKey,
   Markdown,
   ProcessTerminal,
   Text,
@@ -34,6 +36,71 @@ const theme = {
   listBullet: dim,
 };
 
+const commands = Object.entries({
+  "/compact": "Summarize context",
+  "/continue": "Resume interrupted work",
+  "/earlier": "Load older messages",
+  "/fold": "Toggle tool N",
+  "/help": "Show commands",
+  "/instructions": "Show project instructions",
+  "/model": "Choose model",
+  "/more": "Page tool output",
+  "/new": "Start a session",
+  "/quit": "Exit Wu",
+  "/resume": "Choose session",
+  "/session": "Show session details",
+  "/thinking": "Set thinking level",
+  "/usage": "Last turn tokens",
+}).map(([value, description]) => ({ value, label: value + "  " + description }));
+
+const selectList = {
+  selectedPrefix: accent,
+  selectedText: bold,
+  description: dim,
+  scrollInfo: dim,
+  noMatch: dim,
+};
+
+// Keep selection synchronous: a whole prefix and Enter can arrive in one read.
+// Pi still owns editing, including undo, paste, history and cursor movement.
+class CommandEditor extends Editor {
+  menu?: SelectList;
+
+  override handleInput(data: string) {
+    if (this.menu) {
+      if (matchesKey(data, "escape")) {
+        this.menu = undefined;
+        return;
+      }
+      if (matchesKey(data, "up") || matchesKey(data, "down")) {
+        this.menu.handleInput(data);
+        return;
+      }
+      if (matchesKey(data, "tab") || matchesKey(data, "enter")) {
+        const item = this.menu.getSelectedItem();
+        this.menu = undefined;
+        if (item) this.insertTextAtCursor(item.value.slice(this.getText().length));
+        return;
+      }
+    }
+    const before = this.getText();
+    super.handleInput(data);
+    const text = this.getText();
+    if (this.getCursor().col !== text.length) this.menu = undefined;
+    else if (before !== text || matchesKey(data, "tab")) {
+      const items = text.startsWith("/")
+        ? commands.filter((c) => c.value.startsWith(text) && c.value !== text)
+        : [];
+      this.menu = items.length ? new SelectList(items, 5, selectList) : undefined;
+    }
+  }
+
+  override render(width: number) {
+    const lines = super.render(width);
+    return this.menu ? [...lines, ...this.menu.render(width)] : lines;
+  }
+}
+
 export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   // Pi draws on a later tick, after requestRender and the watch listener
   // return. Catch failures at that boundary, not at process level.
@@ -51,15 +118,9 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   const ui: TuiMainScreen = new Screen(terminal);
   const body = new Container();
   const status = new Text("", 1, 0);
-  const editor = new Editor(ui, {
+  const editor = new CommandEditor(ui, {
     borderColor: dim,
-    selectList: {
-      selectedPrefix: accent,
-      selectedText: bold,
-      description: dim,
-      scrollInfo: dim,
-      noMatch: dim,
-    },
+    selectList,
   });
   ui.addChild(new Text(bold("wu") + dim("  " + clean(process.cwd())), 1, 0));
   ui.addChild(body);

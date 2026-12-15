@@ -214,6 +214,7 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       (matchesKey(data, "ctrl+o") || matchesKey(data, "ctrl+c") || matchesKey(data, "escape"))
     )
       return { consume: true };
+    if (matchesKey(data, "escape") && editor.menu) return;
     if (matchesKey(data, "ctrl+o")) {
       expandAll = !expandAll;
       toggled.clear();
