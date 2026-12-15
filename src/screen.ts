@@ -38,6 +38,7 @@ const theme = {
 };
 
 const commands = Object.entries({
+  "/context": "Explain context estimate",
   "/compact": "Summarize context",
   "/continue": "Resume interrupted work",
   "/earlier": "Load older messages",
@@ -239,14 +240,14 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
 
   function render(
     view: TranscriptView,
-    note: string,
+    note: string | { kind: "context" },
     expandAll: boolean,
     toggled: ReadonlySet<string>,
     offsets: ReadonlyMap<string, number>,
   ) {
     body.clear();
     const tools: { key: string; count: number }[] = [];
-    const { output, usage: measured } = rows(view);
+    const { output, usage: measured, compaction } = rows(view);
     for (const row of output) {
       if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
       else if (row.kind === "tool") {
@@ -291,11 +292,28 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         ? measured.tokens
         : 0;
     const usage =
-      model && Number.isFinite(model.contextWindow) && model.contextWindow > 0 && tokens > 0
-        ? "~" + Math.ceil((tokens / model.contextWindow) * 100) + "% context"
+      model &&
+      Number.isFinite(model.contextWindow) &&
+      model.contextWindow > 0 &&
+      Number.isSafeInteger(tokens) &&
+      tokens > 0
+        ? tokens * 100 < model.contextWindow
+          ? "<1% context"
+          : "~" + Math.round((tokens / model.contextWindow) * 100) + "% context"
         : "";
     // Command output can span many lines. Keep the live footer below it.
-    message.setText(note ? dim(clean(note)) : "");
+    const messageText =
+      typeof note === "string"
+        ? note
+        : [
+            usage && model
+              ? usage + ": " + tokens + " / " + model.contextWindow + " tokens"
+              : "Context estimate unavailable",
+            "Model: " + (ref?.modelId ?? "none"),
+            "Basis: latest assistant usage total divided by the model window. Requires a model match and fresh usage after compaction or a history gap. Excludes later input and tool results.",
+            compaction,
+          ].join("\n");
+    message.setText(messageText ? dim(clean(messageText)) : "");
     status.important = [
       activity,
       queued && !session.recovery && queued + " queued",

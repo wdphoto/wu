@@ -16,7 +16,7 @@ import { clean, turnUsage } from "./transcript.js";
 import { screen } from "./screen.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /instructions · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
 // Number() alone also accepts exponents, hex and fractional forms.
 export function positiveIndex(value: string) {
   const n = Number(value);
@@ -63,7 +63,7 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
     root.entries(query, limit, undefined, context),
   );
   let view = transcript.merge(watch.value);
-  let note = "",
+  let note: string | { kind: "context" } = "",
     expandAll = false;
   const toggled = new Set<string>();
   const running = new Set<Promise<void>>();
@@ -113,6 +113,7 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
     } else if (cmd === "/help") note = help;
     else if (cmd === "/instructions")
       note = `\nAGENTS.md: ${session.instructionStatus} at open\nLaunch directory only: ${session.cwd}`;
+    else if (cmd === "/context") note = { kind: "context" };
     else if (cmd === "/usage") note = turnUsage(view);
     else if (cmd === "/session") {
       const { model, thinkingLevel } = await session.agent();

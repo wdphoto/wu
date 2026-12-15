@@ -55,6 +55,9 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
   await runTerminal(cwd, cli, { ...auth, DOGFOOD: "1" }, async (tty, expect) => {
     await expect("gpt-6-luna");
     await expect("low");
+    tty.write("/context\r");
+    await expect("Context estimate unavailable");
+    await expect("No compaction in loaded history");
     tty.resize(58, 22);
     await expect("\x1b[2J");
     tty.write("Inspect and fix the greeting.\r");
@@ -67,6 +70,9 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
     await expect("tokens");
     await expect("400 input");
     await expect("80 output");
+    tty.write("/context\r");
+    await expect("<1% context: 120 / ");
+    await expect("latest assistant");
     tty.write("/fold 2\r");
     await expect("not ok 1");
     tty.write("/fold 3\r");
@@ -93,6 +99,11 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
       await expect("Verified locally.");
       tty.write("/usage\r");
       await expect("Last turn: 240 tokens");
+      tty.write("/model gpt-5.4\r");
+      await expect("Model set: gpt-5.4");
+      tty.write("/context\r");
+      await expect("Context estimate unavailable");
+      await expect("gpt-5.4");
       tty.write("Confirm the greeting.\r");
       await expect("Hello");
       tty.write("/usage\r");

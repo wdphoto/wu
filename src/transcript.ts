@@ -173,6 +173,7 @@ export function turnUsage(view: TranscriptView) {
 export function rows(view: TranscriptView) {
   const output: Row[] = [];
   const tools = new Map<string, ToolRow>();
+  let compaction = "No compaction in loaded history.";
   let usage: { model: string; provider: string; tokens: number } | undefined;
   for (const item of view.items) {
     if (item.kind !== "entry") {
@@ -182,7 +183,15 @@ export function rows(view: TranscriptView) {
       output.push({ kind: "note", text: "… /earlier to load more" });
       continue;
     }
-    if (CompactionEntry.is(item.entry)) usage = undefined;
+    if (CompactionEntry.is(item.entry)) {
+      usage = undefined;
+      // Durable timestamps the summary message before it may queue for placement.
+      const timestamp = item.entry.model?.[0]?.timestamp;
+      const date = typeof timestamp === "number" ? new Date(timestamp) : undefined;
+      compaction =
+        "Latest loaded compaction summary: " +
+        (date && Number.isFinite(date.getTime()) ? date.toISOString() : "time unavailable");
+    }
     for (const msg of item.entry.model ?? []) {
       if (msg.role === "user") {
         const text = clean(textOf(msg.content));
@@ -219,5 +228,5 @@ export function rows(view: TranscriptView) {
   }
   const partial = live(view).generation?.message;
   if (partial) output.push({ kind: "answer", text: clean(textOf(partial.content)) });
-  return { output, usage };
+  return { output, usage, compaction };
 }
