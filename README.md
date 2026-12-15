@@ -10,6 +10,7 @@ wu -c              # Continue the latest session
 wu -r              # Pick a saved session
 wu -p "question"   # Stream one answer to stdout
 wu --model ID      # Choose an OpenAI model
+wu -v              # Show the version
 ```
 
 In Wu: `/help` lists commands, `/session` shows session details, `/usage` shows token counts, and `/quit` exits.
