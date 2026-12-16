@@ -7,6 +7,10 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+### Changed
+
+- Wax now uses a brighter yellow (`#FFDD33`), and Paper uses a 41% tint of the same yellow (`#FFF1AB`).
+
 ## [0.0.38] - 2026-12-15
 
 ### Added

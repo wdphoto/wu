@@ -20,7 +20,7 @@ test("truecolor survives resets and keeps the cursor and visible width", () => {
   assert.equal(visibleWidth(result), 20);
   assert.ok(
     result.includes(
-      CURSOR_MARKER + "\x1b[38;2;181;26;0mred\x1b[0m\x1b[48;2;255;250;208m\x1b[38;2;8;7;4mink",
+      CURSOR_MARKER + "\x1b[38;2;181;26;0mred\x1b[0m\x1b[48;2;255;241;171m\x1b[38;2;8;7;4mink",
     ),
   );
   assert.ok(result.endsWith("\x1b[0m"));
@@ -102,11 +102,11 @@ test("theme is opt-in, immediately changes the editor, and survives reopening", 
     await expect("Theme: dark");
     tty.write("run\r");
     await expect("│");
-    await expect("\x1b[38;2;255;190;51m");
+    await expect("\x1b[38;2;255;221;51m");
     await expect("bash echo hidden-output");
     await expect("Tool done.");
     tty.write("/theme light\r");
-    await expect("\x1b[48;2;255;250;208m");
+    await expect("\x1b[48;2;255;241;171m");
     await expect("\x1b[38;2;181;26;0m");
     await expect("Theme: light");
     tty.write("/theme nope\r");
@@ -116,11 +116,11 @@ test("theme is opt-in, immediately changes the editor, and survives reopening", 
   });
   assert.equal((await readFile(join(cwd, "theme"), "utf8")).trim(), "light");
   await runTerminal(cwd, script, {}, async (tty, expect) => {
-    await expect("\x1b[48;2;255;250;208m");
+    await expect("\x1b[48;2;255;241;171m");
     await expect("faux-1");
     tty.resize(40, 12);
     await expect("\x1b[2J");
-    await expect("\x1b[48;2;255;250;208m");
+    await expect("\x1b[48;2;255;241;171m");
     tty.write("/theme terminal\r");
     await expect("Theme: terminal");
     tty.write("/quit\r");
