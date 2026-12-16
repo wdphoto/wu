@@ -1,6 +1,6 @@
 # Wu
 
-Wu is a personal terminal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). It edits files, runs shell commands, and saves sessions locally. **Wu may be for the children but use at your own risk.**
+Wu is a personal terminal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). **Wu may be for the children but use at your own risk.**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/wu-dark.png">
