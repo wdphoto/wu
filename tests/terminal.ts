@@ -5,6 +5,28 @@ import { stripVTControlCharacters } from "node:util";
 import { type IPty, spawn } from "@lydell/node-pty";
 import { childEnv } from "./fixtures.ts";
 
+export function assertAnchored(output: string, height: number, caret = height - 2) {
+  // Replay just the vertical motions and line clears in Pi's incremental
+  // updates. A newline on the bottom row scrolls the footer up with it.
+  let row = caret;
+  let footer = height;
+  assert.ok(!output.includes("\x1b[2J") && !output.includes("\x1b[3J"));
+  for (const [token, count, direction] of output.matchAll(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: match literal PTY escape sequences.
+    /\x1b\[(\d+)([AB])|\n|\x1b\[2K|faux-1/g,
+  )) {
+    if (direction === "A") row -= Number(count);
+    else if (direction === "B") row += Number(count);
+    else if (token === "faux-1") footer = row;
+    else if (token === "\n") {
+      if (row === height) footer--;
+      else row++;
+    } else if (row === footer) footer = 0;
+  }
+  assert.equal(footer, height);
+  assert.equal(row, caret);
+}
+
 type Expect = (text: string) => Promise<void>;
 
 export async function runTerminal(

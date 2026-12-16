@@ -7,6 +7,14 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+## [0.0.37] - 2026-12-15
+
+### Changed
+
+- Adjacent successful reads now share up to two lines of numbered filenames. `/fold N` opens any result directly, including reads behind `+N`. Close the last open result to restore the summary.
+- The terminal keeps each changed path and shell command visible. Consecutive edits show distinct path counts and, when available, cumulative line changes rather than a net diff.
+- Failure summaries use recorded diagnostics instead of guessing from the last line of output.
+
 ## [0.0.36] - 2026-12-15
 
 ### Added
@@ -222,7 +230,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.36...HEAD
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.37...HEAD
+[0.0.37]: https://github.com/wdphoto/wu/compare/v0.0.36...v0.0.37
 [0.0.36]: https://github.com/wdphoto/wu/compare/v0.0.35...v0.0.36
 [0.0.35]: https://github.com/wdphoto/wu/compare/v0.0.34...v0.0.35
 [0.0.34]: https://github.com/wdphoto/wu/compare/v0.0.33...v0.0.34

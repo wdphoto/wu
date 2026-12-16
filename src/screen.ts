@@ -7,6 +7,7 @@ import { Tokometer } from "./tokometer.js";
 import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
 import {
   Editor,
+  type Component,
   CURSOR_MARKER,
   truncateToWidth,
   sliceByColumn,
@@ -21,6 +22,59 @@ import {
 } from "@earendil-works/pi-tui";
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import { rows, clean } from "./transcript.js";
+
+// /earlier can attach a previously orphaned result to its call. Move the
+// user's choices exactly once, before deciding whether to collapse a run.
+export function reconcileFolds(
+  tools: ReturnType<typeof rows>["tools"],
+  toggled: Set<string>,
+  offsets: Map<string, number>,
+) {
+  for (const { key, resultKey } of tools) {
+    if (!resultKey || resultKey === key) continue;
+    if (toggled.delete(resultKey)) toggled.add(key);
+    const offset = offsets.get(resultKey);
+    if (offset !== undefined) {
+      offsets.delete(resultKey);
+      offsets.set(key, offset);
+    }
+  }
+}
+
+// The suffix describes exactly the hidden calls, not a command. Never skip a
+// long name to fit a later one. Refit on every resize, not just on new output.
+export function readSummary(paths: readonly string[], start: number, width: number) {
+  const names = new Map<string, string>();
+  const short = paths.map((path) => {
+    const name = path.split("/").at(-1) || path;
+    const previous = names.get(name);
+    names.set(name, previous === undefined || previous === path ? path : "");
+    return name;
+  });
+  const end = start + paths.length - 1;
+  const lines = ["› Read ·"];
+  if (width < visibleWidth("› Read ·"))
+    return [truncateToWidth(`${start}–${end}`, Math.max(0, width))];
+  let best: string[] = [];
+  // Remember the latest prefix that fits with its suffix. Try one more
+  // even when the suffix doesn't fit: the final name may be shorter.
+  for (const [i, name] of short.entries()) {
+    const last = lines.at(-1) ?? "";
+    const suffix =
+      "+" + (paths.length - i) + " (" + (i + start === end ? end : i + start + "–" + end) + ")";
+    if (visibleWidth(last + " " + suffix) <= width)
+      best = [...lines.slice(0, -1), last + " " + suffix];
+    else if (lines.length === 1 && visibleWidth(suffix) <= width) best = [last, suffix];
+    const raw = (names.get(name) ? name : paths[i]) ?? name;
+    const display = /[,"+\\]|^\s|\s$/.test(raw) ? JSON.stringify(raw) : raw;
+    const item = start + i + " " + display;
+    const next = last + (i ? ", " : " ") + item;
+    if (visibleWidth(next) <= width) lines[lines.length - 1] = next;
+    else if (lines.length === 1 && visibleWidth(item) <= width) lines.push(item);
+    else return best.length ? best : [truncateToWidth("Read " + start + "–" + end, width)];
+  }
+  return lines;
+}
 
 const style = (code: number) => (s: string) => "\x1b[" + code + "m" + s + "\x1b[0m";
 const dim = style(2),
@@ -271,6 +325,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         this.noteLines = [...prefix, ...Array<string>(retained - prefix.length).fill(""), ...note];
       }
       this.previousNote = note;
+      const changed = history !== this.previousHistory;
       this.previousHistory = history;
       const input = editor.render(width);
       const compact = height <= 10 || input.length + 2 > height;
@@ -299,7 +354,21 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       if (resized || this.frameRows - Math.max(height, rows) > height) this.frameRows = 0;
       this.lastWidth = width;
       this.lastHeight = height;
+      const priorRows = this.frameRows;
       this.frameRows = Math.max(this.frameRows, height, rows);
+      // Pi clears scrollback if the first changed row is above the viewport.
+      // Remember the exact run lengths already printed there, not their text.
+      if (changed || resized || priorRows !== this.frameRows) {
+        pinned.clear();
+        let hidden = this.frameRows - height;
+        if (hidden > 0) hidden -= title.render(width).length;
+        for (const child of body.children) {
+          if (hidden <= 0) break;
+          const run = runs.get(child);
+          if (run) pinned.set(run.key, run.length);
+          hidden -= child.render(width).length;
+        }
+      }
       return [
         ...history,
         ...this.noteLines,
@@ -360,7 +429,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     selectList,
   });
   const top = new Container();
-  top.addChild(new Text(bold("wu") + dim("  " + clean(process.cwd())), 1, 0));
+  const title = new Text(bold("wu") + dim("  " + clean(process.cwd())), 1, 0);
+  const pinned = new Map<string, number>();
+  const runs = new WeakMap<Component, { key: string; length: number }>();
+  top.addChild(title);
   top.addChild(body);
   ui.addChild(top);
   ui.addChild(message);
@@ -372,26 +444,61 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     view: TranscriptView,
     note: string | { kind: "context" },
     expandAll: boolean,
-    toggled: ReadonlySet<string>,
-    offsets: ReadonlyMap<string, number>,
+    toggled: Set<string>,
+    offsets: Map<string, number>,
   ) {
     body.clear();
-    const tools: { key: string; count: number }[] = [];
-    const { output, usage: measured, compaction } = rows(view);
-    for (const row of output) {
+    const { tools, blocks, usage: measured, compaction } = rows(view);
+    reconcileFolds(tools, toggled, offsets);
+    type Tool = (typeof tools)[number];
+    const isOpen = (row: Tool) => expandAll !== toggled.has(row.key);
+    function addTool(row: Tool, index: number, track = true) {
+      const count = row.pages?.length ?? 0;
+      const open = isOpen(row);
+      const page = count - (offsets.get(row.key) ?? 0);
+      const more = count > 1 ? "  page " + page + "/" + count + " · /more " + index : "";
+      const label = (open ? "⌄ " : "› ") + index + "  " + row.text + more;
+      const heading = new Text(row.failed ? style(31)(label) : dim(label), 1, 0);
+      if (track && !open) runs.set(heading, { key: row.key, length: 1 });
+      body.addChild(heading);
+      const details = row.pages?.[page - 1];
+      if (open && details)
+        body.addChild(row.diff ? new EditDiff(details) : new Text(details, 4, 0));
+      if (open && row.spill) body.addChild(new Text(dim(row.spill), 4, 0));
+    }
+    let index = 0;
+    for (const row of blocks) {
       if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
-      else if (row.kind === "tool") {
-        const count = row.pages?.length ?? 0;
-        const index = tools.push({ key: row.key, count });
-        const open = expandAll !== toggled.has(row.key);
-        const page = count - (offsets.get(row.key) ?? 0);
-        const more = count > 1 ? "  page " + page + "/" + count + " · /more " + index : "";
-        const label = (open ? "⌄ " : "› ") + index + "  " + row.text + more;
-        body.addChild(new Text(row.failed ? style(31)(label) : dim(label), 1, 0));
-        const details = row.pages?.[page - 1];
-        if (open && details)
-          body.addChild(row.diff ? new EditDiff(details) : new Text(details, 4, 0));
-        if (open && row.spill) body.addChild(new Text(dim(row.spill), 4, 0));
+      else if (row.kind === "tool") addTool(row, ++index);
+      else if (row.kind === "reads") {
+        if (row.members.some(isOpen)) {
+          for (const member of row.members) addTool(member, ++index, false);
+          continue;
+        }
+        for (let offset = 0; offset < row.members.length; ) {
+          const member = row.members[offset];
+          if (!member) break;
+          const remaining = row.members.length - offset;
+          const length = Math.min(pinned.get(member.key) ?? remaining, remaining);
+          if (length === 1) addTool(member, ++index);
+          else {
+            const paths = row.paths.slice(offset, offset + length);
+            const start = row.start + offset;
+            const summary: Component = {
+              invalidate() {},
+              render(width) {
+                const pad = width > 2 ? " " : "";
+                return readSummary(paths, start, width - pad.length * 2).map(
+                  (line) => pad + dim(line),
+                );
+              },
+            };
+            runs.set(summary, { key: member.key, length });
+            body.addChild(summary);
+            index += length;
+          }
+          offset += length;
+        }
       } else
         body.addChild(new Text(row.kind === "user" ? bold("› " + row.text) : dim(row.text), 1, 1));
     }
@@ -465,7 +572,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       pressure,
     ];
     ui.requestRender();
-    return tools;
+    return tools.map((row) => ({ key: row.key, count: row.pages?.length ?? 0 }));
   }
 
   return { ui, editor, render, meter: status.meter, tick, refreshBranch, dispose };

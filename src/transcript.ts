@@ -1,5 +1,8 @@
 /** Translate Durable entries into presentation rows. A tool's arguments and
  * result arrive separately; matching their IDs gives us one foldable row. */
+import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
@@ -19,12 +22,74 @@ export type Row = { kind: "user" | "answer" | "note"; text: string } | ToolRow;
 type ToolRow = {
   kind: "tool";
   key: string;
+  resultKey?: string;
   text: string;
   pages?: string[];
   spill?: string;
   failed?: boolean;
   diff?: boolean;
+  completed?:
+    | { kind: "read"; path: string }
+    | { kind: "edit"; path: string; changes?: { added: number; removed: number } };
 };
+
+type ReadGroup = { kind: "reads"; start: number; members: ToolRow[]; paths: string[] };
+
+// Preserve a flat index for /fold and /more. Only the display groups runs,
+// after reconciliation, so even out-of-order results follow call order.
+function project(output: Row[]) {
+  let pending = false;
+  const tools: ToolRow[] = [];
+  const blocks: (Row | ReadGroup)[] = [];
+  for (let i = 0; i < output.length; ) {
+    const row = output[i++];
+    if (!row) continue;
+    if (row.kind !== "tool") {
+      pending = false;
+      blocks.push(row);
+      continue;
+    }
+    const index = tools.push(row);
+    // Parallel results may land out of order. Don't start a second group
+    // past a still-running call while its earlier siblings are settling.
+    pending ||= row.pages === undefined;
+    if (pending || !row.completed) {
+      blocks.push(row);
+      continue;
+    }
+    const members = [row];
+    const paths = [row.completed.path];
+    while (i < output.length) {
+      const next = output[i];
+      if (next?.kind !== "tool" || next.completed?.kind !== row.completed.kind) break;
+      tools.push(next);
+      members.push(next);
+      paths.push(next.completed.path);
+      i++;
+    }
+    if (members.length === 1) blocks.push(row);
+    else if (row.completed.kind === "read")
+      blocks.push({ kind: "reads", start: index, members, paths });
+    else {
+      const count = new Set(paths).size;
+      let text = `${members.length} edits · ${count} ${count === 1 ? "path" : "paths"}`;
+      let added = 0,
+        removed = 0,
+        complete = true;
+      for (const member of members) {
+        blocks.push(member);
+        if (member.completed?.kind !== "edit" || !member.completed.changes) complete = false;
+        else {
+          added += member.completed.changes.added;
+          removed += member.completed.changes.removed;
+        }
+      }
+      if (complete) text += ` · cumulative +${added} −${removed}`;
+      blocks.push({ kind: "note", text });
+    }
+  }
+  return { tools, blocks };
+}
 
 function label(value: unknown, limit = 96) {
   return typeof value === "string"
@@ -84,9 +149,14 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
       ? details.diff
       : "";
   const content = clean(diff || outputText);
-  if (diff)
-    row.text +=
-      "  +" + (diff.match(/^\+/gm)?.length ?? 0) + " −" + (diff.match(/^-/gm)?.length ?? 0);
+  if (diff) {
+    // Pi joins display rows with LF. Other Unicode separators are file content.
+    const added = diff.match(/(?:^|\n)\+/g)?.length ?? 0;
+    const removed = diff.match(/(?:^|\n)-/g)?.length ?? 0;
+    row.text += `  +${added} −${removed}`;
+    if (row.completed?.kind === "edit" && added + removed > 0)
+      row.completed.changes = { added, removed };
+  }
   if (diff && details && typeof details === "object") {
     row.diff = true;
     if (
@@ -99,7 +169,7 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
   }
   const error =
     diagnostics.find((d) => d.code === "aborted" || d.code === "interrupted") ??
-    diagnostics.find((d) => d.severity === "error");
+    diagnostics.find((d) => d.severity === "error" && d.code !== "exit_code");
   const exit = diagnostics
     .find((d) => d.code === "exit_code")
     ?.message.match(/^Command exited with code (-?\d+)$/)?.[1];
@@ -110,8 +180,8 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     if (error?.code === "aborted" || error?.code === "interrupted")
       row.text += "  " + error.code + ": check for partial effects";
     else {
-      const last = content.trim().split("\n").at(-1);
-      const reason = label(exit ? last : error?.message || last, 120);
+      // Retained output may end with unrelated or untrusted text.
+      const reason = label(error?.message, 120);
       row.text += reason ? "  failed: " + reason : exit ? "" : "  failed";
     }
   }
@@ -170,9 +240,28 @@ export function turnUsage(view: TranscriptView) {
   return "Usage unavailable for the last turn.";
 }
 
+// Mirror Pi's normalizeToolPath and NodeExecutionEnv.absolutePath without
+// touching the filesystem. Count resolved paths, not inodes or display names.
+function editPath(path: string, agent: unknown) {
+  let target = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
+  if (target.startsWith("~/") || target === "~") target = homedir() + target.slice(1);
+  else if (target.startsWith("file://")) {
+    try {
+      target = fileURLToPath(target);
+    } catch {
+      /* Pi treats malformed URLs as ordinary paths. */
+    }
+  }
+  const cwd =
+    agent && typeof agent === "object" && "cwd" in agent && typeof agent.cwd === "string"
+      ? agent.cwd
+      : process.cwd();
+  return resolve(cwd, target);
+}
+
 export function rows(view: TranscriptView) {
   const output: Row[] = [];
-  const tools = new Map<string, ToolRow>();
+  const tools = new Map<string, { row: ToolRow; name: string; target: unknown }>();
   let compaction = "No compaction in loaded history.";
   let usage: { model: string; provider: string; tokens: number } | undefined;
   for (const item of view.items) {
@@ -205,28 +294,63 @@ export function rows(view: TranscriptView) {
         for (const part of msg.content) {
           if (part.type === "text") output.push({ kind: "answer", text: clean(part.text) });
           if (part.type !== "toolCall") continue;
-          const target = part.arguments?.path ?? part.arguments?.command ?? part.arguments?.query;
+          const file = part.name === "read" || part.name === "edit" || part.name === "write";
+          const target = file
+            ? part.arguments?.path
+            : part.name === "bash"
+              ? part.arguments?.command
+              : (part.arguments?.path ?? part.arguments?.query);
+          const display =
+            typeof target === "string" && (file || part.name === "bash")
+              ? clean(target)
+              : label(target);
           const row: ToolRow = {
             kind: "tool",
             key: item.entry.id + ":" + part.id,
-            text: [label(part.name) || "tool", label(target)].filter(Boolean).join(" "),
+            text: [label(part.name) || "tool", display].filter(Boolean).join(" "),
           };
-          tools.set(part.id, row);
+          tools.set(part.id, { row, name: part.name, target });
           output.push(row);
         }
       } else if (msg.role === "toolResult") {
-        const row: ToolRow = tools.get(msg.toolCallId) ?? {
+        const call = tools.get(msg.toolCallId);
+        const resultKey = item.entry.id + ":" + msg.toolCallId;
+        const row: ToolRow = call?.row ?? {
           kind: "tool",
-          key: item.entry.id + ":" + msg.toolCallId,
+          key: resultKey,
           text: label(msg.toolName) || "tool",
         };
         if (!tools.delete(msg.toolCallId)) output.push(row);
-        const diagnostics = ToolResultEntry.is(item.entry) ? item.entry.data.diagnostics : [];
+        else row.resultKey = resultKey;
+        const result = ToolResultEntry.is(item.entry);
+        const diagnostics = result ? item.entry.data.diagnostics : [];
+        if (
+          result &&
+          call &&
+          call.name === msg.toolName &&
+          (call.name === "read" || call.name === "edit") &&
+          msg.isError === false &&
+          !diagnostics.length &&
+          typeof call.target === "string" &&
+          call.target.trim() &&
+          clean(call.target) === call.target &&
+          !/[\n\t]/.test(call.target) &&
+          !(
+            msg.details &&
+            typeof msg.details === "object" &&
+            ("truncation" in msg.details || "truncated" in msg.details)
+          )
+        ) {
+          row.completed = {
+            kind: call.name,
+            path: call.name === "edit" ? editPath(call.target, view.docs["pi.agent"]) : call.target,
+          };
+        }
         finishTool(row, msg, diagnostics);
       }
     }
   }
   const partial = live(view).generation?.message;
   if (partial) output.push({ kind: "answer", text: clean(textOf(partial.content)) });
-  return { output, usage, compaction };
+  return { output, usage, compaction, ...project(output) };
 }

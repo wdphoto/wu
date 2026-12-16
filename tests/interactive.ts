@@ -1,5 +1,6 @@
 /** PTY child: run the real editor and Durable scheduler with a controllable model. */
 import assert from "node:assert/strict";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { once } from "node:events";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Markdown } from "@earendil-works/pi-tui";
@@ -55,6 +56,27 @@ if (process.env.TOOL_TEST) {
     reply("Tool done."),
   ]);
 }
+if (process.env.FOLD_TEST === "1") {
+  fake.setResponses([
+    reply(
+      Array.from({ length: 8 }, (_, i) =>
+        fauxToolCall("read", { path: "example-file-" + (i + 1) + ".txt" }),
+      ),
+      { stopReason: "toolUse" },
+    ),
+    reply("Reads done."),
+  ]);
+}
+if (process.env.FOLD_TEST === "mixed") {
+  fake.setResponses([
+    reply(
+      ["a/demo", "b/demo", "missing", "a/demo"].map((path) => fauxToolCall("read", { path })),
+      { stopReason: "toolUse" },
+    ),
+    reply(fauxToolCall("bash", { command: "echo inspect-me" }), { stopReason: "toolUse" }),
+    reply("Mixed done."),
+  ]);
+}
 let first = true;
 const session = await open(
   process.env.PREFLIGHT_TEST
@@ -68,6 +90,16 @@ const session = await open(
       }
     : undefined,
 );
+if (process.env.FOLD_TEST === "reopen") {
+  // Start the real watch with a window that begins at the last result.
+  const tail = await session.root.watch(ctx, { min: 2, max: 2 });
+  const close = session.close;
+  session.watch = tail;
+  session.close = async () => {
+    await tail.stop();
+    await close();
+  };
+}
 if (process.env.PREFLIGHT_TEST) fake.setResponses([reply("Accepted.")]);
 if (process.env.FAIL_WATCH) {
   const start = session.watch.start.bind(session.watch);

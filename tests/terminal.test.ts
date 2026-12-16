@@ -5,7 +5,7 @@ import test from "node:test";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { cli, workspace, fauxSession } from "./fixtures.ts";
-import { runTerminal } from "./terminal.ts";
+import { assertAnchored, runTerminal } from "./terminal.ts";
 
 // Pi enables bracketed paste on entry and restores the terminal on exit. These
 // boundaries distinguish a new session from a redraw of the old one.
@@ -132,27 +132,6 @@ test("streaming paints a nonzero speed before completion and resets live speed",
     },
   );
 });
-function assertAnchored(output: string, height: number) {
-  // Replay just the vertical motions and line clears in Pi's incremental
-  // updates. A newline on the bottom row scrolls the footer up with it.
-  let row = height - 2;
-  let footer = height;
-  assert.ok(!output.includes("\x1b[2J") && !output.includes("\x1b[3J"));
-  for (const [token, count, direction] of output.matchAll(
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: match literal PTY escape sequences.
-    /\x1b\[(\d+)([AB])|\n|\x1b\[2K|faux-1/g,
-  )) {
-    if (direction === "A") row -= Number(count);
-    else if (direction === "B") row += Number(count);
-    else if (token === "faux-1") footer = row;
-    else if (token === "\n") {
-      if (row === height) footer--;
-      else row++;
-    } else if (row === footer) footer = 0;
-  }
-  assert.equal(footer, height);
-  assert.equal(row, height - 2);
-}
 
 test("undo after dismissing help keeps the caret and footer anchored", async (t) => {
   await runTerminal(

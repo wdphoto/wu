@@ -1,14 +1,145 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import {
   fauxAssistantMessage as reply,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
 import { fixture, workspace } from "./fixtures.ts";
-import { runTerminal } from "./terminal.ts";
+import { assertAnchored, runTerminal } from "./terminal.ts";
 import { pages, rows, turnUsage } from "../dist/transcript.js";
+
+test("hidden read numbers open directly, page, and collapse back to the summary", async (t) => {
+  const cwd = await workspace(t);
+  for (let i = 1; i <= 8; i++)
+    await writeFile(
+      join(cwd, "example-file-" + i + ".txt"),
+      i === 7
+        ? "early result\n" + "row\n".repeat(60) + "late result"
+        : i === 8
+          ? ""
+          : "result " + i,
+    );
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FOLD_TEST: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.resize(40, 30);
+      await expect("\x1b[2J");
+      tty.write("run\r");
+      await expect("Read · 1 example-file-1.txt");
+      await expect("+6 (3–8)");
+      await expect("Reads done.");
+      tty.resize(100, 30);
+      await expect("\x1b[2J");
+      await expect("7 example-file-7.txt, 8 example-file-8.txt");
+      tty.resize(40, 30);
+      await expect("\x1b[2J");
+      await expect("+6 (3–8)");
+      await expect("\x1b[3A\x1b[1G");
+      let changes = "";
+      tty.onData((chunk) => {
+        changes += chunk;
+      });
+      tty.write("/fold 8\r");
+      await expect("› 1  read example-file-1.txt");
+      await expect("⌄ 8  read example-file-8.txt");
+      tty.write("/fold 8\r");
+      await expect("+6 (3–8)");
+      await expect("\x1b[1G");
+      assertAnchored(changes, 30, 27);
+      tty.write("/fold 7\r");
+      await expect("⌄ 7  read example-file-7.txt");
+      await expect("late result");
+      tty.write("/more 7\r");
+      await expect("early result");
+      tty.write("/fold 7\r");
+      await expect("+6 (3–8)");
+      tty.write("\x0f");
+      await expect("result 1");
+      tty.write("\x0f");
+      await expect("+6 (3–8)");
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+  );
+});
+
+test("a failed read splits duplicate names; the following command takes one step to inspect", async (t) => {
+  const cwd = await workspace(t);
+  for (const name of ["a", "b"]) {
+    await mkdir(join(cwd, name));
+    await writeFile(join(cwd, name, "demo"), name);
+  }
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FOLD_TEST: "mixed" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Mixed done.");
+      for (const width of [40, 100]) {
+        tty.resize(width, 30);
+        await expect("\x1b[2J");
+        await expect("1 a/demo, 2 b/demo");
+        await expect("3  read missing");
+        await expect("failed");
+        await expect("4  read a/demo");
+        await expect("5  bash echo inspect-me");
+        await expect("exit 0");
+      }
+      tty.write("/fold 5\r");
+      await expect("⌄ 5  bash echo inspect-me");
+      await expect("exit 0");
+      await expect("inspect-me");
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+  );
+});
+
+test("reopening at a result then loading /earlier keeps the selected page", async (t) => {
+  const { cwd, open, fake } = await fixture(t);
+  await writeFile(join(cwd, "first.txt"), "first output");
+  await writeFile(join(cwd, "second.txt"), "page one\n" + "line\n".repeat(60) + "page two");
+  fake.setResponses([
+    // Use separate rounds so the paged result always commits last.
+    reply(call("read", { path: "first.txt" }), { stopReason: "toolUse" }),
+    reply(call("read", { path: "second.txt" }), { stopReason: "toolUse" }),
+    reply("Done."),
+  ]);
+  const session = await open();
+  try {
+    await session.send("run");
+  } finally {
+    await session.close();
+  }
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FOLD_TEST: "reopen" },
+    async (tty, expect) => {
+      await expect("/earlier to load more");
+      await expect("page 2/2 · /more 1");
+      await expect("faux-1");
+      tty.write("/more 1\r");
+      await expect("page one");
+      tty.write("/earlier\r");
+      await expect("⌄ 2  read second.txt");
+      await expect("page 1/2 · /more 2");
+      await expect("page one");
+      tty.write("/fold 2\r");
+      await expect("Read · 1 first.txt, 2 second.txt");
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+  );
+});
 
 test("a truncated shell result retains its status and spill location", async (t) => {
   const cwd = await workspace(t);
@@ -160,7 +291,8 @@ test("restored shell errors report exit status, not harness markup", async (t) =
     );
     const view = transcript.merge(restored.watch.value);
     const tools = rows(view).output.filter((row) => row.kind === "tool");
-    assert.match(tools[0]?.text ?? "", /exit 7.*broken/);
+    assert.match(tools[0]?.text ?? "", /exit 7$/);
+    assert.ok(tools[0]?.pages?.join("").includes("broken"));
     assert.equal(tools[0]?.failed, true);
     assert.doesNotMatch(JSON.stringify(tools), /harness>/);
     assert.match(tools[1]?.text ?? "", /exit 0/);
