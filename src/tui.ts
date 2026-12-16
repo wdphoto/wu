@@ -19,12 +19,13 @@ import {
 } from "@earendil-works/pi-tui";
 import { modelChoices } from "./names.js";
 import { type CodingSession, defaultModel, hasQueuedWrite, live } from "./session.js";
+import { isTheme, loadTheme, saveTheme } from "./theme.js";
 import { clean, turnUsage } from "./transcript.js";
 import type { Tokometer } from "./tokometer.js";
 import { screen } from "./screen.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [id] · /thinking [level] · /compact · /earlier · /fold N · /more N · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [id] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
 // Number() alone also accepts exponents, hex and fractional forms.
 export function positiveIndex(value: string) {
   const n = Number(value);
@@ -119,6 +120,7 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
   let view = transcript.merge(watch.value);
   let note: string | { kind: "context" } = "",
     expandAll = false;
+  let colors = loadTheme();
   const toggled = new Set<string>();
   const running = new Set<Promise<void>>();
   const {
@@ -149,7 +151,7 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
   function render() {
     if (stopped) return;
     try {
-      tools = paint(view, note, expandAll, toggled, offsets);
+      tools = paint(view, note, expandAll, toggled, offsets, colors);
     } catch (error) {
       exit.reject(error);
     }
@@ -166,12 +168,23 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
     const next = exitCommands.get(cmd);
     if (
       cmd.startsWith("/") &&
-      (extra || (arg && !["/fold", "/more", "/model", "/thinking"].includes(cmd)))
+      (extra || (arg && !["/fold", "/more", "/model", "/thinking", "/theme"].includes(cmd)))
     )
       throw Error("Unexpected argument. See /help.");
     if (next) {
       if (running.size > 1 || (!session.recovery && busy())) throw Error("Esc to stop work first");
       exit.resolve(next);
+    } else if (cmd === "/theme") {
+      if (arg) {
+        if (!isTheme(arg)) throw Error("Use /theme dark, /theme light or /theme terminal.");
+        try {
+          saveTheme(arg);
+        } catch {
+          throw Error("Could not save theme. Current colors unchanged.");
+        }
+        colors = arg;
+      }
+      note = "Theme: " + colors + " · /theme dark | light | terminal";
     } else if (cmd === "/help") note = help;
     else if (cmd === "/instructions")
       note = `\nAGENTS.md: ${session.instructionStatus} at open\nLaunch directory only: ${session.cwd}`;

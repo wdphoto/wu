@@ -2,6 +2,13 @@
 
 Wu is a personal terminal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). It edits files, runs shell commands, and saves sessions locally. **Wu may be for the children but use at your own risk.**
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/wu-dark.png">
+  <img src="docs/images/wu-light.png" alt="Wu in Ghostty showing two grouped reads, a clock formatting diff and a passing test.">
+</picture>
+
+*Offline demo in Ghostty with an optional Wu theme. Wu uses your terminal colors by default.*
+
 ## Commands
 
 ```sh
@@ -15,6 +22,8 @@ wu -v              # Show the version
 ```
 
 Ctrl+P and Ctrl+N browse recent prompts in this conversation. Move past the newest prompt to restore your draft and cursor.
+
+Use `/theme dark` for Wax or `/theme light` for Paper in a truecolor terminal. Wu remembers your choice. `/theme terminal` restores the default terminal colors.
 
 In Wu: `/help` lists commands, `/session` shows session details, `/usage` shows token counts, and `/quit` exits.
 

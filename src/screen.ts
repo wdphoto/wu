@@ -21,6 +21,7 @@ import {
   Container,
 } from "@earendil-works/pi-tui";
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
+import { paintLine, type Theme } from "./theme.js";
 import { rows, clean } from "./transcript.js";
 
 // /earlier can attach a previously orphaned result to its call. Move the
@@ -112,6 +113,7 @@ const commands = Object.entries({
   "/quit": "Exit Wu",
   "/resume": "Choose session",
   "/session": "Show session details",
+  "/theme": "Choose dark, light or terminal",
   "/thinking": "Set thinking level",
   "/usage": "Last turn tokens",
 }).map(([value, description]) => ({ value, label: value + "  " + description }));
@@ -297,12 +299,16 @@ function queuedPrompts(inbox: unknown) {
 }
 
 export function screen(session: CodingSession, fail: (cause: unknown) => void) {
+  let colors: Theme = "terminal";
   // Pi draws on a later tick, after requestRender and the watch listener
   // return. Catch failures at that boundary, not at process level.
   class Screen extends TuiMainScreen {
     private frameRows = 0;
     private lastWidth = 0;
     private lastHeight = 0;
+    private previousColors: Theme = "terminal";
+    private raw: readonly string[] = [];
+    private painted: readonly string[] = [];
     private previousHistory: readonly string[] = [];
     private previousNote: readonly string[] = [];
     private noteLines: readonly string[] = [];
@@ -312,11 +318,24 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       const history = top.render(width);
       const resized = width !== this.lastWidth || height !== this.lastHeight;
       const note = message.render(width);
+      const switched = colors !== this.previousColors;
+      // Widget rebuilds can restyle the same history. Compare actual text on a
+      // switch, allowing only the same-width prompt rail to change its glyph.
+      function unchanged(line: string, previous: string | undefined) {
+        if (line === previous) return true;
+        if (!switched || previous === undefined) return false;
+        const content = (value: string) => clean(value).replace(/^ ([│›]) /, " › ");
+        return content(line) === content(previous);
+      }
+      const changed =
+        history !== this.previousHistory &&
+        (history.length !== this.previousHistory.length ||
+          !history.every((line, i) => unchanged(line, this.previousHistory[i])));
       // Pi reuses unchanged Container and Text lines. When a command result
       // changes, keep its scrolled prefix: rewriting it would clear scrollback
       // and could put the new result above the viewport. Bound repeated commands
       // without transcript progress rather than building a second history.
-      if (resized || history !== this.previousHistory) this.noteLines = note;
+      if (resized || changed) this.noteLines = note;
       else if (note !== this.previousNote) {
         const hidden = Math.max(0, this.frameRows - height - history.length);
         // Folding output can leave padding in scrollback as well as text.
@@ -325,7 +344,6 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         this.noteLines = [...prefix, ...Array<string>(retained - prefix.length).fill(""), ...note];
       }
       this.previousNote = note;
-      const changed = history !== this.previousHistory;
       this.previousHistory = history;
       const input = editor.render(width);
       const compact = height <= 10 || input.length + 2 > height;
@@ -369,12 +387,30 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
           hidden -= child.render(width).length;
         }
       }
-      return [
+      const frame = [
         ...history,
         ...this.noteLines,
         ...Array<string>(this.frameRows - rows).fill(""),
         ...controls,
       ];
+      // Never recolor scrollback: asking Pi to rewrite those rows clears it.
+      // Reuse identical cells on meter ticks, including the old offscreen theme.
+      const hidden = resized ? 0 : Math.max(0, priorRows - height);
+      const painted = frame.map((line, i) => {
+        const previous = this.painted[i];
+        if (
+          previous !== undefined &&
+          !resized &&
+          (!switched || i < hidden) &&
+          unchanged(line, this.raw[i])
+        )
+          return previous;
+        return paintLine(line, width, colors);
+      });
+      this.previousColors = colors;
+      this.raw = frame;
+      this.painted = painted;
+      return painted;
     }
 
     protected override doRender() {
@@ -446,7 +482,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     expandAll: boolean,
     toggled: Set<string>,
     offsets: Map<string, number>,
+    selected: Theme = "terminal",
   ) {
+    colors = selected;
+    const toolColor = colors === "terminal" ? dim : accent;
     body.clear();
     const { tools, blocks, usage: measured, compaction } = rows(view);
     reconcileFolds(tools, toggled, offsets);
@@ -458,7 +497,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       const page = count - (offsets.get(row.key) ?? 0);
       const more = count > 1 ? "  page " + page + "/" + count + " · /more " + index : "";
       const label = (open ? "⌄ " : "› ") + index + "  " + row.text + more;
-      const heading = new Text(row.failed ? style(31)(label) : dim(label), 1, 0);
+      const heading = new Text(row.failed ? style(31)(label) : toolColor(label), 1, 0);
       if (track && !open) runs.set(heading, { key: row.key, length: 1 });
       body.addChild(heading);
       const details = row.pages?.[page - 1];
@@ -489,7 +528,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
               render(width) {
                 const pad = width > 2 ? " " : "";
                 return readSummary(paths, start, width - pad.length * 2).map(
-                  (line) => pad + dim(line),
+                  (line) => pad + toolColor(line),
                 );
               },
             };
@@ -500,7 +539,17 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
           offset += length;
         }
       } else
-        body.addChild(new Text(row.kind === "user" ? bold("› " + row.text) : dim(row.text), 1, 1));
+        body.addChild(
+          new Text(
+            row.kind === "user"
+              ? colors === "dark"
+                ? accent("│ ") + bold(row.text)
+                : bold("› " + row.text)
+              : dim(row.text),
+            1,
+            1,
+          ),
+        );
     }
     // The paused recovery snapshot and live view can describe the same inbox.
     // Never append one to the other or reconstruct ordering from local sends.

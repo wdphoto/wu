@@ -1,0 +1,104 @@
+import { randomUUID } from "node:crypto";
+import {
+  constants,
+  closeSync,
+  openSync,
+  fstatSync,
+  readSync,
+  mkdirSync,
+  renameSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { visibleWidth } from "@earendil-works/pi-tui";
+
+export type Theme = "terminal" | "dark" | "light";
+export function isTheme(value: string): value is Theme {
+  return value === "terminal" || value === "dark" || value === "light";
+}
+function home() {
+  return process.env.WU_HOME || join(homedir(), ".wu");
+}
+
+// This tiny interactive preference is separate from conversation storage.
+export function loadTheme(): Theme {
+  try {
+    const fd = openSync(
+      join(home(), "theme"),
+      constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+    );
+    try {
+      const data = Buffer.alloc(16);
+      if (!fstatSync(fd).isFile()) return "terminal";
+      const n = readSync(fd, data);
+      const name = data.toString("utf8", 0, n).trim();
+      if (n < data.length && isTheme(name)) return name;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    /* An unreadable preference must not block a session. */
+  }
+  return "terminal";
+}
+
+export function saveTheme(name: Theme) {
+  const dir = home();
+  const temp = join(dir, `.theme-${randomUUID()}`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(temp, name + "\n", { flag: "wx", mode: 0o600 });
+  try {
+    renameSync(temp, join(dir, "theme"));
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+const rgb = (value: string) => `\x1b[38;2;${value}m`;
+const palettes = {
+  dark: {
+    paper: "21;19;18",
+    ink: "232;231;231",
+    muted: "173;172;172",
+    accent: "255;190;51",
+    error: "255;147;136",
+  },
+  light: {
+    paper: "255;250;208",
+    ink: "8;7;4",
+    muted: "75;72;59",
+    accent: "181;26;0",
+    error: "113;0;33",
+  },
+};
+
+// Paint only Wu's cells. Preserve cursor markers, links and Pi's selection
+// attributes, restoring the canvas where widgets reset their own styling.
+export function paintLine(line: string, width: number, name: Theme) {
+  if (name === "terminal") return line;
+  const p = palettes[name];
+  const paper = `\x1b[48;2;${p.paper}m`;
+  const base = paper + rgb(p.ink);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: match only Wu's SGR codes.
+  const body = line.replace(/\x1b\[(0|2|22|31|36|39|49)?m/g, (_, code: string) => {
+    switch (code) {
+      case "2":
+        return rgb(p.muted);
+      case "22":
+        return "\x1b[22m" + rgb(p.ink);
+      case "31":
+        return rgb(p.error);
+      case "36":
+        return rgb(p.accent);
+      case "39":
+        return rgb(p.ink);
+      case "49":
+        return paper;
+      default:
+        return "\x1b[0m" + base;
+    }
+  });
+  return base + body + " ".repeat(Math.max(0, width - visibleWidth(line))) + "\x1b[0m";
+}
