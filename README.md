@@ -7,8 +7,6 @@ Wu is a personal terminal coding harness built on [Pi](https://github.com/earend
   <img src="docs/images/wu-light.png" width="360" alt="Wu switches street team signups from fax to email, runs a passing test, and replies: “Email works. Fax MTV the news.”">
 </picture>
 
-*Offline demo in Ghostty with an optional Wu theme. Wu uses your terminal colors by default.*
-
 ## Commands
 
 ```sh
