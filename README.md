@@ -4,7 +4,7 @@ Wu is a personal terminal coding harness built on [Pi](https://github.com/earend
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/wu-dark.png">
-  <img src="docs/images/wu-light.png" alt="Wu in Ghostty showing two grouped reads, a clock formatting diff and a passing test.">
+  <img src="docs/images/wu-light.png" width="360" alt="Wu switches street team signups from fax to email, runs a passing test, and replies: “Email works. Fax MTV the news.”">
 </picture>
 
 *Offline demo in Ghostty with an optional Wu theme. Wu uses your terminal colors by default.*
