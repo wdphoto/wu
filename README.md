@@ -1,6 +1,6 @@
 # Wu
 
-Wu is my personal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). **Wu may be for the children but use with adult supervision.**
+Wu is a personal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). **Wu may be for the children but please use with adult supervision.**
 
 | Paper (light) | Wax (dark) |
 | :---: | :---: |
