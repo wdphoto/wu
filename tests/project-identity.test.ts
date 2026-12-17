@@ -498,6 +498,76 @@ test("a rejected write leaves no parent directories in a replacement", async (t)
   }
 });
 
+test("a case-aliased Unicode absolute write stays anchored after a swap", {
+  timeout: 10000,
+}, async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  let aliased = false;
+  try {
+    const alias = fsSync.statSync(join(home, "CHECKOUT"), { bigint: true });
+    const real = fsSync.statSync(cwd, { bigint: true });
+    aliased = alias.dev === real.dev && alias.ino === real.ino;
+  } catch {
+    /* Case-sensitive volume. */
+  }
+  if (!aliased) {
+    t.skip("case-insensitive volume required for CHECKOUT alias");
+    return;
+  }
+  const { execFileSync } = await import("node:child_process");
+  const target = join(home, "CHECKOUT", "İ.txt");
+  await writeFile(join(cwd, "İ.txt"), "original");
+  const bin = join(home, "bin");
+  await mkdir(bin);
+  const marker = join(home, "swapped");
+  const realStat = execFileSync("/bin/sh", ["-c", "command -v stat"], {
+    encoding: "utf8",
+    env: { ...process.env },
+  }).trim();
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const wrapper = `#!/bin/sh
+${realStat} "$@"
+status=$?
+if [ "$status" -eq 0 ] && [ ! -e ${quote(marker)} ]; then
+  : > ${quote(marker)}
+  mv ${quote(cwd)} ${quote(moved)}
+  mkdir ${quote(cwd)}
+  printf '%s' 'replacement' > ${quote(join(cwd, "AGENTS.md"))}
+  printf '%s' 'replacement' > ${quote(join(cwd, "İ.txt"))}
+fi
+exit $status
+`;
+  await writeFile(join(bin, "stat"), wrapper, { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}:${oldPath ?? "/usr/bin:/bin"}`;
+  try {
+    await withHome(home, async () => {
+      const file = (await project(cwd)).fresh();
+      const { fake, open } = fauxSession(cwd, file);
+      let seen = "";
+      fake.setResponses([
+        reply(call("write", { path: target, content: "bad" }), { stopReason: "toolUse" }),
+        ({ messages }) => {
+          seen = JSON.stringify(messages);
+          return reply("Done.");
+        },
+      ]);
+      const session = await open();
+      try {
+        assert.equal(await session.send("write alias"), "Done.");
+      } finally {
+        await session.close();
+      }
+      assert.match(seen, /checkout at this path changed|completed in the original checkout/i);
+      assert.equal(await readFile(join(cwd, "İ.txt"), "utf8"), "replacement");
+      assert.equal(await readFile(join(moved, "İ.txt"), "utf8"), "bad");
+    });
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+  }
+});
+
 test("reading a FIFO does not block the session", { timeout: 3000 }, async (t) => {
   const { home, cwd } = await checkout(t);
   const { execFileSync } = await import("node:child_process");

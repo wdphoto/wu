@@ -26,7 +26,7 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import {
@@ -217,37 +217,32 @@ export class IdentityEnv extends NodeExecutionEnv {
   }
 
   private anchoredPath(resolved: string): { path: string; outside: boolean } {
-    let existing = resolved;
-    const suffix: string[] = [];
-    while (!existsSync(existing)) {
-      const up = dirname(existing);
-      if (up === existing) break;
-      suffix.unshift(basename(existing));
-      existing = up;
-    }
-    let canonical = existing;
-    try {
-      canonical = realpathSync(existing);
-    } catch {
-      /* Missing/unreadable ancestor; keep lexical. */
-    }
-    if (suffix.length) canonical = join(canonical, ...suffix);
-    let cwd = this.cwd;
-    try {
-      cwd = realpathSync(this.cwd);
-    } catch {
-      /* Keep launch path. */
-    }
-    const rel = relative(cwd, canonical);
-    const outside = !rel || rel === ".." || rel.startsWith("../");
-    if (!outside && !isAbsolute(rel)) return { path: rel, outside: false };
-    if (this.platform !== "win32") {
-      const lowerPath = canonical.toLowerCase();
-      const lowerCwd = cwd.toLowerCase();
-      const prefix = lowerCwd.endsWith("/") ? lowerCwd : lowerCwd + "/";
-      if (lowerPath === lowerCwd) return { path: ".", outside: false };
-      if (lowerPath.startsWith(prefix) && canonical.length === lowerPath.length)
-        return { path: canonical.slice(cwd.length + 1), outside: false };
+    // Anchor checkout paths by filesystem identity, not by case folding or
+    // lexical length checks. On a case-insensitive volume an absolute path
+    // may spell the checkout differently; on a case-sensitive volume a
+    // similarly spelled sibling is a different directory and must stay
+    // outside. Walking existing ancestors for the launch directory inode also
+    // handles non-ASCII names such as "İ" without lowercasing assumptions.
+    const expected = this.expected();
+    if (expected) {
+      let probe = resolved;
+      for (;;) {
+        try {
+          const info = statSync(probe, { bigint: true });
+          if (info.isDirectory() && `${info.dev}:${info.ino}` === expected) {
+            const rel = relative(probe, resolved);
+            if (!rel) return { path: ".", outside: false };
+            if (!isAbsolute(rel) && rel !== ".." && !rel.startsWith("../"))
+              return { path: rel, outside: false };
+            break;
+          }
+        } catch {
+          /* Missing or unreadable ancestor; keep walking upward. */
+        }
+        const up = dirname(probe);
+        if (up === probe) break;
+        probe = up;
+      }
     }
     return { path: resolved, outside: true };
   }
