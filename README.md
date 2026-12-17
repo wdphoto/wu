@@ -1,11 +1,10 @@
 # Wu
 
-Wu is a personal terminal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). **Wu may be for the children but use at your own risk.**
+Wu is my personal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). **Wu may be for the children but use with adult supervision.**
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/wu-dark.png">
-  <img src="docs/images/wu-light.png" width="360" alt="Wu switches street team signups from fax to email, runs a passing test, and replies: “Email works. Fax MTV the news.”">
-</picture>
+| Paper (light) | Wax (dark) |
+| :---: | :---: |
+| <img src="docs/images/wu-light.png" width="360" alt="In Paper, Wu switches street team signups from fax to email, runs a passing test, and replies: “Email works. Fax MTV the news.”"> | <img src="docs/images/wu-dark.png" width="360" alt="The same Wu demo in Wax."> |
 
 ## Commands
 
