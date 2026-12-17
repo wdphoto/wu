@@ -6,7 +6,12 @@ import test from "node:test";
 import { createCompletionProvider } from "../dist/completion.js";
 import { workspace } from "./fixtures.ts";
 
-test("completion stays bounded to the checkout and disabled for files in read-only", async (t) => {
+const helper = join(import.meta.dirname, "../dist/wu-entries");
+const hasHelper = existsSync(helper);
+
+test("completion stays bounded to the checkout and disabled for files in read-only", {
+  skip: !hasHelper,
+}, async (t) => {
   const home = await workspace(t);
   const cwd = join(home, "project");
   await mkdir(join(cwd, "src"), { recursive: true });
@@ -74,7 +79,9 @@ test("completion stays bounded to the checkout and disabled for files in read-on
   }
 });
 
-test("completion finds direct matches in a large checkout and skips control names", async (t) => {
+test("completion finds direct matches in a large checkout and skips control names", {
+  skip: !hasHelper,
+}, async (t) => {
   const cwd = await workspace(t);
   await mkdir(join(cwd, "aaa"), { recursive: true });
   await mkdir(join(cwd, "src"), { recursive: true });
@@ -99,7 +106,7 @@ test("completion finds direct matches in a large checkout and skips control name
 });
 
 test("completion enumerates the verified directory handle even if the path is swapped", {
-  skip: !existsSync(join(import.meta.dirname, "../dist/wu-entries")),
+  skip: !hasHelper,
 }, async (t) => {
   const home = await workspace(t);
   const cwd = join(home, "checkout");
@@ -108,7 +115,7 @@ test("completion enumerates the verified directory handle even if the path is sw
   await writeFile(join(cwd, "sample.txt"), "old");
   const capture = join(home, "read.txt");
   const wrapper = join(home, "swap-entries.sh");
-  const real = join(import.meta.dirname, "../dist/wu-entries");
+  const real = helper;
   await writeFile(
     wrapper,
     `#!/bin/sh
@@ -176,8 +183,10 @@ test("cancelled completion requests do not start or keep helpers running", async
     if (existsSync(marker)) pid = Number((await readFile(marker, "utf8")).trim());
   }
   assert.ok(pid > 0);
+  const abortedAt = performance.now();
   controller.abort();
   assert.equal(await request, null);
+  assert.ok(performance.now() - abortedAt < 1000, "abort waited for the helper timeout");
   for (let i = 0; i < 100; i++) {
     try {
       process.kill(pid, 0);

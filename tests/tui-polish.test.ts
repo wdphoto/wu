@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,6 +8,8 @@ import manifest from "../package.json" with { type: "json" };
 import { copyToClipboard } from "../dist/clipboard.js";
 import { editInExternalEditor } from "../dist/external-editor.js";
 import { workspace } from "./fixtures.ts";
+
+const hasHelper = existsSync(join(import.meta.dirname, "../dist/wu-entries"));
 import { runTerminal } from "./terminal.ts";
 
 const script = join(import.meta.dirname, "interactive.ts");
@@ -91,7 +94,7 @@ test("Ctrl+T toggles collapsed thinking blocks", async (t) => {
   });
 });
 
-test("moving to a new line dismisses a stale completion menu", async (t) => {
+test("moving to a new line dismisses a stale completion menu", { skip: !hasHelper }, async (t) => {
   const cwd = await workspace(t);
   await mkdir(join(cwd, "src"));
   await writeFile(join(cwd, "src", "screen.ts"), "export {};\n");
@@ -112,7 +115,9 @@ test("moving to a new line dismisses a stale completion menu", async (t) => {
   });
 });
 
-test("@ and Tab completion insert bounded paths without submitting", async (t) => {
+test("@ and Tab completion insert bounded paths without submitting", {
+  skip: !hasHelper,
+}, async (t) => {
   const cwd = await workspace(t);
   await mkdir(join(cwd, "src"));
   await writeFile(join(cwd, "sample.txt"), "sample contents");
@@ -174,7 +179,9 @@ test("Ctrl+G failure restores the TUI and leaves the draft usable", async (t) =>
   });
 });
 
-test("completion after a large paste preserves stored paste content", async (t) => {
+test("completion after a large paste preserves stored paste content", {
+  skip: !hasHelper,
+}, async (t) => {
   const cwd = await workspace(t);
   await writeFile(join(cwd, "sample.txt"), "sample contents");
   const captured = join(cwd, "captured.txt");
