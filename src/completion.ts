@@ -1,97 +1,190 @@
 /** Bounded completion for Wu's editor. Slash commands stay synchronous and
- * compact; file/path suggestions are limited to the launch checkout and
- * disabled in read-only mode. */
-import { execFileSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
-import {
-  CombinedAutocompleteProvider,
-  type AutocompleteItem,
-  type AutocompleteProvider,
-} from "@earendil-works/pi-tui";
+ * compact; file/path suggestions enumerate only the verified launch checkout,
+ * skip symlinks, and are disabled in read-only mode. */
+import { readdirSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 
 export type CommandChoice = { value: string; label: string; description?: string };
 
-function fdPath(readOnly: boolean): string | null {
-  if (readOnly) return null;
-  try {
-    return (
-      execFileSync("which", ["fd"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim() || null
-    );
-  } catch {
-    for (const candidate of ["/opt/homebrew/bin/fd", "/usr/local/bin/fd", "/usr/bin/fd"]) {
-      if (existsSync(candidate)) return candidate;
-    }
-    return null;
+type Entry = { path: string; isDir: boolean };
+
+function hasControl(value: string) {
+  for (const char of value) {
+    const code = char.codePointAt(0);
+    if (code !== undefined && (code < 0x20 || (code >= 0x7f && code <= 0x9f))) return true;
   }
+  return false;
 }
 
-function rawPath(value: string) {
+function cleanToken(value: string) {
   let raw = value.replace(/^@/, "");
-  if (raw.startsWith('"')) raw = raw.slice(1, raw.endsWith('"') ? -1 : undefined);
+  if (raw.startsWith('"')) raw = raw.slice(1);
+  if (raw.endsWith('"')) raw = raw.slice(0, -1);
   return raw;
 }
 
-function relativePath(value: string) {
-  const raw = rawPath(value);
-  return raw.endsWith("/") && raw !== "/" ? raw : raw;
-}
-
 function allowedPrefix(raw: string) {
-  return !raw.startsWith("/") && !raw.startsWith("~") && !raw.split(/[\\/]/).includes("..");
+  if (raw.startsWith("/") || raw.startsWith("~")) return false;
+  if (raw.split(/[\\/]/).some((part) => part === "..")) return false;
+  return !hasControl(raw);
 }
 
-function inside(cwd: string, value: string) {
-  const raw = rawPath(value);
-  if (!raw || !allowedPrefix(raw)) return false;
-  const target = resolve(cwd, raw);
-  const rel = relative(cwd, target);
-  if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith("../")) return false;
+function insideRoot(root: string, abs: string) {
+  const rel = relative(root, abs);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function safeRoot(root: string, available: () => boolean) {
+  if (!available()) return undefined;
   try {
-    const real = realpathSync(target);
-    const root = realpathSync(cwd);
-    const realRel = relative(root, real);
-    if (realRel === "" || isAbsolute(realRel) || realRel === ".." || realRel.startsWith("../"))
-      return false;
+    const real = realpathSync(root);
+    if (!statSync(real).isDirectory()) return undefined;
+    return real;
   } catch {
-    /* Suggestion entries normally exist; a vanished path is harmless. */
+    return undefined;
+  }
+}
+
+/** Walk a relative directory without following symlinks. Throws to fail closed
+ * when the checkout or a directory can no longer be verified. */
+function listDirectory(
+  root: string,
+  relDir: string,
+  available: () => boolean,
+): Entry[] | undefined {
+  if (!available()) return undefined;
+  const dir = resolve(root, relDir);
+  if (dir !== root && !insideRoot(root, dir)) return undefined;
+  try {
+    const real = realpathSync(dir);
+    if (!insideRoot(root, real) && real !== root) return undefined;
+    if (!statSync(real).isDirectory()) return undefined;
+    const entries: Entry[] = [];
+    for (const item of readdirSync(real, { withFileTypes: true })) {
+      if (hasControl(item.name)) continue;
+      if (item.name === ".git" || item.isSymbolicLink()) continue;
+      const isDir = item.isDirectory();
+      if (!isDir && !item.isFile()) continue;
+      const path = relDir
+        ? `${relDir.replace(/\\/g, "/").replace(/\/$/, "")}/${item.name}`
+        : item.name;
+      entries.push({ path, isDir });
+    }
+    if (!available()) return undefined;
+    return entries.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.path.localeCompare(b.path);
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+function walk(root: string, relDir: string, depth: number, out: Entry[], available: () => boolean) {
+  if (depth > 8 || out.length >= 800) return true;
+  const entries = listDirectory(root, relDir, available);
+  if (!entries) return false;
+  for (const entry of entries) {
+    if (out.length >= 800) break;
+    out.push(entry);
+    if (entry.isDir && !entry.path.split("/").some((part) => part === ".git")) {
+      if (!walk(root, entry.path, depth + 1, out, available)) return false;
+    }
   }
   return true;
 }
 
 function tokenBeforeCursor(text: string) {
-  const match = /(?:^|[\s([{<`"'=])@?("?[^\s"'`]*"?)$/.exec(text);
+  const match = /(?:^|[\s([{<`=])(@?(?:"[^"]*"?|[^\s"'`]*))$/.exec(text);
   if (!match) return undefined;
   const token = match[1] ?? "";
-  const start = text.length - token.length;
-  const at = start > 0 && text[start - 1] === "@";
-  return { raw: rawPath((at ? "@" : "") + token), at };
+  const at = token.startsWith("@");
+  return { token, raw: cleanToken(token), at };
 }
 
-function filePrefix(text: string, force: boolean): { raw: string; at: boolean } | undefined {
-  const token = tokenBeforeCursor(text);
-  if (!token) return undefined;
-  if (!token.at) {
-    if (!force && !token.raw.includes("/") && !token.raw.startsWith(".")) return undefined;
+function score(path: string, query: string) {
+  const name = path.split("/").at(-1) ?? path;
+  const lowerName = name.toLowerCase();
+  const q = query.toLowerCase();
+  if (!q) return 1;
+  if (lowerName === q) return 100;
+  if (lowerName.startsWith(q)) return 80;
+  if (lowerName.includes(q)) return 50;
+  if (path.toLowerCase().includes(q)) return 30;
+  return 0;
+}
+
+function quotePath(path: string, isDir: boolean, at: boolean) {
+  const trailing = isDir ? "/" : "";
+  const raw = path.endsWith("/") ? path : path + trailing;
+  const needsQuote = /[\s"'`()[\]{}<>|&;!$*?]/.test(raw);
+  const value = needsQuote ? `${at ? "@" : ""}"${raw}"` : `${at ? "@" : ""}${raw}`;
+  return { value, label: raw };
+}
+
+function fileMatches(
+  root: string,
+  token: { token: string; raw: string; at: boolean },
+  force: boolean,
+  available: () => boolean,
+): Entry[] | null {
+  const raw = token.raw;
+  if (!allowedPrefix(raw)) return null;
+  if (token.at) {
+    const scoped = raw.lastIndexOf("/");
+    if (scoped >= 0) {
+      const dir = raw.slice(0, scoped + 1);
+      const prefix = raw.slice(scoped + 1);
+      const entries = listDirectory(root, dir, available);
+      if (!entries) return null;
+      return entries
+        .filter((entry) =>
+          (entry.path.slice(dir.length).split("/")[0] ?? "")
+            .toLowerCase()
+            .startsWith(prefix.toLowerCase()),
+        )
+        .slice(0, 100);
+    }
+    if (!raw) {
+      const entries = listDirectory(root, "", available);
+      return entries ? entries.slice(0, 100) : null;
+    }
+    const entries: Entry[] = [];
+    if (!walk(root, "", 0, entries, available)) return null;
+    return entries
+      .map((entry) => ({ ...entry, score: score(entry.path, raw) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => {
+        const diff = b.score - a.score;
+        if (diff !== 0) return diff;
+        const depth = a.path.split("/").length - b.path.split("/").length;
+        if (depth !== 0) return depth;
+        return a.path.length - b.path.length || a.path.localeCompare(b.path);
+      })
+      .slice(0, 20);
   }
-  if (!allowedPrefix(token.raw)) return undefined;
-  return token;
-}
-
-function labelFor(item: AutocompleteItem) {
-  const raw = relativePath(item.value);
-  return raw || item.label;
+  if (!force && !raw.includes("/") && !raw.startsWith(".")) return null;
+  const slash = raw.lastIndexOf("/");
+  const dir = slash >= 0 ? raw.slice(0, slash + 1) : "";
+  const prefix = slash >= 0 ? raw.slice(slash + 1) : raw;
+  const entries = listDirectory(root, dir, available);
+  if (!entries) return null;
+  return entries
+    .filter((entry) =>
+      (entry.path.slice(dir.length).split("/")[0] ?? "")
+        .toLowerCase()
+        .startsWith(prefix.toLowerCase()),
+    )
+    .slice(0, 100);
 }
 
 export function createCompletionProvider(
   cwd: string,
   readOnly: boolean,
   commands: readonly CommandChoice[],
+  available: () => boolean = () => true,
 ): AutocompleteProvider {
-  const files = new CombinedAutocompleteProvider([], cwd, fdPath(readOnly));
   return {
     triggerCharacters: ["@"],
     async getSuggestions(lines, cursorLine, cursorCol, options) {
@@ -104,14 +197,22 @@ export function createCompletionProvider(
         return items.length ? { items, prefix: trimmed } : null;
       }
       if (readOnly) return null;
-      const token = filePrefix(before, options.force === true);
+      const token = tokenBeforeCursor(before);
       if (!token) return null;
-      const suggestions = await files.getSuggestions(lines, cursorLine, cursorCol, options);
-      if (!suggestions) return null;
-      const items = suggestions.items
-        .filter((item) => inside(cwd, item.value))
-        .map((item) => ({ value: item.value, label: labelFor(item) }));
-      return items.length ? { items, prefix: suggestions.prefix } : null;
+      if (!token.at && !options.force && !token.raw.includes("/") && !token.raw.startsWith("."))
+        return null;
+      const root = safeRoot(cwd, available);
+      if (!root) return null;
+      const entries = fileMatches(root, token, options.force === true, available);
+      if (!entries || !available()) return null;
+      const items: AutocompleteItem[] = [];
+      for (const entry of entries) {
+        if (hasControl(entry.path)) continue;
+        const { value, label } = quotePath(entry.path, entry.isDir, token.at);
+        if (hasControl(value) || hasControl(label)) continue;
+        items.push({ value, label });
+      }
+      return items.length ? { items, prefix: token.token } : null;
     },
     applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
       const current = lines[cursorLine] ?? "";
@@ -122,11 +223,22 @@ export function createCompletionProvider(
         next[cursorLine] = before + item.value + after;
         return { lines: next, cursorLine, cursorCol: before.length + item.value.length };
       }
-      return files.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
+      const after = current.slice(cursorCol);
+      const unquoted = item.value.endsWith('"') ? item.value.slice(0, -1) : item.value;
+      const isDir = unquoted.endsWith("/");
+      const suffix = prefix.startsWith("@") && !isDir ? " " : "";
+      const next = [...lines];
+      next[cursorLine] = before + item.value + suffix + after;
+      return {
+        lines: next,
+        cursorLine,
+        cursorCol: before.length + item.value.length + suffix.length,
+      };
     },
     shouldTriggerFileCompletion(lines, cursorLine, cursorCol) {
       if (readOnly) return false;
-      return files.shouldTriggerFileCompletion(lines, cursorLine, cursorCol);
+      const text = (lines[cursorLine] ?? "").slice(0, cursorCol);
+      return !(text.trim().startsWith("/") && !text.trim().includes(" "));
     },
   };
 }

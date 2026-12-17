@@ -97,6 +97,12 @@ const session = await open(
     : undefined,
 );
 if (process.env.COPY_TEST === "1") fake.setResponses([reply("copy me answer")]);
+if (process.env.COPY_TEST === "2")
+  fake.setResponses([
+    reply("first answer"),
+    reply(fauxToolCall("bash", { command: "sleep 1" }), { stopReason: "toolUse" }),
+    reply("tool finished"),
+  ]);
 if (process.env.THINK_TEST === "1")
   fake.setResponses([reply([fauxThinking("thought line one"), fauxText("Visible answer.")])]);
 if (process.env.FOLD_TEST === "reopen") {

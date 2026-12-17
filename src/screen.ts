@@ -164,6 +164,11 @@ export class CommandEditor extends Editor {
     this.menu = undefined;
   }
 
+  override setText(text: string) {
+    this.dismissMenu();
+    super.setText(text);
+  }
+
   private requestFiles(lines: string[], cursorLine: number, cursorCol: number, force: boolean) {
     this.cancelMenuRequest();
     this.menu = undefined;
@@ -216,7 +221,14 @@ export class CommandEditor extends Editor {
           const lines = this.getLines();
           const cursor = this.getCursor();
           const result = this.files.applyCompletion(lines, cursor.line, cursor.col, item, prefix);
-          this.setText(result.lines.join("\n"));
+          const current = lines[cursor.line] ?? "";
+          const before = current.slice(0, cursor.col - prefix.length);
+          const replacement = (result.lines[cursor.line] ?? "").slice(before.length);
+          const count = [
+            ...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(prefix),
+          ].length;
+          for (let i = 0; i < count; i++) super.handleInput("\x7f");
+          this.insertTextAtCursor(replacement);
         }
         return;
       }
@@ -590,7 +602,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     ui,
     { borderColor: dim, selectList },
     undefined,
-    createCompletionProvider(session.cwd, session.readOnly, []),
+    createCompletionProvider(session.cwd, session.readOnly, [], session.checkoutAvailable),
   );
   const top = new Container();
   const intro = new Intro();
@@ -631,7 +643,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
             : session.instructionStatus === "unreadable"
               ? "AGENTS.md unreadable"
               : "AGENTS.md " + session.instructionStatus;
-    const shortPath = directory(session.cwd).replace(/\/$/, "") || "/";
+    const shortPath = clean(directory(session.cwd).replace(/\/$/, "") || "/");
     intro.lines = [
       bold("👐 " + manifest.version),
       dim("/help · /continue · /resume · Esc interrupt · /quit"),

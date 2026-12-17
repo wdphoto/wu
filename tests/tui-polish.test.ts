@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import manifest from "../package.json" with { type: "json" };
+import { copyToClipboard } from "../dist/clipboard.js";
 import { editInExternalEditor } from "../dist/external-editor.js";
 import { workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
@@ -58,8 +59,7 @@ test("Ctrl+G edits the draft in an external editor without submitting", async (t
       data += chunk;
     });
     await expect("faux-1");
-    tty.write("draft text");
-    tty.write("\x07");
+    tty.write("draft text\x07\r");
     await expect("edited draft");
     assert.match(stripVTControlCharacters(data), /Draft updated from external editor\./);
     assert.doesNotMatch(data, /\[provider started\]/);
@@ -116,6 +116,109 @@ test("@ and Tab completion insert bounded paths without submitting", async (t) =
     assert.doesNotMatch(data, /\[provider started\]/);
     tty.write("\x15/quit\r");
   });
+});
+
+test("Ctrl+X copies the prior committed answer across a pending tool round", async (t) => {
+  const cwd = await workspace(t);
+  const out = join(cwd, "clipboard.txt");
+  await runTerminal(cwd, script, { COPY_TEST: "2", CLIPBOARD_OUT: out }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("first answer");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    tty.write("second\r");
+    await expect("sleep 1");
+    tty.write("\x18");
+    await expect("Copied last answer");
+    assert.equal(await readFile(out, "utf8"), "first answer");
+    await expect("tool finished");
+    tty.write("/quit\r");
+  });
+});
+
+test("Ctrl+G failure restores the TUI and leaves the draft usable", async (t) => {
+  const cwd = await workspace(t);
+  const editor = join(cwd, "bad-editor.sh");
+  await writeFile(editor, "#!/bin/sh\nexit 3\n");
+  await chmod(editor, 0o755);
+  await runTerminal(cwd, script, { EDITOR: editor }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("keep draft");
+    tty.write("\x07");
+    await expect("External editor exited with code 3; prompt unchanged.");
+    await expect("keep draft");
+    tty.write("!");
+    await expect("keep draft!");
+    tty.write("\x15/quit\r");
+  });
+});
+
+test("completion after a large paste preserves stored paste content", async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(join(cwd, "sample.txt"), "sample contents");
+  const captured = join(cwd, "captured.txt");
+  const editor = join(cwd, "capture-editor.sh");
+  await writeFile(editor, `#!/bin/sh\ncp "$1" '${captured}'\n`);
+  await chmod(editor, 0o755);
+  await runTerminal(cwd, script, { EDITOR: editor }, async (tty, expect) => {
+    await expect("faux-1");
+    const pasted = Array.from({ length: 12 }, (_, i) => `line-${i + 1}`).join("\n");
+    tty.write(`\x1b[200~${pasted}\x1b[201~`);
+    await expect("[paste #1 +12 lines]");
+    tty.write(" @sam");
+    await expect("sample.txt");
+    tty.write("\r");
+    await expect("@sample.txt");
+    tty.write("\x07");
+    await expect("Draft updated from external editor.");
+    const content = await readFile(captured, "utf8");
+    assert.match(content, /line-1\n/);
+    assert.match(content, /line-12 @sample\.txt/);
+    tty.write("\x03");
+  });
+});
+
+test("clipboard uses native, falls back to platform commands, and reports failure", async () => {
+  let nativeText = "";
+  let fallback = false;
+  await copyToClipboard("native copy", {
+    native: {
+      setText(text) {
+        nativeText = text;
+      },
+    },
+    platform: "darwin",
+    run: async () => {
+      fallback = true;
+    },
+  });
+  assert.equal(nativeText, "native copy");
+  assert.equal(fallback, false);
+
+  let used: [string, string[], string] | undefined;
+  await copyToClipboard("fallback copy", {
+    native: null,
+    platform: "darwin",
+    run: async (command, args, text) => {
+      used = [command, args, text];
+    },
+  });
+  assert.deepEqual(used, ["pbcopy", [], "fallback copy"]);
+
+  await assert.rejects(
+    copyToClipboard("fail", {
+      native: {
+        setText() {
+          throw Error("native unavailable");
+        },
+      },
+      platform: "linux",
+      run: async () => {
+        throw Error("no clipboard tool");
+      },
+    }),
+    /no clipboard tool/,
+  );
 });
 
 test("external editor helper preserves the draft on failure and strips one newline", async (t) => {

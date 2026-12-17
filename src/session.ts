@@ -2126,6 +2126,7 @@ async function openSessionAttempt(
         agent: () => ordered(() => root.agent(ctx)),
         id: basename(file, ".sqlite"),
         readOnly,
+        checkoutAvailable: () => checkoutProblem() === undefined,
         cwd,
         root,
         watch,

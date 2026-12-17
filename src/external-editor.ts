@@ -9,9 +9,11 @@ export type ExternalEditorResult =
 export async function editInExternalEditor(
   content: string,
   command = process.env.VISUAL || process.env.EDITOR,
+  signal?: AbortSignal,
 ): Promise<ExternalEditorResult> {
   if (!command?.trim())
     return { status: "failed", message: "Set $VISUAL or $EDITOR to use the external editor." };
+  if (signal?.aborted) return { status: "failed", message: "External editor cancelled." };
   let directory: string | undefined;
   try {
     directory = mkdtempSync(join(tmpdir(), "wu-editor-"));
@@ -24,9 +26,25 @@ export async function editInExternalEditor(
         stdio: "inherit",
         shell: process.platform === "win32",
       });
-      child.on("error", () => resolve(null));
-      child.on("close", (code, signal) => resolve(code ?? signal));
+      let settled = false;
+      const finish = (value: number | NodeJS.Signals | null) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        resolve(value);
+      };
+      const onAbort = () => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* Already exited. */
+        }
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      child.on("error", () => finish(null));
+      child.on("close", (code, closedSignal) => finish(code ?? closedSignal));
     });
+    if (signal?.aborted) return { status: "failed", message: "External editor cancelled." };
     if (exit === null) {
       return { status: "failed", message: `Failed to launch external editor: ${command.trim()}` };
     }

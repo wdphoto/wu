@@ -21,9 +21,15 @@ function copyWithCommand(command: string, args: string[], text: string) {
   });
 }
 
+export type ClipboardOptions = {
+  native?: { setText?: (text: string) => Promise<void> | void } | null;
+  platform?: NodeJS.Platform;
+  run?: (command: string, args: string[], text: string) => Promise<void>;
+};
+
 /** Copy plain text to the system clipboard, with a command-line fallback. */
-export async function copyToClipboard(text: string) {
-  const native = getNativeClipboard();
+export async function copyToClipboard(text: string, options: ClipboardOptions = {}) {
+  const native = options.native === undefined ? getNativeClipboard() : options.native;
   if (native?.setText) {
     try {
       await native.setText(text);
@@ -33,19 +39,20 @@ export async function copyToClipboard(text: string) {
     }
   }
   const commands: [string, string[]][] =
-    platform() === "darwin"
+    (options.platform ?? platform()) === "darwin"
       ? [["pbcopy", []]]
-      : platform() === "win32"
+      : (options.platform ?? platform()) === "win32"
         ? [["clip", []]]
         : [
             ["wl-copy", []],
             ["xclip", ["-selection", "clipboard"]],
             ["xsel", ["--clipboard", "--input"]],
           ];
+  const run = options.run ?? copyWithCommand;
   let last: Error | undefined;
   for (const [command, args] of commands) {
     try {
-      await copyWithCommand(command, args, text);
+      await run(command, args, text);
       return;
     } catch (error) {
       last = error instanceof Error ? error : Error(String(error));

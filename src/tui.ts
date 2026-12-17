@@ -37,7 +37,7 @@ import { clean, turnUsage } from "./transcript.js";
 import type { Tokometer } from "./tokometer.js";
 import { accent, dim, screen } from "./screen.js";
 import { copyToClipboard } from "./clipboard.js";
-import { editInExternalEditor } from "./external-editor.js";
+import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
 
 const help =
   "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · /restore N · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
@@ -262,18 +262,17 @@ async function edit(
   function lastReplyText() {
     for (let i = view.items.length - 1; i >= 0; i--) {
       const item = view.items[i];
-      if (item?.kind !== "entry") break;
-      if (AssistantEntry.is(item.entry)) {
-        const message = item.entry.model?.[0];
-        if (message?.role !== "assistant") return undefined;
+      if (item?.kind !== "entry") continue;
+      if (!AssistantEntry.is(item.entry)) continue;
+      for (const message of item.entry.model ?? []) {
+        if (message.role !== "assistant") continue;
         const text = message.content
           .filter((part) => part.type === "text")
           .map((part) => part.text)
           .join("\n\n")
           .trim();
-        return text || undefined;
+        if (text) return text;
       }
-      if (UserEntry.is(item.entry)) break;
     }
     return undefined;
   }
@@ -283,20 +282,45 @@ async function edit(
     await (options.clipboard ?? copyToClipboard)(text);
     note = "Copied last answer";
   }
-  async function openExternalEditor() {
+  let editorAbort: AbortController | undefined;
+  let editorWork: Promise<void> | undefined;
+  function startExternalEditor() {
+    if (editorWork) return;
     const expanded = editor.getExpandedText();
+    // Stop input synchronously so a following key in the same terminal read
+    // cannot be handled by the editor or submit the draft during handoff.
     ui.stop();
-    try {
-      const result = await editInExternalEditor(expanded);
+    const controller = new AbortController();
+    editorAbort = controller;
+    const work = (async () => {
+      let result: ExternalEditorResult;
+      try {
+        result = await editInExternalEditor(expanded, undefined, controller.signal);
+      } catch (error) {
+        result = { status: "failed" as const, message: String(error) };
+      }
+      if (editorAbort === controller) editorAbort = undefined;
+      editorWork = undefined;
+      if (stopped || controller.signal.aborted) return;
       if (result.status === "complete") {
         editor.setText(result.content);
         note = "Draft updated from external editor.";
       } else note = result.message;
-    } finally {
       ui.start();
       render();
       ui.requestRender(true);
-    }
+    })();
+    editorWork = work;
+    void work.catch((error) => {
+      if (!stopped) {
+        editorAbort = undefined;
+        editorWork = undefined;
+        ui.start();
+        note = String(error);
+        render();
+        ui.requestRender(true);
+      }
+    });
   }
   // Seed once. Replaying updates or /earlier would reorder Pi's history mid-draft.
   for (const item of view.items) {
@@ -951,7 +975,7 @@ async function edit(
       return { consume: true };
     }
     if (matchesKey(data, "ctrl+g")) {
-      run(openExternalEditor);
+      startExternalEditor();
       return { consume: true };
     }
     if (matchesKey(data, "ctrl+t")) {
@@ -1015,6 +1039,8 @@ async function edit(
   } finally {
     setKeybindings(previous);
     stopped = true;
+    editorAbort?.abort();
+    if (editorWork) await editorWork.catch(() => {});
     dispose();
     ui.stop();
   }
