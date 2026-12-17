@@ -1,17 +1,11 @@
 /** Bounded completion for Wu's editor. Slash commands stay synchronous and
- * compact; file/path suggestions enumerate only the verified launch checkout,
- * reject symlinks/control names, and are disabled in read-only mode. */
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readdirSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+ * compact; file/path suggestions enumerate only the verified launch checkout
+ * through Wu's fdopendir helper, skip symlinks/control names, and are disabled
+ * in read-only mode. */
+import { constants, lstatSync, realpathSync, statSync } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { directoryEntries } from "./directory.js";
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 
 export type CommandChoice = { value: string; label: string; description?: string };
@@ -31,6 +25,7 @@ const IGNORED = new Set([
 ]);
 const MAX_VISITED = 2000;
 const MAX_PER_DIR = 200;
+const MAX_LIST = 4096;
 
 function hasControl(value: string) {
   for (const char of value) {
@@ -69,20 +64,29 @@ function safeRoot(root: string, available: () => boolean) {
   }
 }
 
-/** List one checkout-relative directory. Verify the directory identity before
- * and after reading, reject symlink components, and fail closed on any error. */
-function listDirectory(
+async function close(handle: FileHandle) {
+  try {
+    await handle.close();
+  } catch {
+    /* Closed already. */
+  }
+}
+
+/** List one checkout-relative directory through an opened descriptor. Verify
+ * identity before/after, reject symlink components, and fail closed on error. */
+async function listDirectory(
   root: string,
   relDir: string,
   available: () => boolean,
-): Entry[] | undefined {
+  helperPath?: string,
+): Promise<Entry[] | undefined> {
   if (!available() || hasControl(relDir)) return undefined;
-  const cleanRel = relDir.replace(/\\/g, "/").replace(/\/$/, "");
-  if (cleanRel === ".") return listDirectory(root, "", available);
+  let cleanRel = relDir.replace(/\\/g, "/").replace(/\/$/, "");
+  if (cleanRel === ".") cleanRel = "";
   if (cleanRel && !allowedPrefix(cleanRel)) return undefined;
   const dir = cleanRel ? resolve(root, cleanRel) : root;
   if (dir !== root && !insideRoot(root, dir)) return undefined;
-  let fd: number | undefined;
+  let handle: FileHandle | undefined;
   try {
     let before: ReturnType<typeof lstatSync>;
     try {
@@ -90,22 +94,25 @@ function listDirectory(
     } catch {
       return undefined;
     }
-    if (!before.isDirectory() || before.isSymbolicLink()) return undefined;
-    if (realpathSync(dir) !== dir) return undefined;
-    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    const opened = fstatSync(fd);
+    if (!before.isDirectory() || before.isSymbolicLink() || realpathSync(dir) !== dir)
+      return undefined;
+    handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const opened = await handle.stat();
     if (!opened.isDirectory() || opened.dev !== before.dev || opened.ino !== before.ino)
       return undefined;
-    const entries: Entry[] = [];
-    for (const item of readdirSync(dir, { withFileTypes: true })) {
-      if (hasControl(item.name)) continue;
-      if (IGNORED.has(item.name) || item.isSymbolicLink()) continue;
-      const isDir = item.isDirectory();
-      if (!isDir && !item.isFile()) continue;
-      const path = cleanRel ? `${cleanRel}/${item.name}` : item.name;
-      entries.push({ path, isDir });
-    }
+    const response = await directoryEntries(handle, MAX_LIST, undefined, helperPath);
+    await close(handle);
+    handle = undefined;
     if (!available()) return undefined;
+    const relRoot = relative(root, dir).split(sep).join("/");
+    const entries: Entry[] = [];
+    for (const item of response.entries) {
+      const kind = item[0];
+      const name = item.slice(1);
+      if ((kind !== "d" && kind !== "f") || hasControl(name)) continue;
+      if (IGNORED.has(name)) continue;
+      entries.push({ path: relRoot ? `${relRoot}/${name}` : name, isDir: kind === "d" });
+    }
     const after = lstatSync(dir);
     if (
       !after.isDirectory() ||
@@ -121,7 +128,7 @@ function listDirectory(
   } catch {
     return undefined;
   } finally {
-    if (fd !== undefined) closeSync(fd);
+    if (handle) await close(handle);
   }
 }
 
@@ -154,7 +161,12 @@ function quotePath(path: string, isDir: boolean, at: boolean) {
 }
 
 /** Breadth-first fuzzy search with direct files checked before descending. */
-function searchFiles(root: string, query: string, available: () => boolean): Entry[] | undefined {
+async function searchFiles(
+  root: string,
+  query: string,
+  available: () => boolean,
+  helperPath?: string,
+): Promise<Entry[] | undefined> {
   const queue: { dir: string; depth: number }[] = [{ dir: "", depth: 0 }];
   const results: Entry[] = [];
   let visited = 0;
@@ -162,7 +174,7 @@ function searchFiles(root: string, query: string, available: () => boolean): Ent
     if (!available()) return undefined;
     const current = queue.shift();
     if (!current) break;
-    const entries = listDirectory(root, current.dir, available);
+    const entries = await listDirectory(root, current.dir, available, helperPath);
     if (!entries) return undefined;
     for (const entry of entries.filter((item) => !item.isDir).slice(0, MAX_PER_DIR)) {
       if (!query || score(entry.path, query) > 0) results.push(entry);
@@ -173,7 +185,6 @@ function searchFiles(root: string, query: string, available: () => boolean): Ent
       if (current.depth < 8) queue.push({ dir: entry.path, depth: current.depth + 1 });
     }
     visited += Math.min(entries.length, MAX_PER_DIR);
-    if (results.length > 20) break;
   }
   return results
     .map((entry) => ({ ...entry, score: score(entry.path, query) }))
@@ -188,48 +199,55 @@ function searchFiles(root: string, query: string, available: () => boolean): Ent
     .slice(0, 20);
 }
 
-function fileMatches(
+async function fileMatches(
   root: string,
   token: { token: string; raw: string; at: boolean },
   force: boolean,
   available: () => boolean,
-): Entry[] | undefined {
+  helperPath?: string,
+): Promise<Entry[] | undefined> {
   const raw = token.raw;
   if (!allowedPrefix(raw)) return undefined;
   if (token.at) {
     const scoped = raw.lastIndexOf("/");
     if (scoped >= 0) {
-      const dir = raw.slice(0, scoped + 1);
+      const dirDisplay = raw.slice(0, scoped + 1);
       const prefix = raw.slice(scoped + 1);
-      const entries = listDirectory(root, dir, available);
+      const entries = await listDirectory(root, dirDisplay, available, helperPath);
       if (!entries) return undefined;
       return entries
-        .filter((entry) =>
-          (entry.path.slice(dir.length).split("/")[0] ?? "")
-            .toLowerCase()
-            .startsWith(prefix.toLowerCase()),
-        )
-        .slice(0, 100);
+        .filter((entry) => {
+          const name = entry.path.split("/").at(-1) ?? entry.path;
+          return name.toLowerCase().startsWith(prefix.toLowerCase());
+        })
+        .slice(0, 100)
+        .map((entry) => ({
+          ...entry,
+          path: dirDisplay + (entry.path.split("/").at(-1) ?? entry.path),
+        }));
     }
     if (!raw) {
-      const entries = listDirectory(root, "", available);
+      const entries = await listDirectory(root, "", available, helperPath);
       return entries ? entries.slice(0, 100) : undefined;
     }
-    return searchFiles(root, raw, available);
+    return searchFiles(root, raw, available, helperPath);
   }
   if (!force && !raw.includes("/") && !raw.startsWith(".")) return undefined;
   const slash = raw.lastIndexOf("/");
-  const dir = slash >= 0 ? raw.slice(0, slash + 1) : "";
+  const dirDisplay = slash >= 0 ? raw.slice(0, slash + 1) : "";
   const prefix = slash >= 0 ? raw.slice(slash + 1) : raw;
-  const entries = listDirectory(root, dir, available);
+  const entries = await listDirectory(root, dirDisplay, available, helperPath);
   if (!entries) return undefined;
   return entries
-    .filter((entry) =>
-      (entry.path.slice(dir.length).split("/")[0] ?? "")
-        .toLowerCase()
-        .startsWith(prefix.toLowerCase()),
-    )
-    .slice(0, 100);
+    .filter((entry) => {
+      const name = entry.path.split("/").at(-1) ?? entry.path;
+      return name.toLowerCase().startsWith(prefix.toLowerCase());
+    })
+    .slice(0, 100)
+    .map((entry) => ({
+      ...entry,
+      path: dirDisplay + (entry.path.split("/").at(-1) ?? entry.path),
+    }));
 }
 
 export function createCompletionProvider(
@@ -237,6 +255,7 @@ export function createCompletionProvider(
   readOnly: boolean,
   commands: readonly CommandChoice[],
   available: () => boolean = () => true,
+  helperPath?: string,
 ): AutocompleteProvider {
   return {
     triggerCharacters: ["@"],
@@ -256,7 +275,7 @@ export function createCompletionProvider(
         return null;
       const root = safeRoot(cwd, available);
       if (!root) return null;
-      const entries = fileMatches(root, token, options.force === true, available);
+      const entries = await fileMatches(root, token, options.force === true, available, helperPath);
       if (!entries || !available()) return null;
       const items: AutocompleteItem[] = [];
       for (const entry of entries) {

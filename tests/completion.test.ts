@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { createCompletionProvider } from "../dist/completion.js";
@@ -95,4 +96,39 @@ test("completion finds direct matches in a large checkout and skips control name
   assert.equal(completion?.items[0]?.label, "src/completion.ts");
   const evil = await provider.getSuggestions(["@evil"], 0, 5, { signal, force: false });
   assert.equal(evil, null);
+});
+
+test("completion enumerates the verified directory handle even if the path is swapped", {
+  skip: !existsSync(join(import.meta.dirname, "../dist/wu-entries")),
+}, async (t) => {
+  const home = await workspace(t);
+  const cwd = join(home, "checkout");
+  const moved = join(home, "moved");
+  await mkdir(cwd);
+  await writeFile(join(cwd, "sample.txt"), "old");
+  const capture = join(home, "read.txt");
+  const wrapper = join(home, "swap-entries.sh");
+  const real = join(import.meta.dirname, "../dist/wu-entries");
+  await writeFile(
+    wrapper,
+    `#!/bin/sh
+/bin/mv '${cwd}' '${moved}'
+/bin/mkdir '${cwd}'
+/bin/echo secret > '${cwd}/secret.txt'
+'${real}' "$@" > '${capture}'
+status=$?
+/bin/cat '${capture}'
+exit $status
+`,
+  );
+  await chmod(wrapper, 0o755);
+  const provider = createCompletionProvider(cwd, false, [], () => true, wrapper);
+  const result = await provider.getSuggestions(["@sam"], 0, 4, {
+    signal: new AbortController().signal,
+    force: false,
+  });
+  assert.equal(result, null);
+  const read = await readFile(capture, "utf8");
+  assert.match(read, /fsample\.txt/);
+  assert.doesNotMatch(read, /secret\.txt/);
 });
