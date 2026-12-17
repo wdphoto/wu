@@ -43,17 +43,34 @@ export type ToolGuard = (
   context: Context,
 ) => Promise<string | undefined> | string | undefined;
 
-function guarded<T extends ToolRegistration>(tool: T, guard: ToolGuard): T {
+function blocked(name: string) {
+  const message = name + " is not allowed";
+  return {
+    output: [{ type: "text" as const, text: message }],
+    isError: true,
+    diagnostics: [{ severity: "error" as const, code: "blocked", message }],
+  };
+}
+
+// Durable's beforeTool hook runs before committed intent and is skipped on
+// recovery of committed work. Keep the same allowlist in the tool wrapper so
+// every execute path stays inside the current registry's allowed tool set.
+function guarded<T extends ToolRegistration>(
+  tool: T,
+  guard: ToolGuard,
+  allowed: readonly string[],
+): T {
   const execute = tool.execute.bind(tool);
   const wrapped: ToolRegistration = {
     ...tool,
     async execute(args, api, context) {
-      const blocked = await guard(tool.name, args, api, context);
-      if (blocked !== undefined) {
+      if (!allowed.includes(tool.name)) return blocked(tool.name);
+      const reason = await guard(tool.name, args, api, context);
+      if (reason !== undefined) {
         return {
-          output: [{ type: "text", text: blocked }],
+          output: [{ type: "text", text: reason }],
           isError: true,
-          diagnostics: [{ severity: "error", code: "blocked", message: blocked }],
+          diagnostics: [{ severity: "error", code: "blocked", message: reason }],
         };
       }
       return execute(args, api, context);
@@ -62,20 +79,22 @@ function guarded<T extends ToolRegistration>(tool: T, guard: ToolGuard): T {
   return wrapped as T;
 }
 
-function withGuard<T extends ToolRegistration>(
+export function withToolGuard<T extends ToolRegistration>(
   extension: { tools?: readonly T[] },
   guard: ToolGuard,
+  allowed: readonly string[],
 ) {
-  return extension.tools?.map((tool) => guarded(tool, guard));
+  return extension.tools?.map((tool) => guarded(tool, guard, allowed));
 }
 
 export function codingToolsFor(guard: ToolGuard) {
+  const allowed = ["read", "write", "edit", "bash"];
   const base = defineExtension({
     name: "coding-tools",
     tools: [createReadTool(), createWriteTool(), createEditTool(), bash],
-    hooks: [allow("read", "write", "edit", "bash")],
+    hooks: [allow(...allowed)],
   });
-  return { ...base, tools: withGuard(base, guard) };
+  return { ...base, tools: withToolGuard(base, guard, allowed) };
 }
 
 export const codingTools = defineExtension({
@@ -87,10 +106,11 @@ export const codingTools = defineExtension({
 // Recovery can skip the hook after intent was committed. Do not register
 // unrestricted implementations at all, even for a resumed tool task.
 export function readOnlyTools(reader: ProjectReader, guard?: ToolGuard) {
+  const allowed = ["read", "find", "grep"];
   const base = defineExtension({
     name: "coding-tools",
     tools: [projectRead(reader.read), projectSearch(reader, "find"), projectSearch(reader, "grep")],
-    hooks: [allow("read", "find", "grep")],
+    hooks: [allow(...allowed)],
   });
-  return guard ? { ...base, tools: withGuard(base, guard) } : base;
+  return guard ? { ...base, tools: withToolGuard(base, guard, allowed) } : base;
 }

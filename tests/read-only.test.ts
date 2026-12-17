@@ -8,7 +8,6 @@ import {
   fauxAssistantMessage as reply,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
-import { ToolResultEntry } from "@earendil-works/pi-durable";
 import { project } from "../dist/storage.js";
 import { projectReader } from "../dist/project-read.js";
 import { cli, crash, fauxSession, runCli, withHome, workspace } from "./fixtures.ts";
@@ -127,6 +126,22 @@ native("read-only exposes only project text, including for automatic instruction
   assert.ok(!existsSync("written") && !existsSync("executed"));
 });
 
+native("a read-only session cannot be reopened with the coding registry", async (t) => {
+  const { home, cwd } = await setup(t);
+  const file = join(home, "read-only.sqlite");
+  const readOnly = fauxSession(cwd, file);
+  readOnly.fake.setResponses([reply("read-only answer")]);
+  const first = await readOnly.open(undefined, true);
+  try {
+    assert.equal(await first.send("hi"), "read-only answer");
+  } finally {
+    await first.close();
+  }
+  const coding = fauxSession(cwd, file);
+  coding.fake.setResponses([reply("must not run")]);
+  await assert.rejects(coding.open(), /read-only/i);
+});
+
 native("a linked AGENTS.md blocks generation before authorization", async (t) => {
   const { home, cwd } = await setup(t);
   await writeFile(join(home, "outside"), "not instructions");
@@ -153,43 +168,20 @@ native(
   },
 );
 
-// The pending call tests admission. After intent, Durable already treats
-// write as replay-unsafe; that case only checks interruption handling.
+// Cross-mode opening is refused even for interrupted work; the read-only
+// history directory is separate from the coding one.
 for (const phase of ["project-write", "write-intent"] as const) {
-  native(
-    phase === "project-write"
-      ? "read-only recovery refuses a pending project write"
-      : "read-only recovery records an interrupted unsafe write after intent",
-    async (t) => {
-      const { home, cwd } = await setup(t);
-      const file = await withHome(home, async () => (await project(cwd)).fresh());
-      await crash(cwd, file, phase);
-      assert.ok(!existsSync("marker"));
-      const result = runCli(cwd, ["--read-only", "-c", "-p", "try"], { WU_HOME: home });
-      assert.match(result.stderr, /No sessions/);
-      const { open, fake } = fauxSession(cwd, file);
-      const session = await open(undefined, true);
-      t.after(() => session.close());
-      assert.match(
-        session.recovery ?? "",
-        phase === "project-write" ? /write not started/ : /write may have partially run/,
-      );
-      fake.setResponses([reply("done")]);
-      await session.resume();
-      await session.root.waitForIdle(ctx);
-      assert.ok(!existsSync("marker"));
-      const page = await session.root.entries({}, 20, undefined, ctx);
-      const failed = page.items.find(
-        ({ model }) =>
-          model?.[0]?.role === "toolResult" && model[0].toolName === "write" && model[0].isError,
-      );
-      assert.ok(failed && ToolResultEntry.is(failed));
-      assert.equal(
-        failed.data.diagnostics[0]?.code,
-        phase === "project-write" ? "tool_unavailable" : "interrupted",
-      );
-    },
-  );
+  native(`read-only mode refuses a cross-mode pending coding session (${phase})`, async (t) => {
+    const { home, cwd } = await setup(t);
+    const file = await withHome(home, async () => (await project(cwd)).fresh());
+    await crash(cwd, file, phase);
+    assert.ok(!existsSync("marker"));
+    const result = runCli(cwd, ["--read-only", "-c", "-p", "try"], { WU_HOME: home });
+    assert.match(result.stderr, /No sessions/);
+    const { open } = fauxSession(cwd, file);
+    await assert.rejects(open(undefined, true), /created in coding mode/i);
+    assert.ok(!existsSync("marker"));
+  });
 }
 
 native("read-only print and terminal preserve mode and still save sessions", async (t) => {

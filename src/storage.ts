@@ -386,6 +386,30 @@ function inspect(
   }
 }
 
+/** Stored read-only mode for an existing session, without writing. */
+export function sessionReadOnly(file: string): boolean | undefined {
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return undefined;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const project = db
+      .prepare(`
+      SELECT json_extract(r.content, '$.readOnly') AS readOnly
+      FROM documents d
+      JOIN document_revisions r ON r.document_id = d.id AND r.kind = 'base'
+      WHERE d.kind = 'wu.project' AND d.scope_kind = 'conversation'
+        AND d.owner_id = ? AND d.family = 0 AND d.retired_at IS NULL
+      ORDER BY r.seq DESC LIMIT 1
+    `)
+      .get(ROOT_CONVERSATION_ID);
+    if (project?.readOnly === 1) return true;
+    if (project?.readOnly === 0) return false;
+    return undefined;
+  } finally {
+    db.close();
+  }
+}
+
 function list(dir: string, checkoutIdentity: string | undefined, projectCwd?: string) {
   const sessions: SessionSummary[] = [];
   for (const name of readdirSync(dir)) {

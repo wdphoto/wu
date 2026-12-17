@@ -10,6 +10,7 @@ import {
   lockSession,
   openGuardedSqliteStorage,
   sessionHasPendingWork,
+  sessionReadOnly,
   snapshotSqlite,
   type SessionSummary,
   verifySelection,
@@ -1399,6 +1400,16 @@ async function openSessionAttempt(
   if (typeof target !== "string") await verifySelection(target);
   const openedIdentity = await projectIdentity(cwd);
   const initialAccess = classifySession(file, openedIdentity);
+  function modeError(stored: boolean | undefined) {
+    if (stored === undefined || stored === readOnly) return undefined;
+    return Error(
+      stored
+        ? "This session was created in read-only mode. Reopen it with --read-only."
+        : "This session was created in coding mode. Reopen it without --read-only.",
+    );
+  }
+  const initialModeError = modeError(sessionReadOnly(file));
+  if (initialModeError) throw initialModeError;
   const projectState: {
     identity?: string;
     inspectOnly?: "legacy" | "checkout-changed" | "checkout-unavailable";
@@ -1470,6 +1481,8 @@ async function openSessionAttempt(
       if (typeof target !== "string") await verifySelection(target);
       const lockedIdentity = await projectIdentity(cwd);
       if (!openedIdentity || lockedIdentity !== openedIdentity) throw Error(CHANGED_OPENING);
+      const lockedModeError = modeError(sessionReadOnly(file));
+      if (lockedModeError) throw lockedModeError;
       const lockedAccess = classifySession(file, lockedIdentity);
       if (lockedAccess === "missing") createdFresh = true;
       if (

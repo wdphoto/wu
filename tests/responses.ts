@@ -1,5 +1,7 @@
 // Script tool requests on the provider side. Wu still has to admit,
 // execute and persist each one before requesting the next response.
+import { writeFileSync } from "node:fs";
+
 const check = {
   name: "bash",
   arguments: { command: "node --test --test-reporter=tap hello.test.mjs" },
@@ -18,6 +20,18 @@ const walkthrough = [
 let next = 0;
 /** Offline Responses stream for the actual CLI, including pi-ai's decoder. */
 globalThis.fetch = async (_url, init) => {
+  if (process.env.CAPTURE_REQUEST) {
+    const body = init?.body;
+    const text =
+      typeof body === "string"
+        ? body
+        : body instanceof ArrayBuffer
+          ? Buffer.from(body).toString("utf8")
+          : ArrayBuffer.isView(body)
+            ? Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString("utf8")
+            : JSON.stringify(body);
+    writeFileSync(process.env.CAPTURE_REQUEST, text);
+  }
   if (process.env.REJECT_MODEL === "nested")
     return Response.json(
       { message: "Invalid schema", example: { code: "model_not_found" } },
