@@ -79,8 +79,9 @@ async function listDirectory(
   relDir: string,
   available: () => boolean,
   helperPath?: string,
+  signal?: AbortSignal,
 ): Promise<Entry[] | undefined> {
-  if (!available() || hasControl(relDir)) return undefined;
+  if (signal?.aborted || !available() || hasControl(relDir)) return undefined;
   let cleanRel = relDir.replace(/\\/g, "/").replace(/\/$/, "");
   if (cleanRel === ".") cleanRel = "";
   if (cleanRel && !allowedPrefix(cleanRel)) return undefined;
@@ -100,10 +101,11 @@ async function listDirectory(
     const opened = await handle.stat();
     if (!opened.isDirectory() || opened.dev !== before.dev || opened.ino !== before.ino)
       return undefined;
-    const response = await directoryEntries(handle, MAX_LIST, undefined, helperPath);
+    if (signal?.aborted) return undefined;
+    const response = await directoryEntries(handle, MAX_LIST, signal, helperPath);
     await close(handle);
     handle = undefined;
-    if (!available()) return undefined;
+    if (signal?.aborted || !available()) return undefined;
     const relRoot = relative(root, dir).split(sep).join("/");
     const entries: Entry[] = [];
     for (const item of response.entries) {
@@ -166,15 +168,16 @@ async function searchFiles(
   query: string,
   available: () => boolean,
   helperPath?: string,
+  signal?: AbortSignal,
 ): Promise<Entry[] | undefined> {
   const queue: { dir: string; depth: number }[] = [{ dir: "", depth: 0 }];
   const results: Entry[] = [];
   let visited = 0;
   while (queue.length && visited < MAX_VISITED) {
-    if (!available()) return undefined;
+    if (signal?.aborted || !available()) return undefined;
     const current = queue.shift();
     if (!current) break;
-    const entries = await listDirectory(root, current.dir, available, helperPath);
+    const entries = await listDirectory(root, current.dir, available, helperPath, signal);
     if (!entries) return undefined;
     for (const entry of entries.filter((item) => !item.isDir).slice(0, MAX_PER_DIR)) {
       if (!query || score(entry.path, query) > 0) results.push(entry);
@@ -205,6 +208,7 @@ async function fileMatches(
   force: boolean,
   available: () => boolean,
   helperPath?: string,
+  signal?: AbortSignal,
 ): Promise<Entry[] | undefined> {
   const raw = token.raw;
   if (!allowedPrefix(raw)) return undefined;
@@ -213,7 +217,7 @@ async function fileMatches(
     if (scoped >= 0) {
       const dirDisplay = raw.slice(0, scoped + 1);
       const prefix = raw.slice(scoped + 1);
-      const entries = await listDirectory(root, dirDisplay, available, helperPath);
+      const entries = await listDirectory(root, dirDisplay, available, helperPath, signal);
       if (!entries) return undefined;
       return entries
         .filter((entry) => {
@@ -227,16 +231,16 @@ async function fileMatches(
         }));
     }
     if (!raw) {
-      const entries = await listDirectory(root, "", available, helperPath);
+      const entries = await listDirectory(root, "", available, helperPath, signal);
       return entries ? entries.slice(0, 100) : undefined;
     }
-    return searchFiles(root, raw, available, helperPath);
+    return searchFiles(root, raw, available, helperPath, signal);
   }
   if (!force && !raw.includes("/") && !raw.startsWith(".")) return undefined;
   const slash = raw.lastIndexOf("/");
   const dirDisplay = slash >= 0 ? raw.slice(0, slash + 1) : "";
   const prefix = slash >= 0 ? raw.slice(slash + 1) : raw;
-  const entries = await listDirectory(root, dirDisplay, available, helperPath);
+  const entries = await listDirectory(root, dirDisplay, available, helperPath, signal);
   if (!entries) return undefined;
   return entries
     .filter((entry) => {
@@ -260,6 +264,7 @@ export function createCompletionProvider(
   return {
     triggerCharacters: ["@"],
     async getSuggestions(lines, cursorLine, cursorCol, options) {
+      if (options.signal.aborted) return null;
       const before = (lines[cursorLine] ?? "").slice(0, cursorCol);
       const trimmed = before.trimStart();
       if (cursorLine === 0 && !options.force && trimmed.startsWith("/") && !trimmed.includes(" ")) {
@@ -275,7 +280,14 @@ export function createCompletionProvider(
         return null;
       const root = safeRoot(cwd, available);
       if (!root) return null;
-      const entries = await fileMatches(root, token, options.force === true, available, helperPath);
+      const entries = await fileMatches(
+        root,
+        token,
+        options.force === true,
+        available,
+        helperPath,
+        options.signal,
+      );
       if (!entries || !available()) return null;
       const items: AutocompleteItem[] = [];
       for (const entry of entries) {

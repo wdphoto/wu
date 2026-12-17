@@ -132,3 +132,59 @@ exit $status
   assert.match(read, /fsample\.txt/);
   assert.doesNotMatch(read, /secret\.txt/);
 });
+
+test("file completion fails closed when the native helper is unavailable", async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(join(cwd, "sample.txt"), "hello");
+  const commands = [{ value: "/context", label: "/context  Explain context estimate" }];
+  const provider = createCompletionProvider(cwd, false, commands, () => true, join(cwd, "missing"));
+  const signal = new AbortController().signal;
+  assert.equal(await provider.getSuggestions(["@sam"], 0, 4, { signal, force: false }), null);
+  assert.equal(await provider.getSuggestions(["src/sam"], 0, 7, { signal, force: true }), null);
+  assert.deepEqual(
+    (await provider.getSuggestions(["/co"], 0, 3, { signal, force: false }))?.items.map(
+      (item) => item.value,
+    ),
+    ["/context"],
+  );
+});
+
+test("cancelled completion requests do not start or keep helpers running", async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(join(cwd, "sample.txt"), "hello");
+  const provider = createCompletionProvider(cwd, false, []);
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.equal(
+    await provider.getSuggestions(["@sam"], 0, 4, { signal: aborted.signal, force: false }),
+    null,
+  );
+
+  const marker = join(cwd, "started.pid");
+  const slow = join(cwd, "slow-helper.sh");
+  await writeFile(slow, `#!/bin/sh\n/bin/echo $$ > '${marker}'\nexec /bin/sleep 10\n`);
+  await chmod(slow, 0o755);
+  const provider2 = createCompletionProvider(cwd, false, [], () => true, slow);
+  const controller = new AbortController();
+  const request = provider2.getSuggestions(["@sam"], 0, 4, {
+    signal: controller.signal,
+    force: false,
+  });
+  let pid = 0;
+  for (let i = 0; i < 100 && !pid; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (existsSync(marker)) pid = Number((await readFile(marker, "utf8")).trim());
+  }
+  assert.ok(pid > 0);
+  controller.abort();
+  assert.equal(await request, null);
+  for (let i = 0; i < 100; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail("helper process survived cancellation");
+});

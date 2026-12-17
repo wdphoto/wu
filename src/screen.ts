@@ -615,6 +615,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     clearTimeout(timer);
     git?.kill("SIGKILL");
     git = undefined;
+    editor.dismissMenu();
   }
   const editor = new CommandEditor(
     ui,

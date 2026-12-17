@@ -75,7 +75,7 @@ Withdrawn queued prompts are recorded in the conversation with their reason and 
 
 Use `/theme dark` for Wax or `/theme light` for Paper in a truecolor terminal. Wu remembers your choice. `/theme terminal` restores the default terminal colors.
 
-In Wu: `/help` lists commands, `/hotkeys` lists controls, `/session` shows session details, `/usage` shows token counts, and `/quit` exits. `/copy` or Ctrl+X copies the last committed reply; Ctrl+G opens `$VISUAL`/`$EDITOR` on the draft; Ctrl+T toggles thinking blocks (collapsed by default); `@` and Tab complete checkout paths; Ctrl+L, Shift+Tab, Ctrl+P/N, Ctrl+O and Esc keep their controls.
+In Wu: `/help` lists commands, `/hotkeys` lists controls, `/session` shows session details, `/usage` shows token counts, and `/quit` exits. `/copy` or Ctrl+X copies the last committed reply; Ctrl+G opens `$VISUAL`/`$EDITOR` on the draft; Ctrl+T toggles thinking blocks (collapsed by default); `@` and Tab complete checkout paths using Wu’s compiled `wu-entries` helper (built on macOS with Command Line Tools; file suggestions fail closed where the helper is unavailable); Ctrl+L, Shift+Tab, Ctrl+P/N, Ctrl+O and Esc keep their controls.
 
 `--read-only` offers `read` for UTF-8 files up to 50 KiB (including `AGENTS.md`), `find` for filename substrings and `grep` for case-sensitive literal text. Use relative ASCII paths. Links, hidden paths and common credential and session filenames are excluded. Wu refuses this mode without macOS kernel path confinement. It isn't a sandbox or a secret scanner: allowed text can reach the selected model provider, and Wu still saves sessions. Use the flag again with `-c` or `-r` to see read-only history.
 
