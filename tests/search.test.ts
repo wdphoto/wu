@@ -70,6 +70,19 @@ native("directory budgets count filtered names and cancellation waits for close"
   }
 });
 
+native("unknown directory entry types mark the scan partial", async (t) => {
+  const { cwd } = await setup(t);
+  const fake = join(cwd, "fake-entries");
+  await writeFile(fake, "#!/bin/sh\nprintf 'uunknown\\0fknown\\0'\n", { mode: 0o700 });
+  const dir = await open(".", "r");
+  try {
+    const page = await directoryEntries(dir, 10, undefined, fake);
+    assert.deepEqual(page, { entries: ["uunknown", "fknown"], truncated: true });
+  } finally {
+    await dir.close();
+  }
+});
+
 native("find matches literal basenames, not file contents or directory names", async (t) => {
   const { home, cwd } = await setup(t);
   const special = "src/lib/HELLO;$(touch marker) [1].ts";

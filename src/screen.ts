@@ -440,13 +440,38 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   const path = directory(session.cwd);
   status.location = path;
   let git: ReturnType<typeof execFile> | undefined;
+  function gitEnv() {
+    const env: NodeJS.ProcessEnv = {};
+    for (const name of [
+      "PATH",
+      "HOME",
+      "USER",
+      "LANG",
+      "LC_ALL",
+      "LC_CTYPE",
+      "TMPDIR",
+      "TZ",
+      "XDG_CONFIG_HOME",
+    ]) {
+      const value = process.env[name];
+      if (value !== undefined) env[name] = value;
+    }
+    return env;
+  }
   function refreshBranch() {
     if (session.readOnly) return;
     git?.kill("SIGKILL");
     const child = execFile(
       "git",
       ["symbolic-ref", "--quiet", "--short", "HEAD"],
-      { cwd: session.cwd, timeout: 1500, killSignal: "SIGKILL", maxBuffer: 8192, encoding: "utf8" },
+      {
+        cwd: session.cwd,
+        env: gitEnv(),
+        timeout: 1500,
+        killSignal: "SIGKILL",
+        maxBuffer: 8192,
+        encoding: "utf8",
+      },
       (error, out) => {
         if (git !== child) return;
         git = undefined;

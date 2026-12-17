@@ -49,10 +49,17 @@ function ambiguous(input: string, choices: readonly ModelRef[]) {
 }
 
 /** Resolve an explicit provider/modelId, a unique bare ID, or an unambiguous
- * short alias. Saved exact refs bypass this and are never rewritten. */
-export function resolveModel(models: Models, input: string): Model<Api> {
+ * short alias. Saved exact refs bypass this and are never rewritten. When a
+ * preference scope is active, exact provider/modelId refs remain an escape
+ * hatch; bare IDs and aliases only search listed models. */
+export function resolveModel(
+  models: Models,
+  input: string,
+  scope?: readonly ModelRef[],
+): Model<Api> {
   const value = input.trim();
   if (!value) throw Error("Model name is empty.");
+  const active = scope?.length ? scope : undefined;
   const slash = value.indexOf("/");
   if (slash > 0) {
     const providerId = value.slice(0, slash);
@@ -60,32 +67,69 @@ export function resolveModel(models: Models, input: string): Model<Api> {
     if (modelPart && models.getProvider(providerId)) {
       const exact = models.getModel(providerId, modelPart);
       if (exact) return exact;
-      const alias = modelChoices(models.getModels(providerId).map((model) => model.id)).get(
-        modelPart,
-      );
+      const scopedIds = active
+        ? active.filter((ref) => ref.provider === providerId).map((ref) => ref.modelId)
+        : undefined;
+      const ids = scopedIds ?? models.getModels(providerId).map((model) => model.id);
+      const alias = modelChoices(ids).get(modelPart);
       if (alias && alias !== modelPart && shortName(alias) === modelPart) {
         const selected = models.getModel(providerId, alias);
         if (selected) return selected;
       }
+      if (active) {
+        const globalAlias = modelChoices(models.getModels(providerId).map((model) => model.id)).get(
+          modelPart,
+        );
+        if (globalAlias && globalAlias !== modelPart && shortName(globalAlias) === modelPart)
+          throw Error(
+            `Model outside configured scope: ${value}. Use an exact provider/modelId to select it.`,
+          );
+      }
       throw Error(`Unknown model: ${value}`);
     }
   }
-  const exact = models.getModels().filter((model) => model.id === value);
+  const pool = active
+    ? active
+        .map((ref) => models.getModel(ref.provider, ref.modelId))
+        .filter((model): model is Model<Api> => model !== undefined)
+    : models.getModels();
+  const exact = pool.filter((model) => model.id === value);
   const only = exact.length === 1 ? exact[0] : undefined;
   if (only) return only;
   if (exact.length > 1) throw ambiguous(value, exact.map(refOf));
   const aliases: Model<Api>[] = [];
-  for (const provider of models.getProviders()) {
-    const ids = models.getModels(provider.id).map((model) => model.id);
+  const providers = new Set(pool.map((model) => model.provider));
+  for (const provider of providers) {
+    const ids = pool.filter((model) => model.provider === provider).map((model) => model.id);
     const alias = modelChoices(ids).get(value);
     if (alias && alias !== value && shortName(alias) === value) {
-      const selected = models.getModel(provider.id, alias);
+      const selected = models.getModel(provider, alias);
       if (selected) aliases.push(selected);
     }
   }
   const onlyAlias = aliases.length === 1 ? aliases[0] : undefined;
   if (onlyAlias) return onlyAlias;
   if (aliases.length > 1) throw ambiguous(value, aliases.map(refOf));
+  if (active) {
+    const globalExact = models.getModels().filter((model) => model.id === value);
+    if (globalExact.length)
+      throw Error(
+        `Model outside configured scope: ${value}. Use an exact provider/modelId to select it.`,
+      );
+    const globalAliases: Model<Api>[] = [];
+    for (const provider of models.getProviders()) {
+      const ids = models.getModels(provider.id).map((model) => model.id);
+      const alias = modelChoices(ids).get(value);
+      if (alias && alias !== value && shortName(alias) === value) {
+        const selected = models.getModel(provider.id, alias);
+        if (selected) globalAliases.push(selected);
+      }
+    }
+    if (globalAliases.length)
+      throw Error(
+        `Model outside configured scope: ${value}. Use an exact provider/modelId to select it.`,
+      );
+  }
   throw Error(`Unknown model: ${value}`);
 }
 

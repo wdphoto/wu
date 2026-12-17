@@ -57,6 +57,23 @@ Amazon Bedrock routes whose credential exchange is delegated (for example `crede
 
 Verified Bedrock routes assume the process environment stays stable during a request. Wu snapshots populated fixed credentials and endpoint choices for its check and outgoing request, but the pinned AWS adapter/SDK can reread process-backed endpoint or auth inputs if the environment changes after the dispatch check; Wu does not rewrite process-global environment to force a snapshot.
 
+New sessions can use Wu-owned models in `$WU_HOME/preferences.json` (default `~/.wu/preferences.json`). Use exact `provider/modelId` refs only:
+
+```json
+{
+  "defaultModel": "openai/gpt-6-luna",
+  "defaultThinking": "low",
+  "models": [
+    { "ref": "openai/gpt-6-luna" },
+    { "ref": "ollama/deepseek-v4.1-flash:1214", "thinking": "high" }
+  ]
+}
+```
+
+`--model` overrides `WU_MODEL`, which overrides `defaultModel`, which overrides builtin `openai/luna` low. When `models` is non-empty, the picker and bare aliases only consider listed models; typing an exact `provider/modelId` outside the list still works. A per-model `thinking` entry overrides `defaultThinking`; unsupported values warn and fall back. Invalid preferences warn and fall back without blocking launch. `/session` shows the preference path and scope. Saved sessions keep their exact pins and ignore preference default changes. Preferences are read at startup; no project preferences or Pi `settings.json` inheritance.
+
+Withdrawn queued prompts are recorded in the conversation with their reason and order after a failed or aborted turn. `/restore N` puts one back in the editor without sending it or overwriting a non-empty draft. Output-limit replies are marked incomplete in history; print mode exits nonzero with an actionable stderr notice after writing any committed partial answer once.
+
 Use `/theme dark` for Wax or `/theme light` for Paper in a truecolor terminal. Wu remembers your choice. `/theme terminal` restores the default terminal colors.
 
 In Wu: `/help` lists commands, `/session` shows session details, `/usage` shows token counts, and `/quit` exits.

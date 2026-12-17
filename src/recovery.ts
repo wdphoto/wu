@@ -68,7 +68,26 @@ export async function inspectRecovery(harness: Harness, root: Conversation, live
     canResume() {
       if (!pending || cancelling) throw Error("Nothing to continue");
     },
-    resume() {
+    async resume(check?: () => void) {
+      check?.();
+      const inspection = await harness.inspect(ctx);
+      check?.();
+      const onlyQueuedWrites =
+        inspection.tasks.length === 0 &&
+        inspection.submissions.length > 0 &&
+        inspection.submissions.every(
+          (submission) => submission.type === "write" && submission.status === "queued",
+        );
+      if (onlyQueuedWrites) {
+        for (const submission of inspection.submissions)
+          await harness.abortSubmission(submission.id, ctx);
+        check?.();
+        pending = false;
+        throw Error(
+          "Discarded an unplaced compaction summary from a failed turn. Run /compact again.",
+        );
+      }
+      check?.();
       harness.resume();
       pending = false;
     },

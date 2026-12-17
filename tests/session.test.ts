@@ -172,13 +172,13 @@ test("simultaneous sends preserve order across slow admission", {
   const { fake, open } = await fixture(t);
   const session = await open();
   const gate = barrier();
-  const submit = session.root.submit.bind(session.root);
+  const admit = session.root.admit.bind(session.root);
   const admission = t.mock.method(
     session.root,
-    "submit",
-    async (...args: Parameters<typeof submit>) => {
+    "admit",
+    async (...args: Parameters<typeof admit>) => {
       await gate.pause();
-      return submit(...args);
+      return admit(...args);
     },
   );
   fake.setResponses([reply("one"), reply("two")]);

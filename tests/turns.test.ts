@@ -1,0 +1,279 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
+import {
+  fauxAssistantMessage as reply,
+  fauxToolCall as call,
+} from "@earendil-works/pi-ai/providers/faux";
+import { barrier } from "./gates.ts";
+import { fixture } from "./fixtures.ts";
+import { hasQueuedWrite, withdrawn } from "../dist/session.js";
+import { rows, turnUsage } from "../dist/transcript.js";
+import type { CodingSession } from "../dist/session.js";
+
+async function viewOf(session: CodingSession) {
+  const transcript = new ConversationTranscript((query, limit, context) =>
+    session.root.entries(query, limit, undefined, context),
+  );
+  const watch = await session.root.watch(ctx);
+  const view = transcript.merge(watch.value);
+  await watch.stop();
+  return view;
+}
+
+test("withdrawn follow-ups are durable, ordered and keep the primary failure", async (t) => {
+  const { fake, open } = await fixture(t);
+  const gate = barrier();
+  fake.setResponses([
+    async () => {
+      await gate.pause();
+      return reply("", { stopReason: "error", errorMessage: "permanent provider failure" });
+    },
+  ]);
+  const session = await open();
+  try {
+    const admitted = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    const first = session.send("first prompt", () => admitted[0]?.resolve());
+    await gate.started;
+    const second = session.send("second prompt", () => admitted[1]?.resolve());
+    const third = session.send("third prompt", () => admitted[2]?.resolve());
+    await Promise.all(admitted.map((item) => item.promise));
+    gate.release();
+    await assert.rejects(first, /model_error|permanent|error/);
+    await assert.rejects(second, /run_failed/);
+    await assert.rejects(third, /run_failed/);
+    const notes = withdrawn(await viewOf(session));
+    assert.deepEqual(
+      notes.map((item) => ({ text: item.text, reason: item.reason })),
+      [
+        { text: "second prompt", reason: "run_failed" },
+        { text: "third prompt", reason: "run_failed" },
+      ],
+    );
+  } finally {
+    await session.close();
+  }
+  const reopened = await open();
+  try {
+    const transcript = new ConversationTranscript((q, n, c) =>
+      reopened.root.entries(q, n, undefined, c),
+    );
+    const merged = transcript.merge(reopened.watch.value);
+    const { output } = rows(merged);
+    const notes = output.filter((row) => row.kind === "note" && /Withdrawn prompt/.test(row.text));
+    assert.equal(notes.length, 2);
+    assert.match(notes[0]?.text ?? "", /Withdrawn prompt #2 .*second prompt/);
+    assert.match(notes[1]?.text ?? "", /Withdrawn prompt #3 .*third prompt/);
+    assert.match(notes[0]?.text ?? "", /\/restore 2/);
+    assert.deepEqual(
+      withdrawn(merged).map((item) => item.text),
+      ["second prompt", "third prompt"],
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("partial failed replies and not-run calls are marked in history", async (t) => {
+  const { fake, open } = await fixture(t);
+  fake.setResponses([
+    reply("partial text", { stopReason: "error", errorMessage: "provider failed" }),
+  ]);
+  const session = await open();
+  try {
+    await assert.rejects(session.send("fail"), /model_error/);
+    const view = await viewOf(session);
+    // Exercise rows directly for an error message carrying partial text and an
+    // unexecuted tool call; a provider error response itself has no content.
+    const errorEntry = view.items.findLast(
+      (item) => item.kind === "entry" && item.entry.kind === "pi.assistant",
+    );
+    assert.ok(errorEntry?.kind === "entry");
+    const message = errorEntry.entry.model?.[0];
+    assert.ok(message?.role === "assistant");
+    const withPartial = structuredClone(view);
+    const target = withPartial.items.find(
+      (item) => item.kind === "entry" && item.entry.id === errorEntry.entry.id,
+    );
+    assert.ok(target?.kind === "entry");
+    const targetMessage = target.entry.model?.[0];
+    assert.ok(targetMessage?.role === "assistant");
+    targetMessage.content = [
+      { type: "text", text: "partial text" },
+      call("read", { path: "never.txt" }, { id: "never-run" }),
+    ];
+    const { output } = rows(withPartial);
+    assert.ok(output.some((row) => row.kind === "answer" && row.text === "partial text"));
+    assert.ok(output.some((row) => row.kind === "tool" && /not run/.test(row.text)));
+    assert.ok(
+      output.some((row) => row.kind === "note" && /Failed reply \(not final\)\./.test(row.text)),
+    );
+  } finally {
+    await session.close();
+  }
+
+  const lengthFixture = await fixture(t);
+  lengthFixture.fake.setResponses([
+    reply([call("bash", { command: "echo no" }, { id: "length-call" })], {
+      stopReason: "length",
+    }),
+  ]);
+  const lengthSession = await lengthFixture.open();
+  try {
+    // Durable accepts a length stop as terminal and never executes its calls.
+    await lengthSession.send("truncate").catch(() => "");
+    const { output } = rows(await viewOf(lengthSession));
+    assert.ok(
+      output.some(
+        (row) => row.kind === "tool" && /echo no/.test(row.text) && /not run/.test(row.text),
+      ),
+    );
+    assert.ok(
+      output.some(
+        (row) =>
+          row.kind === "note" && /Incomplete reply \(output limit; not final\)/.test(row.text),
+      ),
+    );
+  } finally {
+    await lengthSession.close();
+  }
+});
+
+test("reset entries are boundaries for rows and turn usage", async (t) => {
+  const { fake, open } = await fixture(t);
+  fake.setResponses([reply("old answer")]);
+  const session = await open();
+  try {
+    await session.send("old prompt");
+    let view = await viewOf(session);
+    const answer = view.items.findLast(
+      (item) => item.kind === "entry" && item.entry.kind === "pi.assistant",
+    );
+    assert.ok(answer?.kind === "entry");
+    const message = answer.entry.model?.[0];
+    assert.ok(message?.role === "assistant");
+    message.usage = {
+      input: 5,
+      output: 5,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 10,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    assert.match(turnUsage(view), /Last turn: 10 tokens/);
+    await session.root.reset("handoff text", ctx);
+    await session.root.waitForIdle(ctx);
+    view = await viewOf(session);
+    const { output } = rows(view);
+    assert.ok(
+      output.some((row) => row.kind === "note" && /Context reset.*handoff text/.test(row.text)),
+    );
+    assert.ok(output.some((row) => row.kind === "answer" && row.text === "old answer"));
+    assert.match(turnUsage(view), /unavailable/);
+  } finally {
+    await session.close();
+  }
+});
+
+test("a failed turn resolves a queued compaction summary without leaving it stuck", {
+  timeout: 8000,
+}, async (t) => {
+  const { fake, open } = await fixture(t);
+  const gate = barrier();
+  const queued = Promise.withResolvers<void>();
+  fake.setResponses([
+    reply("one"),
+    reply("two"),
+    async () => {
+      await gate.pause();
+      return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+    },
+    reply("memo"),
+  ]);
+  const session = await open();
+  let seen = false;
+  session.watch.start(async (event) => {
+    if (event.kind !== "value") return;
+    if (hasQueuedWrite(event.value.docs["pi.inbox"])) {
+      seen = true;
+      queued.resolve();
+    }
+  });
+  try {
+    await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
+    await session.send("first");
+    await session.send("second");
+    const turn = session.send("third");
+    await gate.started;
+    const compact = session.compact();
+    await queued.promise;
+    assert.equal(seen, true);
+    gate.release();
+    await assert.rejects(turn, /model_error|permanent|error/);
+    await assert.rejects(compact, /active turn failed/);
+  } finally {
+    gate.release();
+    await session.close();
+  }
+  const reopened = await open();
+  try {
+    assert.equal(reopened.recovery, undefined);
+    assert.equal(hasQueuedWrite(reopened.watch.value.docs["pi.inbox"]), false);
+    assert.equal(JSON.stringify(reopened.watch.value.entries).includes("pi.compaction"), false);
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("recovery discards a queued-only summary explicitly instead of clearing silently", {
+  timeout: 8000,
+}, async (t) => {
+  const { fake, open } = await fixture(t);
+  const gate = barrier();
+  const queued = Promise.withResolvers<void>();
+  fake.setResponses([
+    reply("one"),
+    reply("two"),
+    async () => {
+      await gate.pause();
+      return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+    },
+    reply("memo"),
+  ]);
+  const session = await open();
+  session.watch.start(async (event) => {
+    if (event.kind === "value" && hasQueuedWrite(event.value.docs["pi.inbox"])) queued.resolve();
+  });
+  try {
+    await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
+    await session.send("first");
+    await session.send("second");
+    const turn = session.send("third");
+    await gate.started;
+    // Call root.compact directly and close before the wrapper can resolve, leaving
+    // the same queued summary an older process could have left after a failure.
+    await session.root.compact("", ctx);
+    await queued.promise;
+    gate.release();
+    await assert.rejects(turn, /model_error|permanent|error/);
+  } finally {
+    gate.release();
+    await session.close();
+  }
+  const recovered = await open();
+  try {
+    assert.match(recovered.recovery ?? "", /queued/);
+    await assert.rejects(recovered.resume(), /Discarded an unplaced compaction summary/);
+  } finally {
+    await recovered.close();
+  }
+  const reopened = await open();
+  try {
+    assert.equal(reopened.recovery, undefined);
+    assert.equal(hasQueuedWrite(reopened.watch.value.docs["pi.inbox"]), false);
+    assert.equal(JSON.stringify(reopened.watch.value.entries).includes("pi.compaction"), false);
+  } finally {
+    await reopened.close();
+  }
+});

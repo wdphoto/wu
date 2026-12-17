@@ -9,11 +9,12 @@ import {
   AssistantEntry,
   UserEntry,
   CompactionEntry,
+  ResetEntry,
   ToolResultEntry,
   type ToolDiagnostic,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
-import { live, textOf } from "./session.js";
+import { live, textOf, WithdrawnEntry } from "./session.js";
 
 export const clean = (text: string) =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
@@ -215,6 +216,18 @@ export function turnUsage(view: TranscriptView) {
   for (let i = view.items.length - 1; i >= 0; i--) {
     const item = view.items[i];
     if (item?.kind !== "entry") break;
+    if (ResetEntry.is(item.entry)) {
+      if (total) {
+        // A reset with a handoff user message starts the new turn; a plain
+        // reset between assistant entries makes attribution ambiguous.
+        if (item.entry.model?.some((message) => message.role === "user"))
+          return (
+            `Last turn: ${total} tokens` + (breakdown ? ` · ${input} input · ${output} output` : "")
+          );
+        return "Usage unavailable for the last turn.";
+      }
+      break;
+    }
     if (UserEntry.is(item.entry)) {
       if (total)
         return (
@@ -262,14 +275,33 @@ function editPath(path: string, agent: unknown) {
 export function rows(view: TranscriptView) {
   const output: Row[] = [];
   const tools = new Map<string, { row: ToolRow; name: string; target: unknown }>();
+  const notRunIds = new Set<string>();
+  const withdrawnNotes: { seq: number; text: string; reason: string; detail: string }[] = [];
   let compaction = "No compaction in loaded history.";
   let usage: { model: string; provider: string; tokens: number } | undefined;
   for (const item of view.items) {
     if (item.kind !== "entry") {
       // Call IDs can be reused. Never join across an unseen part of history.
       tools.clear();
+      notRunIds.clear();
       usage = undefined;
       output.push({ kind: "note", text: "… /earlier to load more" });
+      continue;
+    }
+    if (WithdrawnEntry.is(item.entry)) {
+      withdrawnNotes.push(item.entry.data);
+      continue;
+    }
+    if (ResetEntry.is(item.entry)) {
+      tools.clear();
+      notRunIds.clear();
+      usage = undefined;
+      const first = item.entry.model?.[0];
+      const handoff = first?.role === "user" ? textOf(first.content) : "";
+      output.push({
+        kind: "note",
+        text: handoff ? "Context reset · handoff: " + clean(handoff) : "Context reset",
+      });
       continue;
     }
     if (CompactionEntry.is(item.entry)) {
@@ -291,6 +323,8 @@ export function rows(view: TranscriptView) {
         );
       } else if (msg.role === "assistant") {
         usage = { model: msg.model, provider: msg.provider, tokens: msg.usage.totalTokens };
+        const executedCalls = msg.stopReason === "toolUse";
+        const incomplete = msg.stopReason !== "stop" && msg.stopReason !== "toolUse";
         for (const part of msg.content) {
           if (part.type === "text") output.push({ kind: "answer", text: clean(part.text) });
           if (part.type !== "toolCall") continue;
@@ -309,8 +343,23 @@ export function rows(view: TranscriptView) {
             key: item.entry.id + ":" + part.id,
             text: [label(part.name) || "tool", display].filter(Boolean).join(" "),
           };
-          tools.set(part.id, { row, name: part.name, target });
+          if (executedCalls) tools.set(part.id, { row, name: part.name, target });
+          else {
+            row.text += "  not run";
+            notRunIds.add(part.id);
+          }
           output.push(row);
+        }
+        if (incomplete) {
+          const marker =
+            msg.stopReason === "length"
+              ? "Incomplete reply (output limit; not final)."
+              : msg.stopReason === "aborted"
+                ? "Interrupted reply (not final)."
+                : msg.stopReason === "error"
+                  ? "Failed reply (not final)."
+                  : "Incomplete reply (not final).";
+          output.push({ kind: "note", text: marker });
         }
       } else if (msg.role === "toolResult") {
         const call = tools.get(msg.toolCallId);
@@ -320,8 +369,14 @@ export function rows(view: TranscriptView) {
           key: resultKey,
           text: label(msg.toolName) || "tool",
         };
-        if (!tools.delete(msg.toolCallId)) output.push(row);
-        else row.resultKey = resultKey;
+        if (!call) {
+          row.text += notRunIds.has(msg.toolCallId)
+            ? "  result for unexecuted call"
+            : "  call not in view";
+          output.push(row);
+        } else row.resultKey = resultKey;
+        tools.delete(msg.toolCallId);
+        notRunIds.delete(msg.toolCallId);
         const result = ToolResultEntry.is(item.entry);
         const diagnostics = result ? item.entry.data.diagnostics : [];
         if (
@@ -352,5 +407,14 @@ export function rows(view: TranscriptView) {
   }
   const partial = live(view).generation?.message;
   if (partial) output.push({ kind: "answer", text: clean(textOf(partial.content)) });
+  for (const data of withdrawnNotes.sort((a, b) => a.seq - b.seq)) {
+    output.push({
+      kind: "note",
+      text:
+        `Withdrawn prompt #${data.seq} (not sent): ${clean(data.text)} · ${clean(data.reason)}` +
+        (data.detail ? `: ${clean(data.detail)}` : "") +
+        ` · /restore ${data.seq}`,
+    });
+  }
   return { output, usage, compaction, ...project(output) };
 }

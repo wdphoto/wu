@@ -6,14 +6,16 @@ import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import manifest from "../package.json" with { type: "json" };
-import { openProviders } from "./providers.js";
+import { openProviders, type ModelRef } from "./providers.js";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { latest, project, type SessionSummary } from "./storage.js";
 import { defaultModelChoice, modelRefText, refOf, resolveModel } from "./names.js";
-import { defaultModel, openSession } from "./session.js";
+import { defaultModel, openSession, type OpenSessionOptions } from "./session.js";
 import { projectReader } from "./project-read.js";
 import { print, PrintInterrupted } from "./print.js";
 import { clean } from "./transcript.js";
 import { interactive, positiveIndex, type Exit } from "./tui.js";
+import { loadPreferences, preparePreferences } from "./preferences.js";
 
 const help = `wu ${manifest.version} — a local Durable coding agent
 
@@ -55,9 +57,15 @@ async function main() {
   // on failure. Static catalogs are unchanged.
   await providers.refresh();
   const radiusNotice = (await providers.authInfo("radius")).catalogNote;
+  const loadedPreferences = loadPreferences();
+  const preparedPreferences = preparePreferences(
+    models,
+    loadedPreferences.preferences,
+    loadedPreferences.warnings,
+  );
   function resolveInput(input: string) {
     try {
-      return refOf(resolveModel(models, input));
+      return refOf(resolveModel(models, input, preparedPreferences.scope));
     } catch (error) {
       if (
         radiusNotice &&
@@ -126,29 +134,52 @@ async function main() {
         picker.close();
       }
     }
-    // Reopening uses the saved exact ref. WU_MODEL only seeds new sessions;
-    // an explicit launch --model overrides an idle reopened pin under the lock.
-    const model =
-      mode === "new"
-        ? values.model !== undefined
-          ? resolveInput(values.model)
-          : process.env.WU_MODEL
-            ? resolveInput(process.env.WU_MODEL)
-            : refOf(defaultModelChoice(models))
-        : undefined;
+    // Reopening uses the saved exact ref. WU_MODEL and preferences only seed
+    // new sessions; an explicit launch --model overrides an idle reopened pin.
+    const launchNotices = [...preparedPreferences.warnings];
+    let model: ModelRef | undefined;
+    let preferredThinking: ModelThinkingLevel | undefined;
+    if (mode === "new") {
+      if (values.model !== undefined) model = resolveInput(values.model);
+      else if (process.env.WU_MODEL) model = resolveInput(process.env.WU_MODEL);
+      else if (preparedPreferences.defaultModel) model = preparedPreferences.defaultModel;
+      else {
+        model = refOf(defaultModelChoice(models));
+        if (
+          preparedPreferences.scope &&
+          !preparedPreferences.scope.some(
+            (ref) => ref.provider === model?.provider && ref.modelId === model?.modelId,
+          )
+        ) {
+          launchNotices.push(
+            `Builtin default model ${modelRefText(model)} is outside the configured model scope; starting with it.`,
+          );
+        }
+      }
+      preferredThinking =
+        preparedPreferences.models.find(
+          (entry) => entry.ref.provider === model?.provider && entry.ref.modelId === model?.modelId,
+        )?.thinking ?? preparedPreferences.defaultThinking;
+    }
     const override = pendingStartupOverride;
     pendingStartupOverride = undefined;
     if (model && !models.getModel(model.provider, model.modelId))
       throw Error("Unknown model: " + modelRefText(model));
-    const session = await openSession(
-      target,
-      cwd,
-      models,
-      model,
-      authorize,
-      reader,
-      override ? { override } : {},
-    );
+    const openOptions: OpenSessionOptions = {
+      scope: preparedPreferences.scope,
+      preferencesPath: preparedPreferences.path,
+      preferenceDefault: preparedPreferences.defaultModel,
+      startupNotices: launchNotices.length ? launchNotices : undefined,
+      ...(mode === "new"
+        ? {
+            cleanupIfUntouched: true,
+            userSelectedModel: values.model !== undefined || Boolean(process.env.WU_MODEL),
+          }
+        : {}),
+      ...(preferredThinking ? { preferredThinking } : {}),
+      ...(override ? { override } : {}),
+    };
+    const session = await openSession(target, cwd, models, model, authorize, reader, openOptions);
     if (values.print) {
       try {
         if (session.notice) console.error("wu: " + clean(session.notice));

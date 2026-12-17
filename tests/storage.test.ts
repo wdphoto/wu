@@ -202,7 +202,7 @@ test("an unsupported schema is not mistaken for an empty conversation", async (t
     const history = await project(cwd);
     await conversation(cwd, history.fresh(), "older");
     const file = history.fresh();
-    await conversation(cwd, file);
+    await conversation(cwd, file, "newer prompt");
     const db = new DatabaseSync(file);
     try {
       db.exec("UPDATE durable_schema SET version = version + 1");

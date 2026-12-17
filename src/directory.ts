@@ -6,10 +6,15 @@ import { fileURLToPath } from "node:url";
 
 const helper = fileURLToPath(new URL("./wu-entries", import.meta.url));
 
-export function directoryEntries(directory: FileHandle, limit: number, signal?: AbortSignal) {
+export function directoryEntries(
+  directory: FileHandle,
+  limit: number,
+  signal?: AbortSignal,
+  helperPath = helper,
+) {
   signal?.throwIfAborted();
   return new Promise<{ entries: string[]; truncated: boolean }>((resolve, reject) => {
-    const child = spawn(helper, [String(limit)], {
+    const child = spawn(helperPath, [String(limit)], {
       cwd: "/",
       env: {},
       shell: false,
@@ -50,7 +55,10 @@ export function directoryEntries(directory: FileHandle, limit: number, signal?: 
       const entries = Buffer.concat(chunks).toString("utf8").split("\0");
       if (entries.pop() !== "" || entries.length > limit)
         return reject(Error("Invalid directory response"));
-      resolve({ entries, truncated: code === 2 });
+      const unknown = entries.some(
+        (entry) => entry[0] !== "d" && entry[0] !== "f" && entry[0] !== "-",
+      );
+      resolve({ entries, truncated: code === 2 || unknown });
     });
   });
 }

@@ -9,12 +9,14 @@ async function stream(
   session: CodingSession,
   prompt: string,
   abortFailed: Promise<never>,
+  lost: (error: Error) => void,
   write: (chunk: string) => Promise<void>,
 ) {
   const { watch } = session;
   let last = watch.value.entries.at(-1)?.id;
   let printed = "";
   let attempt = 1;
+  let stopped = false;
 
   function boundary() {
     const separator = printed ? "\n" : "";
@@ -86,18 +88,34 @@ async function stream(
     active = render(call.value);
     await active;
   });
+  void watch.closed.then((end) => {
+    if (stopped) return;
+    lost(
+      "error" in end
+        ? end.error instanceof Error
+          ? end.error
+          : Error(String(end.error))
+        : Error("Conversation watch " + end.kind),
+    );
+  });
   let answer: string;
   try {
     // If Durable cannot persist an abort, the provider may never return.
     // Let the owner close the harness and recover on the next open.
     answer = await Promise.race([session.send(prompt), abortFailed]);
   } finally {
+    stopped = true;
     // stop drops pending snapshots but doesn't join a running listener.
-    await watch.stop();
-    await active;
+    await watch.stop().catch(() => {});
+    await active.catch(() => {});
+    // Catch up committed deltas on success and failure alike, including when
+    // the observer dropped before delivering them.
+    await catchUp();
   }
-  await catchUp();
-  await write(append(answer) + "\n");
+  const incomplete = session.lastOutcome?.incomplete === true;
+  const terminator = printed || answer ? "\n" : "";
+  await write(append(answer) + terminator);
+  if (incomplete) throw Error("Reply stopped at the output limit; output is incomplete.");
 }
 
 export class PrintInterrupted extends Error {}
@@ -114,6 +132,7 @@ export async function print(
   session.ready();
   const abortFailed = Promise.withResolvers<never>();
   let failure: Error | undefined;
+  let outputFailed = false;
   let cancellation: Promise<void> | undefined;
   let release: (() => void) | undefined;
   function fail(error: Error) {
@@ -123,21 +142,28 @@ export async function print(
     cancellation = session.abort().catch((cause) => {
       const message = "Could not cancel work. Run wu -r to inspect the session.";
       failure =
-        error instanceof PrintInterrupted
+        error instanceof PrintInterrupted || failure instanceof PrintInterrupted
           ? new PrintInterrupted(message, { cause })
           : Error(message, { cause });
       abortFailed.reject(failure);
     });
   }
-  const closed = () => fail(Error("Output closed"));
+  const closed = () => {
+    outputFailed = true;
+    fail(Error("Output closed"));
+  };
   const interrupt = () => {
-    fail(new PrintInterrupted("Interrupted"));
+    outputFailed = true;
+    const interrupted = new PrintInterrupted("Interrupted");
+    if (!failure) fail(interrupted);
+    else failure = interrupted;
+    release?.();
     if (release) out.destroy();
   };
   // Pace the watch by completion, even when write() returns true: the kernel
   // can report a broken pipe asynchronously, including on the last newline.
   async function write(chunk: string) {
-    if (!chunk || failure) return;
+    if (!chunk || outputFailed) return;
     try {
       await new Promise<void>((resolve) => {
         release = resolve;
@@ -146,7 +172,9 @@ export async function print(
           // Node calls the write callback before emitting error, potentially
           // long after we've returned if _destroy is asynchronous.
           out.once("error", lateWriteError);
+          outputFailed = true;
           fail(err);
+          resolve();
         });
       });
     } catch (err) {
@@ -156,18 +184,22 @@ export async function print(
     }
   }
 
-  out.on("error", fail);
+  const failOutput = (error: Error) => {
+    outputFailed = true;
+    fail(error);
+  };
+  out.on("error", failOutput);
   out.on("close", closed);
   process.once("SIGINT", interrupt);
   try {
-    await stream(session, prompt, abortFailed.promise, write);
+    await stream(session, prompt, abortFailed.promise, fail, write);
   } catch (err) {
     if (!failure) throw err;
   } finally {
     await cancellation;
     process.off("SIGINT", interrupt);
     out.off("close", closed);
-    out.off("error", fail);
+    out.off("error", failOutput);
   }
   if (failure) throw failure;
 }

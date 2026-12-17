@@ -45,6 +45,7 @@ import {
   AssistantEntry,
   createRegistry,
   defineDoc,
+  defineEntry,
   defineExtension,
   GenerationTask,
   Harness,
@@ -53,6 +54,8 @@ import {
   type AgentState,
   type LiveState,
   type ConversationView,
+  type SubmissionId,
+  type TranscriptView,
 } from "@earendil-works/pi-durable";
 import { resolveHttpProxyUrlForTarget } from "@earendil-works/pi-ai/utils/node-http-proxy";
 import { loadSharedConfigFiles } from "@smithy/core/config";
@@ -102,6 +105,82 @@ const ProjectPinDoc = defineDoc({
   initial: (): ProjectPin => ({}),
   checkpointWhen: () => true,
 });
+
+type PendingPrompt = {
+  seq: number;
+  id: SubmissionId;
+  text: string;
+};
+type PendingPrompts = {
+  nextSeq: number;
+  prompts: PendingPrompt[];
+  withdrawn: SubmissionId[];
+};
+const PendingPromptsDoc = defineDoc({
+  kind: "wu.pending",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: (): PendingPrompts => ({ nextSeq: 1, prompts: [], withdrawn: [] }),
+  checkpointWhen: () => true,
+});
+
+type WithdrawnData = {
+  seq: number;
+  id: number;
+  text: string;
+  reason: string;
+  detail: string;
+};
+export type WithdrawnPrompt = {
+  seq: number;
+  id: SubmissionId;
+  text: string;
+  reason: string;
+  detail?: string;
+};
+export const WithdrawnEntry = defineEntry<WithdrawnData>("wu.withdrawn");
+
+export const withdrawn = (view: Pick<TranscriptView, "items">): WithdrawnPrompt[] => {
+  const prompts: WithdrawnPrompt[] = [];
+  for (const item of view.items) {
+    if (item.kind !== "entry" || !WithdrawnEntry.is(item.entry)) continue;
+    const data = item.entry.data;
+    prompts.push({
+      seq: data.seq,
+      id: data.id as SubmissionId,
+      text: data.text,
+      reason: data.reason,
+      ...(data.detail ? { detail: data.detail } : {}),
+    });
+  }
+  return prompts.sort((a, b) => a.seq - b.seq);
+};
+
+export class WithdrawnPromptError extends Error {
+  readonly withdrawn = true;
+  constructor(
+    readonly text: string,
+    readonly reason: string,
+    readonly detail?: string,
+  ) {
+    super(
+      `Withdrawn prompt (not sent): ${reason}${detail ? ": " + detail : ""}. Use /restore to put it back in the editor.`,
+    );
+    this.name = "WithdrawnPromptError";
+  }
+}
+
+function detailText(detail: unknown) {
+  if (detail === undefined) return undefined;
+  if (typeof detail === "string") return detail;
+  try {
+    return JSON.stringify(detail);
+  } catch {
+    return undefined;
+  }
+}
 
 const LEGACY_INSPECT =
   "This session predates checkout identity tracking, so it is inspect-only here. Start a new session to work in this directory.";
@@ -1156,18 +1235,48 @@ function compactionOverrideFor(model: Model<Api>): CompactionOverride | undefine
   return { reserveTokens, keepRecentTokens, backgroundTokens };
 }
 
-function modelSettings(model: ModelRef, selected: Model<Api> | undefined) {
-  const thinkingLevel = selected
+function modelSettings(
+  model: ModelRef,
+  selected: Model<Api> | undefined,
+  preferredThinking: ModelThinkingLevel | undefined,
+  notices: string[],
+) {
+  const levels = selected ? supportedThinkingLevels(selected) : [];
+  const fallback = selected
     ? defaultThinking(selected)
     : model.provider === "openai" && shortName(model.modelId) === defaultModel
       ? ("low" as const)
       : null;
-  return { model, thinkingLevel };
+  if (preferredThinking) {
+    if (levels.includes(preferredThinking)) return { model, thinkingLevel: preferredThinking };
+    notices.push(
+      `Preference thinking ${preferredThinking} is not supported by ${modelRefText(model)}; using ${thinkingText(fallback ?? undefined)}.`,
+    );
+  }
+  return { model, thinkingLevel: fallback };
 }
+
+export type SendOutcome = {
+  text: string;
+  stopReason?: string;
+  incomplete?: boolean;
+};
 
 export interface OpenSessionOptions {
   /** Applied under the writer lock to an idle reopened session. */
   override?: ModelRef;
+  /** Exact model refs allowed in the picker and bare-alias resolution. */
+  scope?: readonly ModelRef[];
+  /** Path shown in /session so the user knows where to edit preferences. */
+  preferencesPath?: string;
+  preferenceDefault?: ModelRef;
+  /** Initial new-session thinking preference; ignored on reopen. */
+  preferredThinking?: ModelThinkingLevel;
+  startupNotices?: readonly string[];
+  /** CLI fresh sessions may remove an untouched database on clean close. */
+  cleanupIfUntouched?: boolean;
+  /** Whether CLI launch model came from --model/WU_MODEL rather than preferences. */
+  userSelectedModel?: boolean;
 }
 
 class RestartInspectOnly extends Error {
@@ -1354,6 +1463,7 @@ async function openSessionAttempt(
   let unlock = () => {};
   let inspectionDir: string | undefined;
   let storageFile = file;
+  let createdFresh = false;
   if (!projectState.inspectOnly) {
     unlock = lockSession(file);
     try {
@@ -1361,6 +1471,7 @@ async function openSessionAttempt(
       const lockedIdentity = await projectIdentity(cwd);
       if (!openedIdentity || lockedIdentity !== openedIdentity) throw Error(CHANGED_OPENING);
       const lockedAccess = classifySession(file, lockedIdentity);
+      if (lockedAccess === "missing") createdFresh = true;
       if (
         lockedAccess === "legacy" ||
         lockedAccess === "checkout-changed" ||
@@ -1391,7 +1502,21 @@ async function openSessionAttempt(
       throw err;
     }
   }
-  const createdFresh = initialAccess === "missing";
+  let admittedInput = false;
+  let meaningfulConfig = Boolean(options.override);
+  if (createdFresh && model) {
+    const automaticPreference =
+      options.cleanupIfUntouched === true && options.userSelectedModel === false;
+    if (
+      !automaticPreference &&
+      !(
+        model.provider === "openai" &&
+        shortName(model.modelId) === defaultModel &&
+        (options.preferredThinking === undefined || options.preferredThinking === "low")
+      )
+    )
+      meaningfulConfig = true;
+  }
   let pinnedRoute: RoutePin | undefined;
   let unverifiedDispatchUsed = false;
   const sessionModels = guardedModels(models, (model, fingerprint, requirePin) => {
@@ -1462,6 +1587,7 @@ async function openSessionAttempt(
         ? CHECKOUT_UNAVAILABLE_INSPECT
         : CHANGED_INSPECT
     : undefined;
+  const creationNotices = [...(options.startupNotices ?? [])];
   try {
     let guardOpenCommits = !inspectOnly;
     let openWrites = 0;
@@ -1506,7 +1632,14 @@ async function openSessionAttempt(
         ? await harness.root(ctx)
         : await harness.root(
             ctx,
-            model ? { agent: { ...modelSettings(model, initial), cwd } } : undefined,
+            model
+              ? {
+                  agent: {
+                    ...modelSettings(model, initial, options.preferredThinking, creationNotices),
+                    cwd,
+                  },
+                }
+              : undefined,
           );
 
       if (!inspectOnly) {
@@ -1554,6 +1687,94 @@ async function openSessionAttempt(
         return (await harness.snapshot(AgentDoc, root.id, ctx)) ?? ({} as AgentState);
       }
 
+      async function pendingPrompts() {
+        return (
+          ((await harness.snapshot(PendingPromptsDoc, root.id, ctx)) as unknown as
+            | PendingPrompts
+            | undefined) ?? { nextSeq: 1, prompts: [], withdrawn: [] }
+        );
+      }
+
+      async function removePendingPrompt(id: SubmissionId) {
+        const current = await pendingPrompts();
+        if (!current.prompts.some((prompt) => prompt.id === id)) return;
+        await root.commit(async (tx) => {
+          const doc = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
+          doc.prompts = doc.prompts.filter((prompt) => prompt.id !== id);
+        }, ctx);
+      }
+
+      async function recordWithdrawnPrompt(prompt: PendingPrompt, reason: string, detail?: string) {
+        await root.commit(async (tx) => {
+          const pending = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
+          pending.prompts = pending.prompts.filter((item) => item.id !== prompt.id);
+          pending.withdrawn ??= [];
+          if (!pending.withdrawn.includes(prompt.id)) {
+            pending.withdrawn.push(prompt.id);
+            await tx.appendEntry(WithdrawnEntry, root.id, {
+              data: {
+                seq: prompt.seq,
+                id: prompt.id,
+                text: prompt.text,
+                reason,
+                detail: detail ?? "",
+              },
+            });
+          }
+        }, ctx);
+      }
+
+      async function reconcilePendingPrompts() {
+        if (inspectOnly) return;
+        const pending = await pendingPrompts();
+        if (!pending.prompts.length) return;
+        const keep: PendingPrompt[] = [];
+        const withdrawnPrompts: { prompt: PendingPrompt; reason: string; detail?: string }[] = [];
+        for (const prompt of pending.prompts) {
+          const submission = await harness.submission(prompt.id, ctx);
+          const record = submission ? await submission.status(ctx) : undefined;
+          if (!record) {
+            withdrawnPrompts.push({ prompt, reason: "missing" });
+            continue;
+          }
+          if (record.status === "done" || record.status === "placed") continue;
+          if (record.status === "unanswered") {
+            if (record.entry === undefined) {
+              const detail = detailText(record.detail);
+              withdrawnPrompts.push({
+                prompt,
+                reason: record.reason,
+                ...(detail ? { detail } : {}),
+              });
+            }
+            continue;
+          }
+          keep.push(prompt);
+        }
+        if (keep.length === pending.prompts.length && !withdrawnPrompts.length) return;
+        await root.commit(async (tx) => {
+          const pendingDoc = (await tx.doc(
+            PendingPromptsDoc,
+            root.id,
+          )) as unknown as PendingPrompts;
+          pendingDoc.prompts = keep;
+          pendingDoc.withdrawn ??= [];
+          for (const { prompt, reason, detail } of withdrawnPrompts) {
+            if (pendingDoc.withdrawn.includes(prompt.id)) continue;
+            pendingDoc.withdrawn.push(prompt.id);
+            await tx.appendEntry(WithdrawnEntry, root.id, {
+              data: {
+                seq: prompt.seq,
+                id: prompt.id,
+                text: prompt.text,
+                reason,
+                detail: detail ?? "",
+              },
+            });
+          }
+        }, ctx);
+      }
+
       async function readRoutePin(): Promise<RoutePin | undefined> {
         const value = await harness.snapshot(RoutePinDoc, root.id, ctx);
         if (!value) return undefined;
@@ -1577,7 +1798,8 @@ async function openSessionAttempt(
 
       pinnedRoute = await readRoutePin();
 
-      let startupNotice: string | undefined = inspectMessage;
+      let startupNotice: string | undefined =
+        [inspectMessage, ...creationNotices].filter(Boolean).join("\n") || undefined;
       if (options.override) {
         if (projectState.inspectOnly) throw Error(inspectMessage ?? LEGACY_INSPECT);
         const ref = options.override;
@@ -1609,6 +1831,7 @@ async function openSessionAttempt(
       }
       if (!inspectOnly && checkoutProblem()) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);
       guardOpenCommits = false;
+      await reconcilePendingPrompts();
       const watch = await root.watch(ctx);
 
       const recovery = await inspectRecovery(harness, root, live(watch.value));
@@ -1711,6 +1934,7 @@ async function openSessionAttempt(
           }
         }
         if (!changed) return;
+        meaningfulConfig = true;
         cancel?.check();
         assertInspectable();
         await root.commit(async (tx) => {
@@ -1853,7 +2077,7 @@ async function openSessionAttempt(
           );
       }
 
-      function admit<T>(action: () => Promise<T>, continuing = false) {
+      function admit<T>(action: (cancel: AdmissionCancel) => Promise<T>, continuing = false) {
         const ticket = generation;
         const cancelled = cancelGate.promise.then((): never => {
           throw Error("aborted");
@@ -1876,11 +2100,16 @@ async function openSessionAttempt(
           cancel.check();
           assertInspectable();
           cancel.check();
-          return action();
+          return action(cancel);
         });
       }
 
+      let lastOutcome: SendOutcome | undefined;
+
       return {
+        get lastOutcome() {
+          return lastOutcome;
+        },
         agent: () => ordered(() => root.agent(ctx)),
         id: basename(file, ".sqlite"),
         readOnly,
@@ -1888,6 +2117,9 @@ async function openSessionAttempt(
         root,
         watch,
         models,
+        modelScope: options.scope ?? [],
+        preferencesPath: options.preferencesPath,
+        preferenceDefault: options.preferenceDefault,
         warning,
         notice: startupNotice,
         get inspectOnly() {
@@ -1901,7 +2133,17 @@ async function openSessionAttempt(
         get queued() {
           return recovery.queued;
         },
-        resume: () => admit(async () => recovery.resume(), true),
+        resume: () =>
+          admit(async (cancel) => {
+            const check = () => {
+              cancel.check();
+              const problem = checkoutProblem();
+              if (problem) throw Error(problem);
+            };
+            check();
+            await recovery.resume(check);
+            check();
+          }, true),
         async compact() {
           const id = await admit(() => root.compact("", ctx));
           // Neither wait belongs on the admission queue: Escape must still reach Durable.
@@ -1918,7 +2160,27 @@ async function openSessionAttempt(
           // During a turn the summary is a queued write, not yet a transcript entry.
           const write = await harness.submission(submissionId, ctx);
           if (!write) throw Error("Missing compaction write");
-          const placed = await write.wait(ctx);
+          const placedPromise = write.wait(ctx);
+          placedPromise.catch(() => {});
+          const outcomePromise = await Promise.race([
+            placedPromise.then((placed) => ({ kind: "placed" as const, placed })),
+            harness.waitForIdle(ctx).then(async () => ({
+              kind: "idle" as const,
+              status: await write.status(ctx),
+            })),
+          ]);
+          if (outcomePromise.kind === "idle") {
+            if (outcomePromise.status.status === "queued") {
+              await harness.abortSubmission(submissionId, ctx);
+              throw Error(
+                "Compaction summary was not placed because the active turn failed; run /compact again.",
+              );
+            }
+            if (outcomePromise.status.status === "unanswered")
+              throw Error("Compaction not placed: " + outcomePromise.status.reason);
+          }
+          const placed =
+            outcomePromise.kind === "placed" ? outcomePromise.placed : await placedPromise;
           if (placed.status !== "done") throw Error("Compaction not placed: " + placed.reason);
           return "Compacted";
         },
@@ -1936,7 +2198,10 @@ async function openSessionAttempt(
           // Invalidate pending admissions immediately. A blocked authorize
           // callback must not delay cancellation of already-running work.
           invalidatePending();
-          return ordered(recovery.abort);
+          return ordered(async () => {
+            await recovery.abort();
+            await reconcilePendingPrompts();
+          });
         },
         settings() {
           return ordered(async () => {
@@ -1980,6 +2245,7 @@ async function openSessionAttempt(
               },
               ctx,
             );
+            meaningfulConfig = true;
             return {
               ref,
               selected,
@@ -2011,6 +2277,7 @@ async function openSessionAttempt(
             if (!next) return { thinkingLevel, levels, unsupported: arg };
             await assertMutable();
             await root.configure({ thinkingLevel: next }, ctx);
+            meaningfulConfig = true;
             return { thinkingLevel: next, levels };
           });
         },
@@ -2033,35 +2300,91 @@ async function openSessionAttempt(
               return { ref, selected, levels, thinkingLevel: state.thinkingLevel, unchanged: true };
             await assertMutable();
             await root.configure({ thinkingLevel: next }, ctx);
+            meaningfulConfig = true;
             return { ref, selected, levels, thinkingLevel: next, unchanged: false };
           });
         },
         async send(content: string, onAdmitted?: () => void) {
-          const submission = await admit(() => root.submit({ type: "input", content }, ctx));
+          let admittedPrompt: PendingPrompt | undefined;
+          const submissionId = await admit(async () => {
+            return await root.commit(async (tx) => {
+              const id = await root.admit(tx, { type: "input", content });
+              const doc = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
+              const prompt: PendingPrompt = { seq: doc.nextSeq++, id, text: content };
+              doc.prompts.push(prompt);
+              admittedPrompt = prompt;
+              return id;
+            }, ctx);
+          });
+          admittedInput = true;
+          const submission = await harness.submission(submissionId, ctx);
+          if (!submission) throw Error("Missing submission");
           onAdmitted?.();
           const result = await submission.wait(ctx);
-          if (result.status !== "done" || result.type !== "input") {
-            if (result.reason === "model_error" && result.detail === MODEL_UNAVAILABLE_DETAIL)
-              throw Error(
-                "Model unavailable for this account. Use /model REF in Wu, or --model REF for a new session or idle -c/-r resume.",
-              );
-            throw Error([result.reason, result.detail].filter(Boolean).join(": "));
+          if (result.status === "done" && result.type === "input") {
+            await removePendingPrompt(submissionId);
+            const answer = await root.commit((tx) => tx.entry(AssistantEntry, result.answer), ctx);
+            const message = answer?.model?.[0];
+            const text = message?.role === "assistant" ? textOf(message.content) : "";
+            const stopReason = message?.role === "assistant" ? message.stopReason : undefined;
+            lastOutcome = {
+              text,
+              ...(stopReason ? { stopReason } : {}),
+              ...(stopReason === "length" ? { incomplete: true } : {}),
+            };
+            return text;
           }
-          const answer = await root.commit((tx) => tx.entry(AssistantEntry, result.answer), ctx);
-          const message = answer?.model?.[0];
-          return message?.role === "assistant" ? textOf(message.content) : "";
+          if (result.type === "input" && result.entry === undefined) {
+            const detail = detailText(result.detail);
+            const prompt = admittedPrompt ?? {
+              seq: 0,
+              id: submissionId,
+              text: content,
+            };
+            if (!prompt.seq) {
+              const pending = await pendingPrompts();
+              prompt.seq = pending.nextSeq++;
+            }
+            await recordWithdrawnPrompt(prompt, result.reason, detail);
+            throw new WithdrawnPromptError(content, result.reason, detail);
+          }
+          await removePendingPrompt(submissionId);
+          if (result.reason === "model_error" && result.detail === MODEL_UNAVAILABLE_DETAIL)
+            throw Error(
+              "Model unavailable for this account. Use /model REF in Wu, or --model REF for a new session or idle -c/-r resume.",
+            );
+          throw Error([result.reason, result.detail].filter(Boolean).join(": "));
         },
         async close() {
           try {
             await watch.stop();
           } finally {
-            await harness
-              .close(ctx)
-              .finally(unlock)
-              .finally(async () => {
+            let closed = false;
+            try {
+              await harness.close(ctx);
+              closed = true;
+            } finally {
+              try {
+                // A fresh session closed without ever admitting input is just
+                // scaffolding. Remove its database while the writer lock is
+                // still held; keep the lock file in place (never unlink a lock).
+                if (
+                  closed &&
+                  options.cleanupIfUntouched &&
+                  createdFresh &&
+                  !admittedInput &&
+                  !meaningfulConfig &&
+                  !inspectionDir
+                ) {
+                  for (const suffix of ["", "-wal", "-shm"])
+                    await rm(file + suffix, { force: true }).catch(() => {});
+                }
+              } finally {
+                unlock();
                 if (inspectionDir)
                   await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
-              });
+              }
+            }
           }
         },
       };

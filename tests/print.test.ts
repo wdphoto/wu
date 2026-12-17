@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { join } from "node:path";
 import { Writable } from "node:stream";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -273,6 +274,125 @@ test("a slow destination holds the newline and print completion", { timeout: 300
     assert.equal(out.listenerCount("error"), 0);
   } finally {
     gate.release();
+    await session.close();
+  }
+});
+
+test("print reports an output-limit stop once and exits incomplete", async (t) => {
+  const { fake, open } = await fixture(t);
+  fake.setResponses([reply("partial answer", { stopReason: "length" })]);
+  const session = await open();
+  let text = "";
+  const out = new Writable({
+    write(chunk, _encoding, done) {
+      text += chunk;
+      done();
+    },
+  });
+  try {
+    await assert.rejects(print(session, "hi", out), /output limit.*incomplete/i);
+    assert.equal(text, "partial answer\n");
+    const entries = await session.root.entries({ order: "ascending" }, 50, undefined, ctx);
+    assert.equal(entries.items.filter((entry) => entry.kind === "pi.assistant").length, 1);
+  } finally {
+    await session.close();
+  }
+
+  const toolFixture = await fixture(t);
+  toolFixture.fake.setResponses([
+    reply([fauxToolCall("bash", { command: "touch length-marker" })], { stopReason: "length" }),
+  ]);
+  const toolSession = await toolFixture.open();
+  let toolText = "";
+  const toolOut = new Writable({
+    write(chunk, _encoding, done) {
+      toolText += chunk;
+      done();
+    },
+  });
+  try {
+    await assert.rejects(print(toolSession, "truncate", toolOut), /output limit.*incomplete/i);
+    assert.equal(toolText, "");
+    const { existsSync } = await import("node:fs");
+    assert.equal(existsSync(join(toolFixture.cwd, "length-marker")), false);
+  } finally {
+    await toolSession.close();
+  }
+});
+
+test("a lost print observer cancels a stalled provider and reports the observer error", {
+  timeout: 4000,
+}, async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  const started = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<{ kind: "listener_error"; error: Error }>();
+  let aborted = false;
+  fake.setResponses([
+    reply([{ type: "text", text: "first round" }, fauxToolCall("bash", { command: "true" })], {
+      stopReason: "toolUse",
+    }),
+    (_context, options) => {
+      started.resolve();
+      return new Promise<never>((_resolve, reject) => {
+        options?.signal?.addEventListener(
+          "abort",
+          () => {
+            aborted = true;
+            reject(Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+    },
+  ]);
+  t.mock.method(session.watch, "start", () => {});
+  Object.defineProperty(session.watch, "closed", {
+    configurable: true,
+    value: closed.promise,
+  });
+  let text = "";
+  const out = new Writable({
+    write(chunk, _encoding, done) {
+      text += chunk;
+      done();
+    },
+  });
+  try {
+    const printing = print(session, "hi", out);
+    await started.promise;
+    closed.resolve({ kind: "listener_error", error: Error("observer lost") });
+    await assert.rejects(printing, /observer lost/);
+    assert.equal(aborted, true);
+    assert.equal(text, "first round\n");
+  } finally {
+    await session.close();
+  }
+});
+
+test("print catch-up emits committed output when the observer never delivered and the turn fails", {
+  timeout: 4000,
+}, async (t) => {
+  const { fake, open } = await fixture(t);
+  fake.setResponses([
+    reply([{ type: "text", text: "first round" }, fauxToolCall("bash", { command: "true" })], {
+      stopReason: "toolUse",
+    }),
+    reply("", { stopReason: "error", errorMessage: "permanent failure" }),
+  ]);
+  const session = await open();
+  t.mock.method(session.watch, "start", () => {});
+  let text = "";
+  const out = new Writable({
+    write(chunk, _encoding, done) {
+      text += chunk;
+      done();
+    },
+  });
+  try {
+    await assert.rejects(print(session, "hi", out), /model_error|permanent|error/i);
+    assert.equal(text, "first round\n");
+  } finally {
     await session.close();
   }
 });

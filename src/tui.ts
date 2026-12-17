@@ -24,14 +24,21 @@ import { modelRefText, refOf, resolveModel, shortName } from "./names.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { supportedThinkingLevels } from "./thinking.js";
 import type { AuthInfo, ModelRef } from "./providers.js";
-import { type CodingSession, hasQueuedWrite, live, thinkingText } from "./session.js";
+import {
+  type CodingSession,
+  hasQueuedWrite,
+  live,
+  thinkingText,
+  withdrawn,
+  WithdrawnPromptError,
+} from "./session.js";
 import { isTheme, loadTheme, saveTheme, type Theme } from "./theme.js";
 import { clean, turnUsage } from "./transcript.js";
 import type { Tokometer } from "./tokometer.js";
 import { accent, dim, screen } from "./screen.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · /restore N · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
 
 export type AuthDescribe = (ref?: ModelRef) => AuthInfo | Promise<AuthInfo>;
 const defaultAuth: AuthDescribe = () => ({ route: "custom", configured: false });
@@ -329,9 +336,13 @@ async function edit(
         unavailable: true,
       });
     }
+    const scope = session.modelScope;
+    const allowed = scope.length ? new Set(scope.map(modelRefText)) : undefined;
     for (const model of models.getModels()) {
+      const key = modelRefText({ provider: model.provider, modelId: model.id });
+      if (allowed && !allowed.has(key)) continue;
       entries.push({
-        key: modelRefText({ provider: model.provider, modelId: model.id }),
+        key,
         provider: model.provider,
         modelId: model.id,
         model,
@@ -457,6 +468,15 @@ async function edit(
     return pickerAuthMeta.get(entry.provider) ?? "";
   }
 
+  function pickerRowMeta(entry: PickerEntry) {
+    const parts: string[] = [];
+    if (session.preferenceDefault && modelRefText(session.preferenceDefault) === entry.key)
+      parts.push("default");
+    const auth = pickerMetaFor(entry);
+    if (auth) parts.push(auth);
+    return parts.join(" · ");
+  }
+
   function pickerColumns(left: string, right: string, width: number) {
     const lw = visibleWidth(left);
     const rw = visibleWidth(right);
@@ -471,7 +491,7 @@ async function edit(
     pal = pickerPalette(colors),
   ) {
     const keyText = entry.unavailable ? `${entry.key} · unavailable · saved pin` : entry.key;
-    const metaText = clean(pickerMetaFor(entry));
+    const metaText = clean(pickerRowMeta(entry));
     const inner = Math.max(1, width - 2);
     const mark = selected ? "› " : "  ";
     const canvas = pickerCanvas(width, selected ? pal.selectedBg : pal.panelBg);
@@ -689,7 +709,8 @@ async function edit(
     const next = exitCommands.get(cmd);
     if (
       cmd.startsWith("/") &&
-      (extra || (arg && !["/fold", "/more", "/model", "/thinking", "/theme"].includes(cmd)))
+      (extra ||
+        (arg && !["/fold", "/more", "/restore", "/model", "/thinking", "/theme"].includes(cmd)))
     )
       throw Error("Unexpected argument. See /help.");
     if (next) {
@@ -722,6 +743,13 @@ async function edit(
           (auth.configured ? "credential configured" : "credentials not configured"),
         "Model: " + (state.ref ? modelRefText(state.ref) : "none"),
         "Thinking: " + thinkingText(state.thinkingLevel),
+        ...(session.preferencesPath ? ["Preferences: " + session.preferencesPath] : []),
+        ...(session.modelScope.length
+          ? ["Model scope: " + session.modelScope.length + " configured"]
+          : []),
+        ...(session.preferenceDefault
+          ? ["Preference default: " + modelRefText(session.preferenceDefault)]
+          : []),
       ].join("\n");
     } else if (cmd === "/more") {
       const index = positiveIndex(arg ?? "");
@@ -734,6 +762,14 @@ async function edit(
       const tool = tools[positiveIndex(arg ?? "") - 1];
       if (!tool) throw Error("Use /fold N with a displayed tool number.");
       if (!toggled.delete(tool.key)) toggled.add(tool.key);
+    } else if (cmd === "/restore") {
+      const index = positiveIndex(arg ?? "");
+      const item = withdrawn(view).find((prompt) => prompt.seq === index);
+      if (!item) throw Error("Use /restore N with a withdrawn prompt number.");
+      if (editor.getText())
+        throw Error("Draft not empty; clear it before restoring a withdrawn prompt.");
+      editor.setText(item.text);
+      note = "Restored withdrawn prompt #" + index + " to the editor (not sent).";
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
@@ -742,7 +778,7 @@ async function edit(
         openPicker();
       } else {
         try {
-          note = await modelSetNote(resolveModel(models, arg));
+          note = await modelSetNote(resolveModel(models, arg, session.modelScope));
         } catch (error) {
           if (error instanceof Error && error.message.startsWith("Unknown model: radius/")) {
             const auth = await authInfo({ provider: "radius", modelId: arg.slice(7) });
@@ -776,7 +812,11 @@ async function edit(
     const work = Promise.resolve()
       .then(action)
       .catch((err) => {
-        note = String(err);
+        if (err instanceof WithdrawnPromptError) {
+          // The durable transcript row identifies the withdrawn prompt and
+          // keeps the primary turn failure visible in the note.
+          if (!note) note = err.message;
+        } else note = String(err);
       })
       .finally(() => {
         running.delete(work);
@@ -812,6 +852,8 @@ async function edit(
         await session.send(text, () => {
           admitted = true;
         });
+        if (session.lastOutcome?.incomplete)
+          note = "Reply stopped at the output limit; output is incomplete.";
       } catch (error) {
         if (!admitted && ticket === revision && !editor.getText()) editor.setText(value);
         throw error;
