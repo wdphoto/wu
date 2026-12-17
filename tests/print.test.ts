@@ -15,14 +15,15 @@ const env = {
   NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
 };
 
-test("a nested error example is not an account rejection", async (t) => {
+test("a nested upstream error body is neither shown nor treated as an account rejection", async (t) => {
   const result = runCli(await workspace(t), ["-p", "hi"], { ...env, REJECT_MODEL: "nested" });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Invalid schema/);
+  assert.match(result.stderr, /Provider request failed/);
+  assert.doesNotMatch(result.stderr, /Invalid schema|invalid_request_error|model_not_found|\{/);
 });
 
 test("an account catalog rejection gives a model choice instead of raw JSON", async (t) => {
-  const result = runCli(await workspace(t), ["--model", "gpt-5.4", "-p", "hi"], {
+  const result = runCli(await workspace(t), ["--model", "openai/gpt-5.4", "-p", "hi"], {
     ...env,
     REJECT_MODEL: "1",
   });

@@ -63,6 +63,7 @@ const palettes = {
     ink: "232;231;231",
     muted: "173;172;172",
     accent: "255;221;51",
+    tag: "169;180;255",
     error: "255;147;136",
   },
   light: {
@@ -70,6 +71,7 @@ const palettes = {
     ink: "8;7;4",
     muted: "75;72;59",
     accent: "181;26;0",
+    tag: "62;77;170",
     error: "113;0;33",
   },
 };
@@ -82,7 +84,7 @@ export function paintLine(line: string, width: number, name: Theme) {
   const paper = `\x1b[48;2;${p.paper}m`;
   const base = paper + rgb(p.ink);
   // biome-ignore lint/suspicious/noControlCharactersInRegex: match only Wu's SGR codes.
-  const body = line.replace(/\x1b\[(0|2|22|31|36|39|49)?m/g, (_, code: string) => {
+  const body = line.replace(/\x1b\[(0|2|22|31|34|36|39|49)?m/g, (_, code: string) => {
     switch (code) {
       case "2":
         return rgb(p.muted);
@@ -90,6 +92,8 @@ export function paintLine(line: string, width: number, name: Theme) {
         return "\x1b[22m" + rgb(p.ink);
       case "31":
         return rgb(p.error);
+      case "34":
+        return rgb(p.tag);
       case "36":
         return rgb(p.accent);
       case "39":

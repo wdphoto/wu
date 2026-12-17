@@ -202,7 +202,7 @@ test("leaving a paused compaction in the terminal preserves it for review", asyn
     async (tty, expect) => {
       await expect("Interrupted work");
       tty.write("/session\r");
-      await expect("Auth route: Pi OAuth");
+      await expect("Auth route: not configured");
       tty.write("/instructions\r");
       await expect("AGENTS.md: missing");
       tty.write("/compact\r");
@@ -231,11 +231,11 @@ test("offline review precedes login; failed continuation leaves Escape available
       await expect("run the command once");
       await expect("Interrupted work");
       tty.write("/continue\r");
-      await expect("Invalid Pi auth.json");
+      await expect("Model unavailable: faux/faux-1. Use /model to choose another model.");
       tty.write("\x1b");
       await expect("aborted");
       tty.write("new request\r");
-      await expect("Invalid Pi auth.json");
+      await expect("Model unavailable: faux/faux-1. Use /model to choose another model.");
       tty.write(" again");
       await expect("new request again");
       tty.write("\x15/quit\r");

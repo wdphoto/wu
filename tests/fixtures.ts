@@ -24,7 +24,11 @@ export function fauxSession(
   tokensPerSecond?: number,
 ) {
   const models = createModels();
-  const fake = fauxProvider({ tokensPerSecond, models: [{ id: "faux-1", contextWindow }] });
+  const fake = fauxProvider({
+    api: "faux",
+    tokensPerSecond,
+    models: [{ id: "faux-1", contextWindow }],
+  });
   models.setProvider(fake.provider);
   const open = (authorize?: () => Promise<void>, readOnly = false) =>
     openSession(

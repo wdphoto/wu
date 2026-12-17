@@ -297,7 +297,7 @@ test("a broken new-session default does not mask pending recovery", {
   const cwd = await workspace(t);
   const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused", WU_MODEL: "bogus" };
   const run = (...args: string[]) => runCli(cwd, args, env);
-  assert.match(run("-p", "test").stderr, /Unknown OpenAI model/);
+  assert.match(run("-p", "test").stderr, /Unknown model/);
   const file = await withHome(cwd, async () => (await project(cwd)).fresh());
   await crash(cwd, file);
   assert.match(run("-c", "-p", "next").stderr, /Interrupted work/);

@@ -1,6 +1,6 @@
 # Wu
 
-Wu is a personal terminal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). It edits files, runs shell commands, and saves sessions locally. **Wu may be for the children but use at your own risk.**
+Wu is a personal terminal coding harness built on [Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). **Wu may be for the children but use at your own risk.**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/wu-dark.png">
@@ -16,18 +16,54 @@ wu                 # Start a session
 wu -c              # Continue the latest session
 wu -r              # Pick a saved session
 wu -p "question"   # Stream one answer to stdout
-wu --model luna    # Choose the newest local Luna or pass an exact OpenAI model ID
+wu --model REF     # Choose an exact provider/modelId or an unambiguous alias
 wu --read-only     # Read project text only (supported macOS systems)
 wu -v              # Show the version
 ```
 
 Ctrl+P and Ctrl+N browse recent prompts in this conversation. Move past the newest prompt to restore your draft and cursor.
 
+`/model` opens the in-pane model picker; `/model provider/modelId` switches models (exact IDs may contain `/`, `:`, or spaces), and `/thinking [level]` sets or inspects thinking. Ctrl+L also opens the picker and Shift+Tab cycles thinking levels; Ctrl+P/N still browse prompt history. The default is `openai/luna` with `low` thinking when available; other models start with no Wu thinking override (`no override`, distinct from explicit `off`). Switching models keeps a requested level only when the new model supports it; otherwise Wu resets to the new model's default with a note. Unsupported levels are rejected before sending, never silently clamped upward.
+
+An explicit `--model` overrides a saved model only for the initial idle `-c` or `-r`; interactive `/resume` opens a saved session without rewriting its pin, and `/new` still uses the launch model as its seed. `WU_MODEL` seeds new sessions only. Saved sessions keep exact model refs and are never rewritten to later alias generations.
+
+Auth is read read-only from Pi; Wu never writes Pi configuration. Stale or expired logins are renewed in Pi. OpenAI uses Pi OAuth unless you explicitly set `WU_AUTH=api-key` with `OPENAI_API_KEY`; it never falls back silently. Switching providers while idle sends retained conversation context to the new provider on the next request.
+
+Trusted static user-level `models.json` entries add compatible endpoints. They support `openai-completions`, `openai-responses`, `anthropic-messages` and `google-generative-ai`, need an `apiKey` or authorization header, and accept `$VAR` or `${VAR}` credential references. `!command`, project-relative `PI_CODING_AGENT_DIR`, and project config are rejected. Compatible models need at least an 8k context window for tool use and compaction. Example:
+
+```json
+{
+  "providers": {
+    "local": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "api": "openai-completions",
+      "apiKey": "$LOCAL_API_KEY",
+      "models": [
+        {
+          "id": "model",
+          "contextWindow": 8192,
+          "maxTokens": 1024,
+          "reasoning": true,
+          "thinkingLevelMap": { "high": "high" },
+          "compat": { "thinkingFormat": "string-thinking" }
+        }
+      ]
+    }
+  }
+}
+```
+
+Radius refreshes its account catalog at startup. If refresh fails or times out, Wu keeps the last/bundled catalog and can show a targeted retry or Pi login hint for an unknown Radius model. A configured credential or catalog row does not prove account access; auth status reports credential configuration, not live account usability.
+
+Amazon Bedrock routes whose credential exchange is delegated (for example `credential_process`, SSO/login, assume-role or ECS metadata), and routes resolved by the AWS SDK's ambient endpoint chain, are treated as unverified: Wu permits one model dispatch per idle prompt, may run a tool before refusing a follow-up request in that turn, and refuses `/continue` for interrupted work on those routes. Inspect and discard with Esc before starting a new prompt. Interrupted sessions from older Wu versions without a route pin follow the same discard rule.
+
+Verified Bedrock routes assume the process environment stays stable during a request. Wu snapshots populated fixed credentials and endpoint choices for its check and outgoing request, but the pinned AWS adapter/SDK can reread process-backed endpoint or auth inputs if the environment changes after the dispatch check; Wu does not rewrite process-global environment to force a snapshot.
+
 Use `/theme dark` for Wax or `/theme light` for Paper in a truecolor terminal. Wu remembers your choice. `/theme terminal` restores the default terminal colors.
 
 In Wu: `/help` lists commands, `/session` shows session details, `/usage` shows token counts, and `/quit` exits.
 
-`--read-only` offers `read` for UTF-8 files up to 50 KiB (including `AGENTS.md`), `find` for filename substrings and `grep` for case-sensitive literal text. Use relative ASCII paths. Links, hidden paths and common credential and session filenames are excluded. Wu refuses this mode without macOS kernel path confinement. It isn't a sandbox or a secret scanner: allowed text can reach OpenAI, and Wu still saves sessions. Use the flag again with `-c` or `-r` to see read-only history.
+`--read-only` offers `read` for UTF-8 files up to 50 KiB (including `AGENTS.md`), `find` for filename substrings and `grep` for case-sensitive literal text. Use relative ASCII paths. Links, hidden paths and common credential and session filenames are excluded. Wu refuses this mode without macOS kernel path confinement. It isn't a sandbox or a secret scanner: allowed text can reach the selected model provider, and Wu still saves sessions. Use the flag again with `-c` or `-r` to see read-only history.
 
 On macOS, building with Apple Command Line Tools enables both searches. `grep` reports paths and line numbers, not excerpts. It checks up to 128 files within a 1 MiB read budget and skips binary files. Both searches skip common dependency and build directories, not arbitrary `.gitignore` rules. An empty `find` query lists files. Search stops at 4,096 entries, 64 directories, 12 levels, 100 results or 16 KB of output and flags partial results.
 
@@ -37,4 +73,4 @@ On macOS, building with Apple Command Line Tools enables both searches. `grep` r
 - **Tested on:** macOS 27.2.1 (Apple Silicon) with Node.js 26.15.0
 - **Other platforms:** Linux with Bash is expected to work but untested. Native Windows is unsupported.
 - **Development:** npm 11.21.3, TypeScript 7.0.2, Biome 2.6.11
-- **[Dependencies](package.json):** `chord`, `pi-ai`, `pi-durable`, `pi-tui` (all `@earendil-works` 1.10.0)
+- **[Dependencies](package.json):** `chord`, `pi-ai`, `pi-durable`, `pi-tui` (all `@earendil-works` 1.10.0) and `@smithy/core` 3.42.1

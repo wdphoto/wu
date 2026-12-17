@@ -10,6 +10,7 @@ import { project } from "../dist/storage.js";
 const script = join(import.meta.dirname, "interactive.ts");
 const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };
 const leave = "\x1b[?2004l";
+const pause = (ms = 80) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 test("new sessions default to Luna low without requiring a login", async (t) => {
   await runTerminal(await workspace(t), cli, {}, async (tty, expect) => {
@@ -30,21 +31,21 @@ test("short names resolve for new sessions and changes without migrating a saved
       await expect("astra");
       tty.write("/session\r");
       await expect("Model: openai/gpt-6.3-astra");
-      tty.write("/model sol\r");
-      await expect("Model set: gpt-6.2-sol");
-      tty.write("/model gpt-6-sol\r");
-      await expect("Model set: gpt-6-sol");
+      tty.write("/model openai/sol\r");
+      await expect("Model set: openai/gpt-6.2-sol");
+      tty.write("/model openai/gpt-6-sol\r");
+      await expect("Model set: openai/gpt-6-sol");
       tty.write("Save the pin.\r");
       await expect("Hello");
       tty.write("/quit\r");
       await expect(leave);
     },
-    ["--model", "astra"],
+    ["--model", "openai/astra"],
   );
   await runTerminal(
     cwd,
     cli,
-    { WU_MODEL: "luna" },
+    { WU_MODEL: "openai/luna" },
     async (tty, expect) => {
       await expect("sol");
       tty.write("/session\r");
@@ -56,31 +57,37 @@ test("short names resolve for new sessions and changes without migrating a saved
   );
 });
 test("model choices describe local support without proving access or switching", async (t) => {
-  await runTerminal(await workspace(t), cli, { WU_MODEL: "gpt-5-pro" }, async (tty, expect) => {
-    await expect("gpt-5-pro");
-    tty.write("/model\r");
-    await expect("Local OpenAI catalog");
-    await expect("access not checked");
-    await expect("Selected: gpt-5-pro");
-    await expect("Thinking options: high");
-    await expect("luna");
-    tty.write("/thinking low\r");
-    await expect("Unsupported level: low. Thinking options: high");
-    tty.write("/session\r");
-    await expect("Model: openai/gpt-5-pro");
-    await expect("Thinking: no Wu level requested");
-    tty.write("/model gpt-4.1\r");
-    await expect("Model set: gpt-4.1");
-    await expect("access not checked");
-    await expect("Thinking options: off");
-    tty.write("/model gpt-5.4\r");
-    await expect("Model set: gpt-5.4");
-    tty.write("/session\r");
-    await expect("Model: openai/gpt-5.4");
-    await expect("Thinking: no Wu level requested");
-    tty.write("/quit\r");
-    await expect(leave);
-  });
+  await runTerminal(
+    await workspace(t),
+    cli,
+    { WU_MODEL: "openai/gpt-5-pro" },
+    async (tty, expect) => {
+      await expect("gpt-5-pro");
+      tty.write("/model\r");
+      await expect("Model picker");
+      await expect("filter ›");
+      await expect("openai/gpt-5-pro");
+      await expect("thinking: high");
+      tty.write("\x1b");
+      await pause();
+      tty.write("/thinking low\r");
+      await expect("Unsupported level: low. Thinking options: high");
+      tty.write("/session\r");
+      await expect("Model: openai/gpt-5-pro");
+      await expect("Thinking: no override");
+      tty.write("/model openai/gpt-4.1\r");
+      await expect("Model set: openai/gpt-4.1");
+      await expect("access not checked");
+      await expect("Thinking options: off");
+      tty.write("/model openai/gpt-5.4\r");
+      await expect("Model set: openai/gpt-5.4");
+      tty.write("/session\r");
+      await expect("Model: openai/gpt-5.4");
+      await expect("Thinking: no override");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
 });
 
 test("an unavailable account model leaves the editor ready to switch to Luna", async (t) => {
@@ -90,19 +97,19 @@ test("an unavailable account model leaves the editor ready to switch to Luna", a
     {
       ...env,
       NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
-      WU_MODEL: "gpt-5.4",
+      WU_MODEL: "openai/gpt-5.4",
       REJECT_MODEL: "1",
     },
     async (tty, expect) => {
       await expect("gpt-5.4");
       tty.write("hello\r");
       await expect("Model unavailable for this account");
-      await expect("/model ID");
+      await expect("/model REF");
       tty.write("/help\r");
       await expect("model_error");
       await expect("/new");
-      tty.write("/model gpt-6-luna\r");
-      await expect("Model set: gpt-6-luna");
+      tty.write("/model openai/gpt-6-luna\r");
+      await expect("Model set: openai/gpt-6-luna");
       tty.write("/quit\r");
       await expect(leave);
     },
@@ -113,7 +120,7 @@ test("an explicit model wins over WU_MODEL and saved thinking survives -c", asyn
   const cwd = await workspace(t);
   const settings = {
     ...env,
-    WU_MODEL: "gpt-4.1",
+    WU_MODEL: "openai/gpt-4.1",
     NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
   };
   await runTerminal(
@@ -129,7 +136,7 @@ test("an explicit model wins over WU_MODEL and saved thinking survives -c", asyn
       tty.write("/quit\r");
       await expect(leave);
     },
-    ["--model", "gpt-5.4"],
+    ["--model", "openai/gpt-5.4"],
   );
   await runTerminal(
     cwd,
@@ -381,12 +388,14 @@ test("a retired saved model can be replaced without quitting", async (t) => {
       tty.write("/thinking\r");
       await expect("Error: Model unavailable");
       tty.write("/model\r");
-      await expect("retired-model");
+      await expect("Model picker");
+      await expect("openai/retired-model · unavailable · saved pin");
       await expect("not in catalog");
-      await expect("gpt-5.4");
+      tty.write("\x1b");
+      await pause();
       tty.write("/session\r");
       await expect("retired-model");
-      tty.write("/model gpt-5.4\r");
+      tty.write("/model openai/gpt-5.4\r");
       await expect("Model set");
       tty.write("/thinking\r");
       await expect("high");
