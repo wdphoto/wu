@@ -12,15 +12,18 @@ import {
   truncateToWidth,
   sliceByColumn,
   visibleWidth,
-  SelectList,
-  matchesKey,
   Markdown,
   ProcessTerminal,
   Text,
   TuiMainScreen,
   Container,
+  SelectList,
+  matchesKey,
+  type AutocompleteProvider,
 } from "@earendil-works/pi-tui";
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
+import manifest from "../package.json" with { type: "json" };
+import { createCompletionProvider } from "./completion.js";
 import { paintLine, type Theme } from "./theme.js";
 import { rows, clean } from "./transcript.js";
 
@@ -103,11 +106,13 @@ const theme = {
 
 const commands = Object.entries({
   "/context": "Explain context estimate",
+  "/copy": "Copy last answer",
   "/compact": "Summarize context",
   "/continue": "Resume interrupted work",
   "/earlier": "Load older messages",
   "/fold": "Toggle tool N",
   "/help": "Show commands",
+  "/hotkeys": "Show keys",
   "/instructions": "Show project instructions",
   "/model": "Choose model",
   "/more": "Page tool output",
@@ -128,17 +133,72 @@ const selectList = {
   noMatch: dim,
 };
 
-// Keep selection synchronous: a whole prefix and Enter can arrive in one read.
-// Pi still owns editing, including undo, paste, history and cursor movement.
+// Keep Wu's compact menu synchronous and above the editor; file suggestions
+// come from the bounded provider asynchronously and are inserted as path text.
 export class CommandEditor extends Editor {
   menu?: SelectList;
   pickerOpen?: () => boolean;
   pickerLines?: (width: number, available: number) => string[] | undefined;
+  private menuKind: "commands" | "files" = "commands";
+  private menuPrefix = "";
+  private menuAbort?: AbortController;
+  private menuToken = 0;
+
+  constructor(
+    tui: ConstructorParameters<typeof Editor>[0],
+    theme: ConstructorParameters<typeof Editor>[1],
+    options: ConstructorParameters<typeof Editor>[2],
+    private readonly files: AutocompleteProvider,
+  ) {
+    super(tui, theme, options);
+  }
+
+  private cancelMenuRequest() {
+    this.menuToken++;
+    this.menuAbort?.abort();
+    this.menuAbort = undefined;
+  }
+
+  dismissMenu() {
+    this.cancelMenuRequest();
+    this.menu = undefined;
+  }
+
+  private requestFiles(lines: string[], cursorLine: number, cursorCol: number, force: boolean) {
+    this.cancelMenuRequest();
+    this.menu = undefined;
+    if (!this.files) return;
+    const token = ++this.menuToken;
+    const controller = new AbortController();
+    this.menuAbort = controller;
+    void this.files
+      .getSuggestions(lines, cursorLine, cursorCol, { signal: controller.signal, force })
+      .then((suggestions) => {
+        if (token !== this.menuToken) return;
+        this.menuAbort = undefined;
+        if (!suggestions?.items.length) {
+          this.menu = undefined;
+          this.tui.requestRender();
+          return;
+        }
+        this.menuKind = "files";
+        this.menuPrefix = suggestions.prefix;
+        this.menu = new SelectList(
+          suggestions.items.map((item) => ({ value: item.value, label: item.label })),
+          5,
+          selectList,
+        );
+        this.tui.requestRender();
+      })
+      .catch(() => {
+        if (token === this.menuToken) this.menuAbort = undefined;
+      });
+  }
 
   override handleInput(data: string) {
     if (this.menu) {
       if (matchesKey(data, "escape")) {
-        this.menu = undefined;
+        this.dismissMenu();
         return;
       }
       if (matchesKey(data, "up") || matchesKey(data, "down")) {
@@ -147,20 +207,39 @@ export class CommandEditor extends Editor {
       }
       if (matchesKey(data, "tab") || matchesKey(data, "enter")) {
         const item = this.menu.getSelectedItem();
-        this.menu = undefined;
-        if (item) this.insertTextAtCursor(item.value.slice(this.getText().length));
+        const kind = this.menuKind;
+        const prefix = this.menuPrefix;
+        this.dismissMenu();
+        if (!item) return;
+        if (kind === "commands") this.insertTextAtCursor(item.value.slice(this.getText().length));
+        else {
+          const lines = this.getLines();
+          const cursor = this.getCursor();
+          const result = this.files.applyCompletion(lines, cursor.line, cursor.col, item, prefix);
+          this.setText(result.lines.join("\n"));
+        }
         return;
       }
     }
     const before = this.getText();
     super.handleInput(data);
     const text = this.getText();
-    if (this.getCursor().col !== text.length) this.menu = undefined;
-    else if (before !== text || matchesKey(data, "tab")) {
-      const items = text.startsWith("/")
-        ? commands.filter((c) => c.value.startsWith(text) && c.value !== text)
-        : [];
+    const cursor = this.getCursor();
+    if (cursor.col !== (text.split("\n")[cursor.line] ?? "").length) {
+      this.dismissMenu();
+      return;
+    }
+    if (text.startsWith("/") && !text.includes(" ") && !text.includes("\n")) {
+      this.cancelMenuRequest();
+      const items = commands.filter((c) => c.value.startsWith(text) && c.value !== text);
+      this.menuKind = "commands";
+      this.menuPrefix = text;
       this.menu = items.length ? new SelectList(items, 5, selectList) : undefined;
+      return;
+    }
+    if (before !== text || matchesKey(data, "tab")) {
+      const lines = text.split("\n");
+      this.requestFiles(lines, cursor.line, cursor.col, matchesKey(data, "tab"));
     }
   }
 
@@ -171,7 +250,6 @@ export class CommandEditor extends Editor {
     }
     if (!this.menu) return [];
     if (available < 1) {
-      // Never let an invisible selection intercept Enter.
       this.menu = undefined;
       return [];
     }
@@ -179,6 +257,18 @@ export class CommandEditor extends Editor {
     if (lines.length <= available) return lines;
     const selected = this.menu.getSelectedItem();
     return selected ? new SelectList([selected], 1, selectList).render(width) : [];
+  }
+}
+
+class Intro implements Component {
+  lines: string[] = [];
+  compactLines: string[] = [];
+  compact = false;
+  invalidate() {}
+  render(width: number) {
+    return (this.compact ? this.compactLines : this.lines).map((line) =>
+      truncateToWidth(line, Math.max(0, width)),
+    );
   }
 }
 
@@ -323,6 +413,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
 
     override render(width: number): readonly string[] {
       const height = this.terminal.rows;
+      intro.compact = width < 48 || height <= 10;
       const history = top.render(width);
       const resized = width !== this.lastWidth || height !== this.lastHeight;
       const note = message.render(width);
@@ -389,7 +480,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       if (changed || resized || priorRows !== this.frameRows) {
         pinned.clear();
         let hidden = this.frameRows - height;
-        if (hidden > 0) hidden -= title.render(width).length;
+        if (hidden > 0) hidden -= intro.render(width).length;
         for (const child of body.children) {
           if (hidden <= 0) break;
           const run = runs.get(child);
@@ -495,15 +586,17 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     git?.kill("SIGKILL");
     git = undefined;
   }
-  const editor = new CommandEditor(ui, {
-    borderColor: dim,
-    selectList,
-  });
+  const editor = new CommandEditor(
+    ui,
+    { borderColor: dim, selectList },
+    undefined,
+    createCompletionProvider(session.cwd, session.readOnly, []),
+  );
   const top = new Container();
-  const title = new Text(bold("wu") + dim("  " + clean(process.cwd())), 1, 0);
+  const intro = new Intro();
   const pinned = new Map<string, number>();
   const runs = new WeakMap<Component, { key: string; length: number }>();
-  top.addChild(title);
+  top.addChild(intro);
   top.addChild(body);
   ui.addChild(top);
   ui.addChild(message);
@@ -511,6 +604,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   ui.addChild(status);
   ui.setFocus(editor);
 
+  let sessionState: string | undefined;
   function render(
     view: TranscriptView,
     note: string | { kind: "context" },
@@ -518,8 +612,35 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     toggled: Set<string>,
     offsets: Map<string, number>,
     selected: Theme = "terminal",
+    showThinking = false,
   ) {
     colors = selected;
+    sessionState ??= session.recovery
+      ? "interrupted session"
+      : view.items.some((item) => item.kind === "entry")
+        ? "resumed session"
+        : "new session";
+    const mode = session.readOnly ? "read-only" : "coding";
+    const instructions =
+      session.instructionStatus === "loaded"
+        ? "AGENTS.md loaded"
+        : session.instructionStatus === "missing"
+          ? "AGENTS.md missing"
+          : session.instructionStatus === "empty"
+            ? "AGENTS.md empty"
+            : session.instructionStatus === "unreadable"
+              ? "AGENTS.md unreadable"
+              : "AGENTS.md " + session.instructionStatus;
+    const shortPath = directory(session.cwd).replace(/\/$/, "") || "/";
+    intro.lines = [
+      bold("👐 " + manifest.version),
+      dim("/help · /continue · /resume · Esc interrupt · /quit"),
+      dim(shortPath + " · " + sessionState + " · " + mode + " · " + instructions),
+    ];
+    intro.compactLines = [
+      bold("👐 " + manifest.version) + dim(" · " + sessionState + " · " + mode),
+      dim("/help /continue /resume Esc /quit"),
+    ];
     const toolColor = colors === "terminal" ? dim : accent;
     body.clear();
     const { tools, blocks, usage: measured, compaction } = rows(view);
@@ -573,6 +694,17 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
           }
           offset += length;
         }
+      } else if (row.kind === "thinking") {
+        const count = row.text.split("\n").length;
+        body.addChild(
+          new Text(
+            showThinking
+              ? dim(row.text)
+              : dim(`› thinking (${count} ${count === 1 ? "line" : "lines"})`),
+            showThinking ? 2 : 1,
+            0,
+          ),
+        );
       } else
         body.addChild(
           new Text(

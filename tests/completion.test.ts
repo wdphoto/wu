@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { createCompletionProvider } from "../dist/completion.js";
+import { workspace } from "./fixtures.ts";
+
+test("completion stays bounded to the checkout and disabled for files in read-only", async (t) => {
+  const home = await workspace(t);
+  const cwd = join(home, "project");
+  await mkdir(join(cwd, "src"), { recursive: true });
+  await writeFile(join(cwd, "sample.txt"), "hello");
+  await writeFile(join(cwd, "src", "greeting.js"), "export const greeting = 1;\n");
+  await writeFile(join(home, "outside.txt"), "outside");
+
+  const commands = [{ value: "/context", label: "/context  Explain context estimate" }];
+  const provider = createCompletionProvider(cwd, false, commands);
+  const signal = new AbortController().signal;
+
+  const slash = await provider.getSuggestions(["/co"], 0, 3, { signal, force: false });
+  assert.deepEqual(
+    slash?.items.map((item) => item.value),
+    ["/context"],
+  );
+
+  const at = await provider.getSuggestions(["Read @sam"], 0, 9, { signal, force: false });
+  assert.ok(at);
+  const first = at.items[0];
+  assert.ok(first);
+  assert.equal(first.label, "sample.txt");
+  const inserted = provider.applyCompletion(["Read @sam"], 0, 9, first, at.prefix);
+  assert.equal(inserted.lines[0], "Read @sample.txt ");
+  assert.equal(inserted.cursorCol, 17);
+
+  const path = await provider.getSuggestions(["Read src/gr"], 0, 11, { signal, force: true });
+  assert.ok(path);
+  assert.equal(path.items[0]?.label, "src/greeting.js");
+
+  for (const text of [
+    "Read @../outside",
+    "Read @/etc/passwd",
+    "Read @~/outside",
+    "Read ../outside",
+  ]) {
+    const result = await provider.getSuggestions([text], 0, text.length, { signal, force: true });
+    assert.equal(result, null, text);
+  }
+
+  const readOnly = createCompletionProvider(cwd, true, commands);
+  const slashOnly = await readOnly.getSuggestions(["/co"], 0, 3, { signal, force: false });
+  assert.deepEqual(
+    slashOnly?.items.map((item) => item.value),
+    ["/context"],
+  );
+  assert.equal(await readOnly.getSuggestions(["Read @sam"], 0, 9, { signal, force: false }), null);
+  assert.equal(
+    await readOnly.getSuggestions(["Read src/gr"], 0, 11, { signal, force: true }),
+    null,
+  );
+});

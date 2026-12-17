@@ -36,9 +36,13 @@ import { isTheme, loadTheme, saveTheme, type Theme } from "./theme.js";
 import { clean, turnUsage } from "./transcript.js";
 import type { Tokometer } from "./tokometer.js";
 import { accent, dim, screen } from "./screen.js";
+import { copyToClipboard } from "./clipboard.js";
+import { editInExternalEditor } from "./external-editor.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · /restore N · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · /restore N · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+const hotkeys =
+  "Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
 export type AuthDescribe = (ref?: ModelRef) => AuthInfo | Promise<AuthInfo>;
 const defaultAuth: AuthDescribe = () => ({ route: "custom", configured: false });
@@ -55,9 +59,14 @@ const exitCommands = new Map<string, Exit>([
   ["/resume", "resume"],
 ]);
 
+export type InteractiveOptions = {
+  clipboard?: (text: string) => Promise<void>;
+};
+
 export async function interactive(
   session: CodingSession,
   authInfo: AuthDescribe = defaultAuth,
+  options: InteractiveOptions = {},
 ): Promise<Exit> {
   const exit = Promise.withResolvers<Exit>();
   let shuttingDown = false;
@@ -74,7 +83,7 @@ export async function interactive(
   try {
     let next: Exit;
     try {
-      next = await edit(session, exit, authInfo);
+      next = await edit(session, exit, authInfo, options);
     } finally {
       await session.close();
     }
@@ -225,6 +234,7 @@ async function edit(
   session: CodingSession,
   exit: PromiseWithResolvers<Exit>,
   authInfo: AuthDescribe,
+  options: InteractiveOptions,
 ) {
   const { root, watch, models } = session;
   const transcript = new ConversationTranscript((query, limit, context) =>
@@ -233,6 +243,7 @@ async function edit(
   let view = transcript.merge(watch.value);
   let note: string | { kind: "context" } = session.notice ?? "",
     expandAll = false;
+  let showThinking = false;
   let colors = loadTheme();
   const toggled = new Set<string>();
   const running = new Set<Promise<void>>();
@@ -247,6 +258,45 @@ async function edit(
   } = screen(session, exit.reject);
   function remember(text: string) {
     if (!text.trimStart().startsWith("/") && clean(text) === text) editor.addToHistory(text);
+  }
+  function lastReplyText() {
+    for (let i = view.items.length - 1; i >= 0; i--) {
+      const item = view.items[i];
+      if (item?.kind !== "entry") break;
+      if (AssistantEntry.is(item.entry)) {
+        const message = item.entry.model?.[0];
+        if (message?.role !== "assistant") return undefined;
+        const text = message.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n\n")
+          .trim();
+        return text || undefined;
+      }
+      if (UserEntry.is(item.entry)) break;
+    }
+    return undefined;
+  }
+  async function copyReply() {
+    const text = lastReplyText();
+    if (!text) throw Error("No committed reply to copy.");
+    await (options.clipboard ?? copyToClipboard)(text);
+    note = "Copied last answer";
+  }
+  async function openExternalEditor() {
+    const expanded = editor.getExpandedText();
+    ui.stop();
+    try {
+      const result = await editInExternalEditor(expanded);
+      if (result.status === "complete") {
+        editor.setText(result.content);
+        note = "Draft updated from external editor.";
+      } else note = result.message;
+    } finally {
+      ui.start();
+      render();
+      ui.requestRender(true);
+    }
   }
   // Seed once. Replaying updates or /earlier would reorder Pi's history mid-draft.
   for (const item of view.items) {
@@ -264,7 +314,7 @@ async function edit(
   function render() {
     if (stopped) return;
     try {
-      tools = paint(view, note, expandAll, toggled, offsets, colors);
+      tools = paint(view, note, expandAll, toggled, offsets, colors, showThinking);
     } catch (error) {
       exit.reject(error);
     }
@@ -375,7 +425,7 @@ async function edit(
   }
 
   function openPicker() {
-    editor.menu = undefined;
+    editor.dismissMenu();
     const current = currentRef();
     const all = pickerCatalog(current);
     picker = { query: "", all, entries: all, index: 0 };
@@ -728,6 +778,8 @@ async function edit(
       }
       note = "Theme: " + colors + " · /theme dark | light | terminal";
     } else if (cmd === "/help") note = help;
+    else if (cmd === "/hotkeys") note = hotkeys;
+    else if (cmd === "/copy") await copyReply();
     else if (cmd === "/instructions")
       note = `\nAGENTS.md: ${session.instructionStatus} at open\nLaunch directory only: ${session.cwd}`;
     else if (cmd === "/context") note = { kind: "context" };
@@ -872,6 +924,9 @@ async function edit(
         matchesKey(data, "ctrl+c") ||
         matchesKey(data, "escape") ||
         matchesKey(data, "ctrl+l") ||
+        matchesKey(data, "ctrl+t") ||
+        matchesKey(data, "ctrl+x") ||
+        matchesKey(data, "ctrl+g") ||
         matchesKey(data, "shift+tab") ||
         matchesKey(data, "enter"))
     )
@@ -889,6 +944,20 @@ async function edit(
     }
     if (matchesKey(data, "shift+tab")) {
       cycleThinking();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+x")) {
+      run(copyReply);
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+g")) {
+      run(openExternalEditor);
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+t")) {
+      showThinking = !showThinking;
+      note = "Thinking: " + (showThinking ? "visible" : "collapsed");
+      render();
       return { consume: true };
     }
     if (matchesKey(data, "escape") && editor.menu) return;

@@ -2,7 +2,13 @@
 import assert from "node:assert/strict";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { once } from "node:events";
-import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { writeFile } from "node:fs/promises";
+import {
+  fauxAssistantMessage as reply,
+  fauxText,
+  fauxThinking,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
 import { Markdown } from "@earendil-works/pi-tui";
 import { interactive } from "../dist/tui.js";
 import { fauxSession } from "./fixtures.ts";
@@ -90,6 +96,9 @@ const session = await open(
       }
     : undefined,
 );
+if (process.env.COPY_TEST === "1") fake.setResponses([reply("copy me answer")]);
+if (process.env.THINK_TEST === "1")
+  fake.setResponses([reply([fauxThinking("thought line one"), fauxText("Visible answer.")])]);
 if (process.env.FOLD_TEST === "reopen") {
   // Start the real watch with a window that begins at the last result.
   const tail = await session.root.watch(ctx, { min: 2, max: 2 });
@@ -128,7 +137,13 @@ if (process.env.GATE_CLOSE) {
 if (session.recovery)
   fake.setResponses([reply("Finished the command."), reply("Follow-up answered.")]);
 try {
-  assert.equal(await interactive(session), "quit");
+  const options = process.env.CLIPBOARD_OUT
+    ? {
+        clipboard: async (text: string) =>
+          void (await writeFile(process.env.CLIPBOARD_OUT ?? "", text)),
+      }
+    : {};
+  assert.equal(await interactive(session, undefined, options), "quit");
 } catch (error) {
   if (!process.env.FAIL_WATCH && !process.env.FAIL_DRAW) throw error;
   process.stderr.write(String(error));

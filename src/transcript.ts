@@ -19,7 +19,7 @@ import { live, textOf, WithdrawnEntry } from "./session.js";
 export const clean = (text: string) =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
   stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-export type Row = { kind: "user" | "answer" | "note"; text: string } | ToolRow;
+export type Row = { kind: "user" | "answer" | "note" | "thinking"; text: string } | ToolRow;
 type ToolRow = {
   kind: "tool";
   key: string;
@@ -327,6 +327,11 @@ export function rows(view: TranscriptView) {
         const incomplete = msg.stopReason !== "stop" && msg.stopReason !== "toolUse";
         for (const part of msg.content) {
           if (part.type === "text") output.push({ kind: "answer", text: clean(part.text) });
+          if (part.type === "thinking") {
+            if (!part.redacted && part.thinking.trim())
+              output.push({ kind: "thinking", text: clean(part.thinking) });
+            continue;
+          }
           if (part.type !== "toolCall") continue;
           const file = part.name === "read" || part.name === "edit" || part.name === "write";
           const target = file

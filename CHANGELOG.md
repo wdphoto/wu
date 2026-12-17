@@ -12,12 +12,13 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 - Wu-owned `$WU_HOME/preferences.json` adds exact provider/modelId scope, a default model, global and per-model thinking defaults, and clear fallback notices for invalid preferences. The picker and bare aliases respect the list; exact refs remain an escape hatch. Saved sessions keep their exact pins.
 - Withdrawn queued prompts are recorded as ordered transcript notes with stable identities; `/restore N` restores one to the editor without sending or overwriting a draft. Failed/aborted partial replies and unexecuted tool calls are marked in history, and reset entries are explicit boundaries for transcript rows, tool matching and context/turn usage.
 - Print mode reports output-limit stops as incomplete, writes committed partial output once, and exits nonzero with a stderr notice. A lost print observer cancels stalled work and falls back to committed deltas on success and failure.
+- The TUI startup intro shows the two-hands mark (`👐`) and Wu version with compact keys and context, collapses in short panes, and stays out of print stdout. Bounded `/`, `@`, and Tab completion stays inside the checkout and is disabled for files in `--read-only`. `/copy` and Ctrl+X copy the last committed reply (`Copied last answer`), Ctrl+G edits the draft in `$VISUAL`/`$EDITOR`, Ctrl+T toggles provider thinking blocks (collapsed by default), and `/hotkeys` lists controls.
 
 ### Fixed
 
 - Failed active turns resolve a queued compaction summary explicitly instead of leaving `/compact` waiting or stranding a queued summary across reopen; recovery discards queued-only summaries with an actionable error.
-- Fresh CLI sessions that close without admitting input remove their empty SQLite database after releasing the writer lock. Read-only directory walks treat unknown entry types as partial, and the Git footer helper receives only a small explicit environment.
-- Checkout identity and cancellation hardening from 0.0.41 (uncommitted-review WIP in this tree) is included in this unreleased checkpoint.
+- Fresh CLI sessions that close without admitting input remove their empty SQLite database while holding/unlinking under the writer lock. Read-only directory walks treat unknown entry types as partial, and the Git footer helper receives only a small explicit environment.
+- Checkout identity and cancellation hardening from 0.0.41 is included in this unreleased checkpoint; guardrails baseline from 0.0.45 is also included.
 
 ## [0.0.39] - 2026-12-16
 
