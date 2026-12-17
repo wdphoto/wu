@@ -2,6 +2,7 @@ import test from "node:test";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -301,4 +302,117 @@ test("a broken new-session default does not mask pending recovery", {
   const file = await withHome(cwd, async () => (await project(cwd)).fresh());
   await crash(cwd, file);
   assert.match(run("-c", "-p", "next").stderr, /Interrupted work/);
+});
+
+test("Escape reaches active work while a follow-up authorization is blocked", {
+  timeout: 5000,
+}, async (t) => {
+  const { fake, open, cwd } = await fixture(t);
+  const providerGate = barrier();
+  const authorizeGate = barrier();
+  const activeAborted = Promise.withResolvers<void>();
+  fake.setResponses([
+    async (_, options) => {
+      const signal = options?.signal;
+      assert.ok(signal);
+      signal.addEventListener("abort", () => activeAborted.resolve(), { once: true });
+      await providerGate.pause();
+      return reply(fauxToolCall("write", { path: "landed.txt", content: "bad" }), {
+        stopReason: "toolUse",
+      });
+    },
+    reply("later answer"),
+  ]);
+  let authorizations = 0;
+  const session = await open(async () => {
+    authorizations++;
+    if (authorizations === 2) await authorizeGate.pause();
+  });
+  try {
+    const active = session.send("active turn");
+    await providerGate.started;
+    const followUp = session.send("blocked follow-up");
+    await authorizeGate.started;
+    const aborting = session.abort();
+    await Promise.race([
+      activeAborted.promise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Error("abort did not reach the active request")), 1000),
+      ),
+    ]);
+    authorizeGate.release();
+    await assert.rejects(followUp, /aborted/);
+    providerGate.release();
+    await assert.rejects(active, /aborted|withdrawn/);
+    await aborting;
+    assert.equal(existsSync(join(cwd, "landed.txt")), false);
+    assert.equal(await session.send("later"), "later answer");
+    const page = await session.root.entries({ order: "ascending" }, 30, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) => message.content);
+    assert.deepEqual(prompts, ["active turn", "later"]);
+  } finally {
+    authorizeGate.release();
+    providerGate.release();
+    await session.close();
+  }
+});
+
+test("Escape reaches active work while follow-up route credentials are held", {
+  timeout: 5000,
+}, async (t) => {
+  const { fake, open, cwd } = await fixture(t);
+  const providerGate = barrier();
+  const authGate = barrier();
+  const activeAborted = Promise.withResolvers<void>();
+  fake.setResponses([
+    async (_, options) => {
+      const signal = options?.signal;
+      assert.ok(signal);
+      signal.addEventListener("abort", () => activeAborted.resolve(), { once: true });
+      await providerGate.pause();
+      return reply(fauxToolCall("write", { path: "landed.txt", content: "bad" }), {
+        stopReason: "toolUse",
+      });
+    },
+    reply("later answer"),
+  ]);
+  const session = await open();
+  const models = session.models;
+  const original = models.getAuth.bind(models);
+  let holdNext = false;
+  t.mock.method(models, "getAuth", async (...args: Parameters<typeof models.getAuth>) => {
+    if (holdNext) {
+      holdNext = false;
+      await authGate.pause();
+    }
+    return original(...args);
+  });
+  try {
+    const active = session.send("active turn");
+    await providerGate.started;
+    holdNext = true;
+    const followUp = session.send("blocked follow-up");
+    await authGate.started;
+    const aborting = session.abort();
+    await Promise.race([
+      activeAborted.promise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Error("abort did not reach the active request")), 1000),
+      ),
+    ]);
+    authGate.release();
+    await assert.rejects(followUp, /aborted/);
+    providerGate.release();
+    await assert.rejects(active, /aborted|withdrawn/);
+    await aborting;
+    assert.equal(existsSync(join(cwd, "landed.txt")), false);
+    assert.equal(await session.send("later"), "later answer");
+  } finally {
+    authGate.release();
+    providerGate.release();
+    await session.close();
+  }
 });

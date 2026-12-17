@@ -3,6 +3,7 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { IdentityEnv } from "../dist/identity-env.js";
 import { live, hasQueuedWrite } from "../dist/session.js";
 import { fauxSession } from "./fixtures.ts";
 
@@ -77,7 +78,7 @@ if (phase === "tool-aborted") {
   }
   if (phase === "write-intent") {
     // Durable committed the intent, but the filesystem hasn't been changed yet.
-    NodeExecutionEnv.prototype.writeFile = crash;
+    IdentityEnv.prototype.writeFile = crash;
   }
   if (phase === "tool" || phase === "project-write") {
     session.watch.start(async (call) => {

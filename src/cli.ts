@@ -79,7 +79,7 @@ async function main() {
     if (mode === "new") target = history.fresh();
     else if (mode === "continue") target = latest(history.sessions);
     else {
-      const sessions = history.sessions;
+      const sessions = history.inspectable;
       if (!sessions.length) throw Error("No sessions here yet. Start with wu.");
       // Keep the original row numbers even when a filter hides earlier rows.
       // Never rescan here: the selected snapshot is revalidated under lock.
@@ -87,18 +87,25 @@ async function main() {
         number: index + 1,
         session,
         preview: clean(session.preview),
+        marker: session.inspectOnly
+          ? session.inspectOnly === "legacy"
+            ? " [inspect only: older session]"
+            : session.inspectOnly === "checkout-unavailable"
+              ? " [inspect only: checkout unavailable]"
+              : " [inspect only: checkout changed]"
+          : "",
       }));
       let visible = all;
       const picker = createInterface({ input: stdin, output: stdout });
       try {
         console.log("/text filters previews · / shows all");
         while (true) {
-          for (const { number, session, preview } of visible) {
+          for (const { number, session, preview, marker } of visible) {
             console.log(
               String(number),
               basename(session.file).slice(0, 8),
               session.time === undefined ? "unknown time" : new Date(session.time).toLocaleString(),
-              preview,
+              preview + marker,
             );
           }
           if (!visible.length) console.log("No matches. Try /text or / to reset.");

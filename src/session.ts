@@ -1,10 +1,19 @@
 /** Both frontends use this session. Wu selects the environment and prompt;
  * Durable owns the loop, recorded tool calls, retries and conversation. */
 import { createHash } from "node:crypto";
-import { lstat, readFile, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { inspectRecovery } from "./recovery.js";
-import { lockSession, type SessionSummary, verifySelection } from "./storage.js";
+import {
+  classifySession,
+  lockSession,
+  openGuardedSqliteStorage,
+  sessionHasPendingWork,
+  snapshotSqlite,
+  type SessionSummary,
+  verifySelection,
+} from "./storage.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
   createAssistantMessageEventStream,
@@ -45,12 +54,13 @@ import {
   type LiveState,
   type ConversationView,
 } from "@earendil-works/pi-durable";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { resolveHttpProxyUrlForTarget } from "@earendil-works/pi-ai/utils/node-http-proxy";
 import { loadSharedConfigFiles } from "@smithy/core/config";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { codingTools, readOnlyTools } from "./tools.js";
+import { codingToolsFor, readOnlyTools, type ToolGuard } from "./tools.js";
 import type { ProjectReader } from "./project-read.js";
+import { projectIdentity, projectIdentitySync } from "./project-identity.js";
+import { IdentityEnv } from "./identity-env.js";
 import { defaultModel, modelRefText, modelShortText, refOf, shortName } from "./names.js";
 import type { ModelRef } from "./providers.js";
 
@@ -77,6 +87,32 @@ type RoutePin = {
   fingerprint?: string;
   verified?: boolean;
 };
+
+type ProjectPin = {
+  identity?: string;
+  cwd?: string;
+  readOnly?: boolean;
+};
+const ProjectPinDoc = defineDoc({
+  kind: "wu.project",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: (): ProjectPin => ({}),
+  checkpointWhen: () => true,
+});
+
+const LEGACY_INSPECT =
+  "This session predates checkout identity tracking, so it is inspect-only here. Start a new session to work in this directory.";
+const CHANGED_INSPECT =
+  "The checkout at this path changed since this session opened, so it is inspect-only here. Start a new session to work in this directory.";
+const CHECKOUT_UNAVAILABLE_INSPECT =
+  "The checkout identity at this path cannot be verified, so this session is inspect-only here. Start a new session to work in an existing directory.";
+const CHANGED_ACTIVE =
+  "The checkout at this path changed since this session opened. This operation was not run; start a new session to work here.";
+const CHANGED_OPENING =
+  "The checkout at this path changed while Wu was opening. No prompt was sent; start again.";
 
 const RoutePinDoc = defineDoc({
   kind: "wu.route",
@@ -1134,6 +1170,14 @@ export interface OpenSessionOptions {
   override?: ModelRef;
 }
 
+class RestartInspectOnly extends Error {
+  constructor(readonly file: string) {
+    super("Reopen for inspection only");
+  }
+}
+
+class CheckoutChangedDuringOpen extends Error {}
+
 // Only translate an OpenAI catalog response. Other diagnostics may quote
 // model IDs and error codes as examples inside an unrelated failure.
 function catalogRejection(provider: string, detail: unknown) {
@@ -1207,14 +1251,81 @@ export async function openSession(
   reader?: ProjectReader,
   options: OpenSessionOptions = {},
 ) {
+  let nextTarget: string | SessionSummary = target;
+  let nextModel = model;
+  let nextOptions = options;
+  let restarted = false;
+  for (;;) {
+    try {
+      return await openSessionAttempt(
+        nextTarget,
+        cwd,
+        models,
+        nextModel,
+        authorize,
+        reader,
+        nextOptions,
+      );
+    } catch (err) {
+      if (!(err instanceof RestartInspectOnly) || restarted) throw err;
+      restarted = true;
+      nextTarget = err.file;
+      nextModel = undefined;
+      nextOptions = {};
+    }
+  }
+}
+
+async function openSessionAttempt(
+  target: string | SessionSummary,
+  cwd: string,
+  models: Models,
+  model?: { provider: string; modelId: string },
+  authorize?: (model?: Model<Api> | ModelRef) => Promise<void>,
+  reader?: ProjectReader,
+  options: OpenSessionOptions = {},
+) {
   const readOnly = reader !== undefined;
-  const instructions = await projectInstructions(cwd, reader?.read);
-  const warning =
-    instructions === undefined
-      ? "Cannot read AGENTS.md. Fix it and reopen before starting work."
-      : "";
+  const file = typeof target === "string" ? target : target.file;
+  if (typeof target !== "string") await verifySelection(target);
+  const openedIdentity = await projectIdentity(cwd);
+  const initialAccess = classifySession(file, openedIdentity);
+  const projectState: {
+    identity?: string;
+    inspectOnly?: "legacy" | "checkout-changed" | "checkout-unavailable";
+  } = {
+    identity: openedIdentity,
+    inspectOnly:
+      initialAccess === "legacy" ||
+      initialAccess === "checkout-changed" ||
+      initialAccess === "checkout-unavailable"
+        ? initialAccess
+        : undefined,
+  };
+  function checkoutProblem() {
+    if (projectState.inspectOnly === "legacy") return LEGACY_INSPECT;
+    if (projectState.inspectOnly === "checkout-changed") return CHANGED_INSPECT;
+    if (projectState.inspectOnly === "checkout-unavailable") return CHECKOUT_UNAVAILABLE_INSPECT;
+    if (!projectState.identity || projectIdentitySync(cwd) !== projectState.identity)
+      return CHANGED_ACTIVE;
+    return undefined;
+  }
+  const toolGuard: ToolGuard = async () => checkoutProblem();
+  let instructions: Awaited<ReturnType<typeof projectInstructions>>;
+  let warning = "";
+  let instructionStatus = "not loaded (inspect only)";
+  if (!projectState.inspectOnly) {
+    instructions = await projectInstructions(cwd, reader?.read);
+    const afterInstructions = await projectIdentity(cwd);
+    if (!openedIdentity || afterInstructions !== openedIdentity) throw Error(CHANGED_OPENING);
+    warning =
+      instructions === undefined
+        ? "Cannot read AGENTS.md. Fix it and reopen before starting work."
+        : "";
+    instructionStatus = instructions?.status ?? "unreadable";
+  }
   const registry = createRegistry();
-  registry.install(reader ? readOnlyTools(reader) : codingTools);
+  registry.install(reader ? readOnlyTools(reader, toolGuard) : codingToolsFor(toolGuard));
   registry.install(
     defineExtension({
       name: "wu",
@@ -1240,47 +1351,204 @@ export async function openSession(
     }),
   );
 
-  const file = typeof target === "string" ? target : target.file;
-  const unlock = lockSession(file);
-  try {
-    if (typeof target !== "string") verifySelection(target);
-    const storage = await openNodeSqliteStorage(file);
-
-    let pinnedRoute: RoutePin | undefined;
-    let unverifiedDispatchUsed = false;
-    const sessionModels = guardedModels(models, (model, fingerprint, requirePin) => {
-      const pin = pinnedRoute;
-      if (!pin) return requirePin ? ROUTE_UNKNOWN_PENDING : undefined;
-      if (!sameRef(pin.model, { provider: model.provider, modelId: model.id }))
-        return ROUTE_CHANGED_ACTIVE;
-      if (pin.fingerprint !== fingerprint) return ROUTE_CHANGED_ACTIVE;
-      if (pin.verified === false) {
-        if (requirePin || unverifiedDispatchUsed) return ROUTE_UNVERIFIED_ACTIVE;
-        unverifiedDispatchUsed = true;
+  let unlock = () => {};
+  let inspectionDir: string | undefined;
+  let storageFile = file;
+  if (!projectState.inspectOnly) {
+    unlock = lockSession(file);
+    try {
+      if (typeof target !== "string") await verifySelection(target);
+      const lockedIdentity = await projectIdentity(cwd);
+      if (!openedIdentity || lockedIdentity !== openedIdentity) throw Error(CHANGED_OPENING);
+      const lockedAccess = classifySession(file, lockedIdentity);
+      if (
+        lockedAccess === "legacy" ||
+        lockedAccess === "checkout-changed" ||
+        lockedAccess === "checkout-unavailable"
+      ) {
+        unlock();
+        unlock = () => {};
+        projectState.inspectOnly = lockedAccess;
       }
-      return undefined;
-    });
-    const harness = await Harness.open(
-      storage,
-      {
-        models: sessionModels,
-        registry,
-        env: () => (readOnly ? undefined : new NodeExecutionEnv({ cwd })),
-        // Don't strand follow-ups behind a failed run. Their callers need an
-        // explicit failure so the terminal can return to idle.
-        settings: { afterFailedRun: "withdraw" },
-      },
-      ctx,
-    ).catch(async (err) => {
-      await storage.close(ctx);
+    } catch (err) {
+      unlock();
+      unlock = () => {};
       throw err;
-    });
+    }
+  }
+  if (projectState.inspectOnly) {
+    // Never open the legacy session writable: snapshot it to a private
+    // temporary file so inspection cannot migrate, lock or advance the original.
+    instructions = undefined;
+    warning = "";
+    instructionStatus = "not loaded (inspect only)";
+    inspectionDir = await mkdtemp(join(tmpdir(), "wu-inspect-"));
+    storageFile = join(inspectionDir, basename(file));
+    try {
+      snapshotSqlite(file, storageFile);
+    } catch (err) {
+      await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+  }
+  const createdFresh = initialAccess === "missing";
+  let pinnedRoute: RoutePin | undefined;
+  let unverifiedDispatchUsed = false;
+  const sessionModels = guardedModels(models, (model, fingerprint, requirePin) => {
+    const pin = pinnedRoute;
+    if (!pin) return requirePin ? ROUTE_UNKNOWN_PENDING : undefined;
+    if (!sameRef(pin.model, { provider: model.provider, modelId: model.id }))
+      return ROUTE_CHANGED_ACTIVE;
+    if (pin.fingerprint !== fingerprint) return ROUTE_CHANGED_ACTIVE;
+    if (pin.verified === false) {
+      if (requirePin || unverifiedDispatchUsed) return ROUTE_UNVERIFIED_ACTIVE;
+      unverifiedDispatchUsed = true;
+    }
+    return undefined;
+  });
+  async function openInspectOnlyFromHere(): Promise<never> {
+    unlock();
+    unlock = () => {};
+    if (createdFresh) {
+      await rm(file, { force: true }).catch(() => {});
+      await rm(file + "-wal", { force: true }).catch(() => {});
+      await rm(file + "-shm", { force: true }).catch(() => {});
+      throw Error(CHANGED_OPENING);
+    }
+    throw new RestartInspectOnly(file);
+  }
+  if (!projectState.inspectOnly && !createdFresh && sessionHasPendingWork(file)) {
+    // Validate the checkout through an isolated snapshot before letting a
+    // writable harness reconcile interrupted work in the original file.
+    let probeDir: string | undefined;
+    try {
+      probeDir = await mkdtemp(join(tmpdir(), "wu-probe-"));
+      const probeFile = join(probeDir, basename(file));
+      snapshotSqlite(file, probeFile);
+      const probeStorage = await openNodeSqliteStorage(probeFile);
+      const probe = await Harness.open(
+        probeStorage,
+        {
+          models: sessionModels,
+          registry,
+          readOnly: true,
+          settings: { afterFailedRun: "withdraw" },
+        },
+        ctx,
+      ).catch(async (err) => {
+        await probeStorage.close(ctx).catch(() => {});
+        throw err;
+      });
+      await probe.close(ctx).catch(() => {});
+      if (checkoutProblem() || (await projectIdentity(cwd)) !== openedIdentity) {
+        projectState.inspectOnly = "checkout-changed";
+        throw new RestartInspectOnly(file);
+      }
+    } catch (err) {
+      unlock();
+      unlock = () => {};
+      if (probeDir) await rm(probeDir, { recursive: true, force: true }).catch(() => {});
+      if (err instanceof RestartInspectOnly) throw err;
+      throw err;
+    } finally {
+      if (probeDir) await rm(probeDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  const inspectOnly = Boolean(projectState.inspectOnly);
+  let inspectMessage = projectState.inspectOnly
+    ? projectState.inspectOnly === "legacy"
+      ? LEGACY_INSPECT
+      : projectState.inspectOnly === "checkout-unavailable"
+        ? CHECKOUT_UNAVAILABLE_INSPECT
+        : CHANGED_INSPECT
+    : undefined;
+  try {
+    let guardOpenCommits = !inspectOnly;
+    let openWrites = 0;
+    const storage = inspectOnly
+      ? await openNodeSqliteStorage(storageFile)
+      : await openGuardedSqliteStorage(
+          storageFile,
+          () => (guardOpenCommits ? checkoutProblem() : undefined),
+          () => {
+            if (guardOpenCommits) openWrites++;
+          },
+        );
+    let harness: Awaited<ReturnType<typeof Harness.open>>;
+    try {
+      harness = await Harness.open(
+        storage,
+        {
+          models: sessionModels,
+          registry,
+          env: () =>
+            readOnly || projectState.inspectOnly
+              ? undefined
+              : new IdentityEnv({ cwd }, checkoutProblem, () => projectState.identity),
+          readOnly: inspectOnly,
+          // Don't strand follow-ups behind a failed run. Their callers need an
+          // explicit failure so the terminal can return to idle.
+          settings: { afterFailedRun: "withdraw" },
+        },
+        ctx,
+      );
+    } catch (err) {
+      await storage.close(ctx).catch(() => {});
+      if (inspectOnly) throw err;
+      if (projectState.inspectOnly || checkoutProblem()) {
+        return await openInspectOnlyFromHere();
+      }
+      throw err;
+    }
     try {
       const initial = model ? models.getModel(model.provider, model.modelId) : undefined;
-      const root = await harness.root(
-        ctx,
-        model ? { agent: { ...modelSettings(model, initial), cwd } } : undefined,
-      );
+      const root = inspectOnly
+        ? await harness.root(ctx)
+        : await harness.root(
+            ctx,
+            model ? { agent: { ...modelSettings(model, initial), cwd } } : undefined,
+          );
+
+      if (!inspectOnly) {
+        const currentIdentity = await projectIdentity(cwd);
+        if (!openedIdentity || currentIdentity !== openedIdentity) {
+          projectState.inspectOnly = "checkout-changed";
+        } else {
+          const storedProject = (await harness.snapshot(ProjectPinDoc, root.id, ctx)) as
+            | ProjectPin
+            | undefined;
+          const recordedIdentity = storedProject?.identity;
+          if (recordedIdentity !== undefined) {
+            if (recordedIdentity !== openedIdentity) projectState.inspectOnly = "checkout-changed";
+          } else {
+            const inspection = await harness.inspect(ctx);
+            const entries = await root.entries({}, 1, undefined, ctx);
+            const hasWork =
+              inspection.tasks.length > 0 ||
+              inspection.submissions.length > 0 ||
+              entries.items.length > 0;
+            if (hasWork) throw Error(CHANGED_OPENING);
+            await root.commit(async (tx) => {
+              const doc = (await tx.doc(ProjectPinDoc, root.id)) as ProjectPin;
+              doc.identity = openedIdentity;
+              doc.cwd = cwd;
+              doc.readOnly = readOnly;
+            }, ctx);
+          }
+        }
+      }
+      if (projectState.inspectOnly && !inspectOnly) {
+        await harness.close(ctx).catch(() => {});
+        if (openWrites > 0) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);
+        return await openInspectOnlyFromHere();
+      }
+      inspectMessage = projectState.inspectOnly
+        ? projectState.inspectOnly === "legacy"
+          ? LEGACY_INSPECT
+          : projectState.inspectOnly === "checkout-unavailable"
+            ? CHECKOUT_UNAVAILABLE_INSPECT
+            : CHANGED_INSPECT
+        : undefined;
 
       async function rawAgentState() {
         return (await harness.snapshot(AgentDoc, root.id, ctx)) ?? ({} as AgentState);
@@ -1309,8 +1577,9 @@ export async function openSession(
 
       pinnedRoute = await readRoutePin();
 
-      let startupNotice: string | undefined;
+      let startupNotice: string | undefined = inspectMessage;
       if (options.override) {
+        if (projectState.inspectOnly) throw Error(inspectMessage ?? LEGACY_INSPECT);
         const ref = options.override;
         const selected = models.getModel(ref.provider, ref.modelId);
         if (!selected) throw Error(`Model unavailable: ${modelRefText(ref)}. Use /model.`);
@@ -1323,7 +1592,9 @@ export async function openSession(
               "Cannot change model while work is active, queued or interrupted. Finish or abort it first.",
             );
           await authorize?.(selected);
+          if (checkoutProblem()) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);
           await currentRouteFingerprint(models, selected);
+          if (checkoutProblem()) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);
           const decision = switchThinking(selected, state.thinkingLevel);
           await root.configure(
             {
@@ -1332,9 +1603,12 @@ export async function openSession(
             },
             ctx,
           );
-          startupNotice = decision.resetReason;
+          startupNotice =
+            [inspectMessage, decision.resetReason].filter(Boolean).join("\n") || undefined;
         }
       }
+      if (!inspectOnly && checkoutProblem()) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);
+      guardOpenCommits = false;
       const watch = await root.watch(ctx);
 
       const recovery = await inspectRecovery(harness, root, live(watch.value));
@@ -1343,6 +1617,12 @@ export async function openSession(
       // the model's reply: a follow-up must be able to queue during generation.
       let tail = Promise.resolve();
       let generation = 0;
+      let cancelGate = Promise.withResolvers<void>();
+      function invalidatePending() {
+        generation++;
+        cancelGate.resolve();
+        cancelGate = Promise.withResolvers<void>();
+      }
       function ordered<T>(action: () => Promise<T>) {
         const result = tail.then(action);
         tail = result.then(
@@ -1373,10 +1653,11 @@ export async function openSession(
         );
       }
 
-      async function ensureCompaction(selected: Model<Api>) {
+      async function ensureCompaction(selected: Model<Api>, cancel?: AdmissionCancel) {
         const key = `${selected.provider}/${selected.id}`;
         const desired = compactionOverrideFor(selected);
-        const state = await rawAgentState();
+        cancel?.check();
+        const state = await raced(rawAgentState(), cancel);
         const current = state.compaction;
         const generatedDoc = (await harness.snapshot(GeneratedCompactionDoc, root.id, ctx)) as
           | GeneratedCompaction
@@ -1430,6 +1711,8 @@ export async function openSession(
           }
         }
         if (!changed) return;
+        cancel?.check();
+        assertInspectable();
         await root.commit(async (tx) => {
           const agent = (await tx.doc(AgentDoc, root.id)) as AgentState;
           agent.compaction = {
@@ -1445,14 +1728,21 @@ export async function openSession(
         }, ctx);
       }
 
-      async function ensureRoute(selected: Model<Api>) {
+      async function ensureRoute(selected: Model<Api>, cancel?: AdmissionCancel) {
         const ref = refOf(selected);
-        const { fingerprint, verified } = await currentRouteFingerprint(models, selected);
-        const pin = (await readRoutePin()) ?? pinnedRoute;
+        const { fingerprint, verified } = await raced(
+          currentRouteFingerprint(models, selected),
+          cancel,
+        );
+        cancel?.check();
+        assertInspectable();
+        const pin = (await raced(readRoutePin(), cancel)) ?? pinnedRoute;
         if (pin && sameRef(pin.model, ref) && pin.fingerprint !== fingerprint)
           throw Error(ROUTE_CHANGED_CONVERSATION);
         const fresh = { model: ref, fingerprint, verified };
         if (!sameRef(pin?.model, ref) || pin?.fingerprint !== fingerprint) {
+          cancel?.check();
+          assertInspectable();
           await saveRoutePin(fresh);
           pinnedRoute = fresh;
           unverifiedDispatchUsed = false;
@@ -1462,24 +1752,61 @@ export async function openSession(
         unverifiedDispatchUsed = false;
       }
 
-      async function preflight(continuing = false) {
+      type AdmissionCancel = {
+        check(): void;
+        race<T>(promise: Promise<T>): Promise<T>;
+      };
+
+      function raced<T>(promise: Promise<T>, cancel?: AdmissionCancel): Promise<T> {
+        if (!cancel) return promise;
+        promise.catch(() => {});
+        return cancel.race(promise);
+      }
+
+      function assertInspectable() {
+        const problem = checkoutProblem();
+        if (problem) throw Error(problem);
+      }
+
+      async function runAuthorize(
+        arg: Model<Api> | ModelRef | undefined,
+        cancel?: AdmissionCancel,
+      ) {
+        if (!authorize) return;
+        const call = Promise.resolve().then(() => authorize(arg));
+        // A cancelled admission may leave the callback running; its late
+        // rejection must not become unhandled.
+        call.catch(() => {});
+        await (cancel ? cancel.race(call) : call);
+      }
+
+      async function preflight(continuing = false, cancel?: AdmissionCancel) {
         if (warning) throw Error(warning);
-        const state = await rawAgentState();
+        assertInspectable();
+        cancel?.check();
+        const state = await raced(rawAgentState(), cancel);
+        cancel?.check();
+        assertInspectable();
         const ref = state.model;
         const selected = ref && models.getModel(ref.provider, ref.modelId);
-        const inspection = await harness.inspect(ctx);
+        const inspection = await raced(harness.inspect(ctx), cancel);
+        cancel?.check();
+        assertInspectable();
         const pending = inspection.tasks.length > 0 || inspection.submissions.length > 0;
         if (pending) {
-          const pin = (await readRoutePin()) ?? pinnedRoute;
+          const pin = (await raced(readRoutePin(), cancel)) ?? pinnedRoute;
           if (!pin) throw Error(ROUTE_UNKNOWN_PENDING);
           if (selected) {
             let result: { fingerprint: string; verified: boolean };
             try {
-              result = await currentRouteFingerprint(models, selected, true);
+              result = await raced(currentRouteFingerprint(models, selected, true), cancel);
             } catch (error) {
+              if (error instanceof Error && error.message.startsWith("aborted")) throw error;
               if (error instanceof Error && error.message === ROUTE_UNVERIFIED_PENDING) throw error;
               throw Error(continuing ? ROUTE_CHANGED_PENDING : ROUTE_CHANGED_ACTIVE);
             }
+            cancel?.check();
+            assertInspectable();
             const selectedRef = refOf(selected);
             if (!sameRef(pin.model, selectedRef) || pin.fingerprint !== result.fingerprint)
               throw Error(continuing ? ROUTE_CHANGED_PENDING : ROUTE_CHANGED_ACTIVE);
@@ -1491,24 +1818,34 @@ export async function openSession(
           }
         }
         if (selected) {
-          await authorize?.(selected);
+          await runAuthorize(selected, cancel);
+          cancel?.check();
+          assertInspectable();
           const levels = supportedThinkingLevels(selected);
           if (state.thinkingLevel !== undefined && !levels.includes(state.thinkingLevel))
             throw Error(
               `Thinking ${state.thinkingLevel} is not supported by ${modelShortText(refOf(selected))}. Use /thinking or /model before sending.`,
             );
-          await ensureCompaction(selected);
-          if (!pending) await ensureRoute(selected);
+          await ensureCompaction(selected, cancel);
+          cancel?.check();
+          assertInspectable();
+          if (!pending) await ensureRoute(selected, cancel);
+          cancel?.check();
+          assertInspectable();
           return;
         }
         if (ref)
           throw Error(
             `Model unavailable: ${modelRefText(ref)}. Use /model to choose another model.`,
           );
-        await authorize?.(undefined);
+        await runAuthorize(undefined, cancel);
+        cancel?.check();
+        assertInspectable();
       }
 
       async function assertMutable() {
+        const problem = checkoutProblem();
+        if (problem) throw Error(problem);
         const inspection = await harness.inspect(ctx);
         if (inspection.tasks.length > 0 || inspection.submissions.length > 0)
           throw Error(
@@ -1518,11 +1855,27 @@ export async function openSession(
 
       function admit<T>(action: () => Promise<T>, continuing = false) {
         const ticket = generation;
+        const cancelled = cancelGate.promise.then((): never => {
+          throw Error("aborted");
+        });
+        cancelled.catch(() => {});
+        const cancel: AdmissionCancel = {
+          check() {
+            if (ticket !== generation) throw Error("aborted");
+          },
+          race(promise) {
+            return Promise.race([promise, cancelled]);
+          },
+        };
         return ordered(async () => {
+          cancel.check();
+          assertInspectable();
           if (continuing) recovery.canResume();
           else recovery.ready();
-          await preflight(continuing);
-          if (ticket !== generation) throw Error("aborted");
+          await preflight(continuing, cancel);
+          cancel.check();
+          assertInspectable();
+          cancel.check();
           return action();
         });
       }
@@ -1537,7 +1890,10 @@ export async function openSession(
         models,
         warning,
         notice: startupNotice,
-        instructionStatus: instructions?.status ?? "unreadable",
+        get inspectOnly() {
+          return projectState.inspectOnly;
+        },
+        instructionStatus,
         ready: recovery.ready,
         get recovery() {
           return recovery.message;
@@ -1567,7 +1923,19 @@ export async function openSession(
           return "Compacted";
         },
         abort() {
-          generation++;
+          if (projectState.inspectOnly)
+            return Promise.reject(
+              Error(
+                projectState.inspectOnly === "legacy"
+                  ? LEGACY_INSPECT
+                  : projectState.inspectOnly === "checkout-unavailable"
+                    ? CHECKOUT_UNAVAILABLE_INSPECT
+                    : CHANGED_INSPECT,
+              ),
+            );
+          // Invalidate pending admissions immediately. A blocked authorize
+          // callback must not delay cancellation of already-running work.
+          invalidatePending();
           return ordered(recovery.abort);
         },
         settings() {
@@ -1584,6 +1952,9 @@ export async function openSession(
           });
         },
         setModel(ref: ModelRef) {
+          if (projectState.inspectOnly === "legacy") return Promise.reject(Error(LEGACY_INSPECT));
+          if (projectState.inspectOnly === "checkout-changed")
+            return Promise.reject(Error(CHANGED_INSPECT));
           const selected = models.getModel(ref.provider, ref.modelId);
           if (!selected)
             return Promise.reject(Error(`Model unavailable: ${modelRefText(ref)}. Use /model.`));
@@ -1634,6 +2005,8 @@ export async function openSession(
             const levels = supportedThinkingLevels(selected);
             const thinkingLevel = state.thinkingLevel;
             if (arg === undefined) return { thinkingLevel, levels };
+            if (projectState.inspectOnly === "legacy") throw Error(LEGACY_INSPECT);
+            if (projectState.inspectOnly === "checkout-changed") throw Error(CHANGED_INSPECT);
             const next = levels.find((level) => level === arg);
             if (!next) return { thinkingLevel, levels, unsupported: arg };
             await assertMutable();
@@ -1643,6 +2016,8 @@ export async function openSession(
         },
         cycleThinking() {
           return ordered(async () => {
+            if (projectState.inspectOnly === "legacy") throw Error(LEGACY_INSPECT);
+            if (projectState.inspectOnly === "checkout-changed") throw Error(CHANGED_INSPECT);
             const state = await rawAgentState();
             const ref = state.model;
             if (!ref) throw Error("Model unavailable. Use /model.");
@@ -1680,16 +2055,27 @@ export async function openSession(
           try {
             await watch.stop();
           } finally {
-            await harness.close(ctx).finally(unlock);
+            await harness
+              .close(ctx)
+              .finally(unlock)
+              .finally(async () => {
+                if (inspectionDir)
+                  await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
+              });
           }
         },
       };
     } catch (err) {
-      await harness.close(ctx);
+      await harness.close(ctx).catch(() => {});
+      if (err instanceof CheckoutChangedDuringOpen) throw Error(err.message);
+      if (projectState.inspectOnly || checkoutProblem()) {
+        return await openInspectOnlyFromHere();
+      }
       throw err;
     }
   } catch (err) {
     unlock();
+    if (inspectionDir) await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
     throw err;
   }
 }

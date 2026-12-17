@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, link, rename, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, rename, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -110,12 +110,16 @@ test("filter keeps duplicate session identities and cannot open a hidden row", a
 });
 
 test("same basename, separate session lists", async (t) => {
-  const cwd = await workspace(t);
-  await withHome(cwd, async () => {
-    const file = (await project("/a/app")).fresh();
-    await conversation(cwd, file, "a prompt");
-    assert.equal((await project("/a/app")).sessions.length, 1);
-    assert.equal((await project("/b/app")).sessions.length, 0);
+  const home = await workspace(t);
+  const left = join(home, "a", "app");
+  const right = join(home, "b", "app");
+  await mkdir(left, { recursive: true });
+  await mkdir(right, { recursive: true });
+  await withHome(home, async () => {
+    const file = (await project(left)).fresh();
+    await conversation(left, file, "a prompt");
+    assert.equal((await project(left)).sessions.length, 1);
+    assert.equal((await project(right)).sessions.length, 0);
   });
 });
 

@@ -1,5 +1,13 @@
 import { projectRead, projectSearch, type ProjectReader } from "./project-read.js";
-import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
+import {
+  defineExtension,
+  hook,
+  ToolTask,
+  type ToolExecutionApi,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import {
   createBashTool,
   createEditTool,
@@ -28,6 +36,48 @@ function allow(...names: string[]) {
   });
 }
 
+export type ToolGuard = (
+  name: string,
+  args: unknown,
+  api: ToolExecutionApi<JsonValue, JsonValue>,
+  context: Context,
+) => Promise<string | undefined> | string | undefined;
+
+function guarded<T extends ToolRegistration>(tool: T, guard: ToolGuard): T {
+  const execute = tool.execute.bind(tool);
+  const wrapped: ToolRegistration = {
+    ...tool,
+    async execute(args, api, context) {
+      const blocked = await guard(tool.name, args, api, context);
+      if (blocked !== undefined) {
+        return {
+          output: [{ type: "text", text: blocked }],
+          isError: true,
+          diagnostics: [{ severity: "error", code: "blocked", message: blocked }],
+        };
+      }
+      return execute(args, api, context);
+    },
+  };
+  return wrapped as T;
+}
+
+function withGuard<T extends ToolRegistration>(
+  extension: { tools?: readonly T[] },
+  guard: ToolGuard,
+) {
+  return extension.tools?.map((tool) => guarded(tool, guard));
+}
+
+export function codingToolsFor(guard: ToolGuard) {
+  const base = defineExtension({
+    name: "coding-tools",
+    tools: [createReadTool(), createWriteTool(), createEditTool(), bash],
+    hooks: [allow("read", "write", "edit", "bash")],
+  });
+  return { ...base, tools: withGuard(base, guard) };
+}
+
 export const codingTools = defineExtension({
   name: "coding-tools",
   tools: [createReadTool(), createWriteTool(), createEditTool(), bash],
@@ -36,10 +86,11 @@ export const codingTools = defineExtension({
 
 // Recovery can skip the hook after intent was committed. Do not register
 // unrestricted implementations at all, even for a resumed tool task.
-export function readOnlyTools(reader: ProjectReader) {
-  return defineExtension({
+export function readOnlyTools(reader: ProjectReader, guard?: ToolGuard) {
+  const base = defineExtension({
     name: "coding-tools",
     tools: [projectRead(reader.read), projectSearch(reader, "find"), projectSearch(reader, "grep")],
     hooks: [allow("read", "find", "grep")],
   });
+  return guard ? { ...base, tools: withGuard(base, guard) } : base;
 }

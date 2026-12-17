@@ -1,0 +1,545 @@
+import assert from "node:assert/strict";
+import fsSync, { existsSync } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import test from "node:test";
+import {
+  fauxAssistantMessage as reply,
+  fauxProvider,
+  fauxToolCall as call,
+} from "@earendil-works/pi-ai/providers/faux";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { Harness } from "@earendil-works/pi-durable";
+import { project } from "../dist/storage.js";
+import { openSession } from "../dist/session.js";
+import { crash, fauxSession, runCli, workspace, withHome } from "./fixtures.ts";
+import { barrier } from "./gates.ts";
+
+async function checkout(t: test.TestContext) {
+  const home = await workspace(t);
+  const cwd = join(home, "checkout");
+  await mkdir(cwd);
+  await writeFile(join(cwd, "AGENTS.md"), "original instructions");
+  await writeFile(join(cwd, "sample.txt"), "original");
+  return { home, cwd, moved: join(home, "moved") };
+}
+
+test("a replacement checkout blocks an active relative write", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    const gate = barrier();
+    let seen = "";
+    fake.setResponses([
+      async (context) => {
+        seen = JSON.stringify(context.messages.filter((m) => m.role === "system"));
+        await gate.pause();
+        return reply(call("write", { path: "landed.txt", content: "bad" }), {
+          stopReason: "toolUse",
+        });
+      },
+      ({ messages }) => {
+        const results = JSON.stringify(
+          messages.filter((m) => m.role === "toolResult" && m.isError),
+        );
+        assert.match(results, /checkout at this path changed/i);
+        return reply("Write blocked.");
+      },
+    ]);
+    const session = await open();
+    try {
+      const turn = session.send("write the file");
+      await gate.started;
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+      await writeFile(join(cwd, "sample.txt"), "replacement");
+      gate.release();
+      assert.equal(await turn, "Write blocked.");
+      assert.match(seen, /original instructions/);
+      assert.doesNotMatch(seen, /replacement instructions/);
+      assert.equal(existsSync(join(cwd, "landed.txt")), false);
+      assert.equal(existsSync(join(moved, "landed.txt")), false);
+      assert.equal(await readFile(join(cwd, "sample.txt"), "utf8"), "replacement");
+      assert.equal(await readFile(join(moved, "sample.txt"), "utf8"), "original");
+      await assert.rejects(session.send("again"), /checkout at this path changed/i);
+      const history = await project(cwd);
+      assert.equal(history.sessions.length, 0);
+      assert.equal(history.inspectable[0]?.inspectOnly, "checkout-changed");
+    } finally {
+      gate.release();
+      await session.close();
+    }
+  });
+});
+
+test("old history is inspect-only in a replacement checkout", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([reply("original answer")]);
+    const original = await open();
+    try {
+      assert.equal(await original.send("original prompt"), "original answer");
+    } finally {
+      await original.close();
+    }
+    await rename(cwd, moved);
+    await mkdir(cwd);
+    await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+    const replacement = fauxSession(cwd, file);
+    replacement.fake.setResponses([reply("must not run")]);
+    const session = await replacement.open();
+    try {
+      assert.equal(session.inspectOnly, "checkout-changed");
+      assert.match(session.notice ?? "", /inspect-only/);
+      await assert.rejects(session.send("write?"), /inspect-only/i);
+      await assert.rejects(session.compact(), /inspect-only/i);
+    } finally {
+      await session.close();
+    }
+    assert.equal(runCli(cwd, ["-c", "-p", "next"]).status, 1);
+    assert.equal(existsSync(join(cwd, "landed.txt")), false);
+  });
+});
+
+test("pending recovery in a replacement checkout is refused without effects", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    await crash(cwd, file, "tool");
+    await rename(cwd, moved);
+    await mkdir(cwd);
+    await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+    const { fake, open } = fauxSession(cwd, file);
+    let calls = 0;
+    fake.setResponses([
+      () => {
+        calls++;
+        return reply("unexpected");
+      },
+    ]);
+    const session = await open();
+    try {
+      assert.equal(session.inspectOnly, "checkout-changed");
+      await assert.rejects(session.resume(), /inspect-only/i);
+      assert.equal(calls, 0);
+      assert.equal(existsSync(join(cwd, "marker")), false);
+      assert.equal(existsSync(join(moved, "marker")), false);
+      await assert.rejects(session.abort(), /inspect-only/i);
+    } finally {
+      await session.close();
+    }
+  });
+});
+
+test("a legacy path-only session is inspect-only and never grants writes", async (t) => {
+  const { home, cwd } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([reply("legacy answer")]);
+    const first = await open();
+    try {
+      assert.equal(await first.send("legacy prompt"), "legacy answer");
+    } finally {
+      await first.close();
+    }
+    const db = new DatabaseSync(file);
+    try {
+      db.exec("BEGIN");
+      db.prepare(
+        "DELETE FROM document_revisions WHERE document_id IN (SELECT id FROM documents WHERE kind = 'wu.project')",
+      ).run();
+      db.prepare("DELETE FROM documents WHERE kind = 'wu.project'").run();
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    const history = await project(cwd);
+    assert.equal(history.sessions.length, 0);
+    assert.equal(history.inspectable[0]?.inspectOnly, "legacy");
+    const reopened = fauxSession(cwd, file);
+    reopened.fake.setResponses([reply("must not run")]);
+    const session = await reopened.open();
+    try {
+      assert.equal(session.inspectOnly, "legacy");
+      await assert.rejects(session.send("change files"), /inspect-only/i);
+      await assert.rejects(session.compact(), /inspect-only/i);
+      await assert.rejects(session.abort(), /inspect-only/i);
+    } finally {
+      await session.close();
+    }
+    assert.equal(await readFile(join(cwd, "sample.txt"), "utf8"), "original");
+  });
+});
+
+test("a swap inside the effects layer cannot write into the replacement", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  const { IdentityEnv } = await import("../dist/identity-env.js");
+  const original = IdentityEnv.prototype.writeFile;
+  let swapped = false;
+  IdentityEnv.prototype.writeFile = async function (
+    this: InstanceType<typeof IdentityEnv>,
+    ...args
+  ) {
+    if (!swapped) {
+      swapped = true;
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+    }
+    return original.apply(this, args);
+  };
+  try {
+    await withHome(home, async () => {
+      const file = (await project(cwd)).fresh();
+      const { fake, open } = fauxSession(cwd, file);
+      fake.setResponses([
+        reply(call("write", { path: "landed.txt", content: "bad" }), { stopReason: "toolUse" }),
+        ({ messages }) => {
+          assert.match(JSON.stringify(messages), /checkout at this path changed/i);
+          return reply("Blocked.");
+        },
+      ]);
+      const session = await open();
+      try {
+        assert.equal(await session.send("write it"), "Blocked.");
+      } finally {
+        await session.close();
+      }
+      assert.equal(swapped, true);
+      assert.equal(existsSync(join(cwd, "landed.txt")), false);
+      assert.equal(existsSync(join(moved, "landed.txt")), false);
+    });
+  } finally {
+    IdentityEnv.prototype.writeFile = original;
+  }
+});
+
+test("opening a legacy interrupted session does not write to its history", async (t) => {
+  const { home, cwd } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    await crash(cwd, file, "tool");
+    const db = new DatabaseSync(file);
+    try {
+      db.exec("BEGIN");
+      db.prepare(
+        "DELETE FROM document_revisions WHERE document_id IN (SELECT id FROM documents WHERE kind = 'wu.project')",
+      ).run();
+      db.prepare("DELETE FROM documents WHERE kind = 'wu.project'").run();
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    const before = new DatabaseSync(file, { readOnly: true });
+    let revision: unknown;
+    try {
+      revision = before
+        .prepare("SELECT next_seq FROM durable_metadata WHERE singleton = 1")
+        .get()?.next_seq;
+    } finally {
+      before.close();
+    }
+    await rm(file + ".writer", { force: true });
+    const { open } = fauxSession(cwd, file);
+    const session = await open();
+    try {
+      assert.equal(session.inspectOnly, "legacy");
+      await assert.rejects(session.resume(), /inspect-only/i);
+      await assert.rejects(session.abort(), /inspect-only/i);
+    } finally {
+      await session.close();
+    }
+    assert.equal(existsSync(file + ".writer"), false);
+    const after = new DatabaseSync(file, { readOnly: true });
+    try {
+      assert.equal(
+        after.prepare("SELECT next_seq FROM durable_metadata WHERE singleton = 1").get()?.next_seq,
+        revision,
+      );
+    } finally {
+      after.close();
+    }
+  });
+});
+
+test("unavailable checkout identity fails history lookup closed", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([reply("answer")]);
+    const first = await open();
+    try {
+      assert.equal(await first.send("prompt"), "answer");
+    } finally {
+      await first.close();
+    }
+    await rename(cwd, moved);
+    const history = await project(cwd);
+    assert.equal(history.sessions.length, 0);
+    assert.equal(history.inspectable[0]?.inspectOnly, "checkout-unavailable");
+    const { open: reopen } = fauxSession(cwd, file);
+    const inspected = await reopen();
+    try {
+      assert.equal(inspected.inspectOnly, "checkout-unavailable");
+      await assert.rejects(inspected.send("no"), /inspect-only/i);
+    } finally {
+      await inspected.close();
+    }
+  });
+});
+
+test("a swap during authorization blocks prompted work and paused recovery", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([reply("answer")]);
+    const first = await open();
+    try {
+      assert.equal(await first.send("initial"), "answer");
+    } finally {
+      await first.close();
+    }
+    const gate = barrier();
+    let calls = 0;
+    const gated = fauxSession(cwd, file);
+    const session = await gated.open(async () => {
+      calls++;
+      if (calls === 1) await gate.pause();
+    });
+    gated.fake.setResponses([reply("must not run")]);
+    try {
+      const sending = assert.rejects(session.send("blocked prompt"), /changed/i);
+      await gate.started;
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+      gate.release();
+      await sending;
+      const page = await session.root.entries({}, 20, undefined, ctx);
+      const prompts = page.items
+        .flatMap((entry) => entry.model ?? [])
+        .filter((message) => message.role === "user")
+        .map((message) => message.content);
+      assert.deepEqual(prompts, ["initial"]);
+    } finally {
+      gate.release();
+      await session.close();
+    }
+  });
+});
+
+test("a gated swap in a read open cannot return replacement content", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  const { IdentityEnv } = await import("../dist/identity-env.js");
+  const original = IdentityEnv.prototype.openBinaryReader;
+  let swapped = false;
+  IdentityEnv.prototype.openBinaryReader = async function (
+    this: InstanceType<typeof IdentityEnv>,
+    ...args
+  ) {
+    if (!swapped) {
+      swapped = true;
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+      await writeFile(join(cwd, "sample.txt"), "replacement secret");
+    }
+    return original.apply(this, args);
+  };
+  try {
+    await withHome(home, async () => {
+      const file = (await project(cwd)).fresh();
+      const { fake, open } = fauxSession(cwd, file);
+      let seen = "";
+      fake.setResponses([
+        reply(call("read", { path: "sample.txt" }), { stopReason: "toolUse" }),
+        ({ messages }) => {
+          seen = JSON.stringify(messages);
+          return reply("Done.");
+        },
+      ]);
+      const session = await open();
+      try {
+        assert.equal(await session.send("read it"), "Done.");
+      } finally {
+        await session.close();
+      }
+      assert.equal(swapped, true);
+      assert.doesNotMatch(seen, /replacement secret/);
+      assert.match(seen, /checkout at this path changed/i);
+    });
+  } finally {
+    IdentityEnv.prototype.openBinaryReader = original;
+  }
+});
+
+test("a swap during Harness.open restores the original session and opens inspect-only", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    await crash(cwd, file, "tool");
+    const revision = () => {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        return db.prepare("SELECT next_seq FROM durable_metadata WHERE singleton = 1").get()
+          ?.next_seq;
+      } finally {
+        db.close();
+      }
+    };
+    const before = revision();
+    const realOpen = Harness.open;
+    let swapped = false;
+    t.mock.method(Harness, "open", async (...args: Parameters<typeof Harness.open>) => {
+      if (!swapped) {
+        swapped = true;
+        await rename(cwd, moved);
+        await mkdir(cwd);
+        await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+      }
+      return realOpen(...args);
+    });
+    const models = createModels();
+    const fake = fauxProvider({ api: "faux", models: [{ id: "faux-1" }] });
+    models.setProvider(fake.provider);
+    const session = await openSession(file, cwd, models);
+    try {
+      assert.equal(session.inspectOnly, "checkout-changed");
+      await assert.rejects(session.resume(), /inspect-only/i);
+    } finally {
+      await session.close();
+    }
+    assert.equal(swapped, true);
+    assert.equal(revision(), before);
+  });
+});
+
+test("the picker can open a checkout-unavailable history row for inspection", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([reply("saved answer")]);
+    const first = await open();
+    try {
+      assert.equal(await first.send("saved prompt"), "saved answer");
+    } finally {
+      await first.close();
+    }
+    await rename(cwd, moved);
+    const summary = (await project(cwd)).inspectable[0];
+    assert.ok(summary);
+    assert.equal(summary.inspectOnly, "checkout-unavailable");
+    const models = createModels();
+    const faux = fauxProvider({ api: "faux", models: [{ id: "faux-1" }] });
+    models.setProvider(faux.provider);
+    const session = await openSession(summary, cwd, models);
+    try {
+      assert.equal(session.inspectOnly, "checkout-unavailable");
+      const transcriptItems = session.watch.value.entries;
+      assert.ok(transcriptItems.length > 0);
+    } finally {
+      await session.close();
+    }
+  });
+});
+
+test("a rejected write leaves no parent directories in a replacement", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  const cp = await import("node:child_process");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const originalSpawn = cp.default.spawn;
+  let swapped = false;
+  cp.default.spawn = ((...args: Parameters<typeof cp.default.spawn>) => {
+    if (!swapped) {
+      swapped = true;
+      fsSync.renameSync(cwd, moved);
+      fsSync.mkdirSync(cwd);
+      fsSync.writeFileSync(join(cwd, "AGENTS.md"), "replacement instructions");
+    }
+    return originalSpawn(...args);
+  }) as typeof cp.default.spawn;
+  syncBuiltinESMExports();
+  try {
+    await withHome(home, async () => {
+      const file = (await project(cwd)).fresh();
+      const { fake, open } = fauxSession(cwd, file);
+      fake.setResponses([
+        reply(call("write", { path: "nested/deeper/file.txt", content: "bad" }), {
+          stopReason: "toolUse",
+        }),
+        ({ messages }) => {
+          assert.match(JSON.stringify(messages), /checkout at this path changed/i);
+          return reply("Blocked.");
+        },
+      ]);
+      const session = await open();
+      try {
+        assert.equal(await session.send("write nested"), "Blocked.");
+      } finally {
+        await session.close();
+      }
+      assert.equal(swapped, true);
+      assert.equal(existsSync(join(cwd, "nested")), false);
+      assert.equal(existsSync(join(moved, "nested")), false);
+    });
+  } finally {
+    cp.default.spawn = originalSpawn;
+    syncBuiltinESMExports();
+  }
+});
+
+test("reading a FIFO does not block the session", { timeout: 3000 }, async (t) => {
+  const { home, cwd } = await checkout(t);
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("mkfifo", [join(cwd, "pipe")]);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([
+      reply(call("read", { path: "pipe" }), { stopReason: "toolUse" }),
+      ({ messages }) => {
+        assert.match(JSON.stringify(messages), /Not a regular file|invalid/i);
+        return reply("Handled.");
+      },
+    ]);
+    const session = await open();
+    try {
+      assert.equal(await session.send("read pipe"), "Handled.");
+    } finally {
+      await session.close();
+    }
+  });
+});
+
+test("writing an existing FIFO does not block the session", { timeout: 3000 }, async (t) => {
+  const { home, cwd } = await checkout(t);
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("mkfifo", [join(cwd, "pipe")]);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([
+      reply(call("write", { path: "pipe", content: "data" }), { stopReason: "toolUse" }),
+      ({ messages }) => {
+        assert.match(JSON.stringify(messages), /failed|no such|device|invalid|regular/i);
+        return reply("Handled.");
+      },
+    ]);
+    const session = await open();
+    try {
+      assert.equal(await session.send("write pipe"), "Handled.");
+    } finally {
+      await session.close();
+    }
+  });
+});

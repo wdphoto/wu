@@ -6,7 +6,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
 import { ROOT_CONVERSATION_ID, UserEntry } from "@earendil-works/pi-durable";
+import { projectIdentity } from "./project-identity.js";
 
 // Two names for one database would have different .writer files. Reject
 // links and special files before opening either SQLite connection.
@@ -47,12 +50,276 @@ export type SessionSummary = {
   identity?: string;
   revision?: number;
   automatic?: boolean;
+  /** Identity recorded when this session opened. */
+  projectIdentity?: string;
+  /** The checkout identity expected by the lookup that produced this summary. */
+  checkoutIdentity?: string;
+  /** Present when this session must not write or resume in this checkout. */
+  inspectOnly?: "legacy" | "checkout-changed" | "checkout-unavailable";
+  /** The project path that produced this summary, for rechecking under lock. */
+  projectCwd?: string;
 };
+
+function wrapExecutor(
+  target: SqliteExecutor,
+  check: () => void,
+  onWrite?: () => void,
+): SqliteExecutor {
+  const write = (run: () => Promise<unknown>) => {
+    check();
+    onWrite?.();
+    return run();
+  };
+  return {
+    exec(sql) {
+      return write(() => target.exec(sql)) as Promise<void>;
+    },
+    run(sql, ...params) {
+      return write(() => target.run(sql, ...params)) as Promise<void>;
+    },
+    runCounted(sql, ...params) {
+      return write(() => target.runCounted(sql, ...params)) as Promise<number>;
+    },
+    get(sql, ...params) {
+      return target.get(sql, ...params);
+    },
+    all(sql, ...params) {
+      return target.all(sql, ...params);
+    },
+  };
+}
+
+function nodeExecutor(database: DatabaseSync): SqliteExecutor {
+  return {
+    async exec(sql) {
+      database.exec(sql);
+    },
+    async run(sql, ...params) {
+      database.prepare(sql).run(...params);
+    },
+    async runCounted(sql, ...params) {
+      return Number(database.prepare(sql).run(...params).changes);
+    },
+    async get<T extends object>(sql: string, ...params: SqliteValue[]) {
+      return database.prepare(sql).get(...params) as T | undefined;
+    },
+    async all<T extends object>(sql: string, ...params: SqliteValue[]) {
+      return database.prepare(sql).all(...params) as T[];
+    },
+  };
+}
+
+/** Open SQLite with a guard checked synchronously immediately before every
+ * write statement and immediately before the transaction COMMIT runs. */
+export async function openGuardedSqliteStorage(
+  file: string,
+  guard: () => string | undefined,
+  onWrite?: () => void,
+) {
+  const check = () => {
+    const problem = guard();
+    if (problem) throw Error(problem);
+  };
+  // Check before opening: DatabaseSync creates a missing file in the path it
+  // resolves, and WU_HOME may itself be inside the checkout.
+  check();
+  const database = new DatabaseSync(file, { timeout: 5000 });
+  try {
+    check();
+    database.exec("PRAGMA journal_mode = WAL");
+    check();
+    database.exec("PRAGMA synchronous = NORMAL");
+    database.exec("PRAGMA wal_autocheckpoint = 1000");
+    check();
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+  let operationTail = Promise.resolve();
+  function serial<T>(action: () => T | Promise<T>): Promise<T> {
+    const result = operationTail.then(action);
+    operationTail = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+  const raw = nodeExecutor(database);
+  const guarded = wrapExecutor(raw, check, onWrite);
+  const db: SqliteDatabase = {
+    exec(sql) {
+      return serial(() => guarded.exec(sql));
+    },
+    run(sql, ...params) {
+      return serial(() => guarded.run(sql, ...params));
+    },
+    runCounted(sql, ...params) {
+      return serial(() => guarded.runCounted(sql, ...params));
+    },
+    get(sql, ...params) {
+      return serial(() => raw.get(sql, ...params));
+    },
+    all(sql, ...params) {
+      return serial(() => raw.all(sql, ...params));
+    },
+    transaction<T>(callback: (transaction: SqliteExecutor) => Promise<T>) {
+      return serial(async () => {
+        check();
+        database.exec("BEGIN IMMEDIATE");
+        let active = true;
+        const txTarget = nodeExecutor(database);
+        const txGuarded = wrapExecutor(txTarget, check, onWrite);
+        const tx: SqliteExecutor = {
+          exec(sql) {
+            if (!active)
+              return Promise.reject(Error("SQLite transaction handle is no longer active"));
+            return txGuarded.exec(sql);
+          },
+          run(sql, ...params) {
+            if (!active)
+              return Promise.reject(Error("SQLite transaction handle is no longer active"));
+            return txGuarded.run(sql, ...params);
+          },
+          runCounted(sql, ...params) {
+            if (!active)
+              return Promise.reject(Error("SQLite transaction handle is no longer active"));
+            return txGuarded.runCounted(sql, ...params);
+          },
+          get(sql, ...params) {
+            if (!active)
+              return Promise.reject(Error("SQLite transaction handle is no longer active"));
+            return txTarget.get(sql, ...params);
+          },
+          all(sql, ...params) {
+            if (!active)
+              return Promise.reject(Error("SQLite transaction handle is no longer active"));
+            return txTarget.all(sql, ...params);
+          },
+        };
+        try {
+          const result = await callback(tx);
+          active = false;
+          // Checked in the same synchronous continuation as COMMIT.
+          check();
+          database.exec("COMMIT");
+          return result;
+        } catch (error) {
+          active = false;
+          try {
+            database.exec("ROLLBACK");
+          } catch (rollbackError) {
+            throw new AggregateError(
+              [error, rollbackError],
+              "SQLite transaction failed and rollback failed",
+            );
+          }
+          throw error;
+        }
+      });
+    },
+    close() {
+      return serial(() => {
+        try {
+          database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        } finally {
+          database.close();
+        }
+      });
+    },
+  };
+  return SqliteStorage.open(db);
+}
+
+/** Copy one SQLite session to a fresh path as a single consistent snapshot,
+ * including frames still in its WAL, without modifying the source. */
+export function snapshotSqlite(source: string, destination: string) {
+  const db = new DatabaseSync(source, { readOnly: true });
+  try {
+    const escaped = destination.replaceAll("'", "''");
+    db.exec(`VACUUM INTO '${escaped}'`);
+  } finally {
+    db.close();
+  }
+}
+
+/** Whether the session has live tasks or unsettled submissions that a
+ * writable harness open may reconcile or commit. */
+export function sessionHasPendingWork(file: string): boolean {
+  try {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const row = db
+        .prepare(`
+        SELECT
+          (SELECT count(*) FROM tasks WHERE status NOT IN ('terminal')) +
+          (SELECT count(*) FROM submissions WHERE status IN ('queued', 'placed')) AS n
+      `)
+        .get();
+      return typeof row?.n === "number" && row.n > 0;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return true;
+  }
+}
+
+export type SessionAccess =
+  "missing" | "fresh" | "writable" | "legacy" | "checkout-changed" | "checkout-unavailable";
+
+/** Classify an existing session file without writing: identity is checked
+ * before any writable Durable open can migrate or advance the database. */
+export function classifySession(file: string, checkoutIdentity: string | undefined): SessionAccess {
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return "missing";
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const metadata = db
+      .prepare(`
+      SELECT version FROM durable_schema JOIN durable_metadata USING (singleton)
+      WHERE singleton = 1
+    `)
+      .get();
+    if (metadata?.version !== 3) throw Error("Unsupported Durable schema");
+    const project = db
+      .prepare(`
+      SELECT json_extract(r.content, '$.identity') AS identity
+      FROM documents d
+      JOIN document_revisions r ON r.document_id = d.id AND r.kind = 'base'
+      WHERE d.kind = 'wu.project' AND d.scope_kind = 'conversation'
+        AND d.owner_id = ? AND d.family = 0 AND d.retired_at IS NULL
+      ORDER BY r.seq DESC LIMIT 1
+    `)
+      .get(ROOT_CONVERSATION_ID);
+    const recorded = typeof project?.identity === "string" ? project.identity : undefined;
+    if (recorded !== undefined) {
+      if (checkoutIdentity === undefined) return "checkout-unavailable";
+      return recorded === checkoutIdentity ? "writable" : "checkout-changed";
+    }
+    const work = db
+      .prepare(`
+      SELECT
+        (SELECT count(*) FROM entries WHERE conversation_id = ?) +
+        (SELECT count(*) FROM tasks WHERE conversation_id = ?) +
+        (SELECT count(*) FROM submissions WHERE conversation_id = ?) AS n
+    `)
+      .get(ROOT_CONVERSATION_ID, ROOT_CONVERSATION_ID, ROOT_CONVERSATION_ID);
+    if (typeof work?.n !== "number") throw Error("Invalid session");
+    if (work.n > 0) return "legacy";
+    return checkoutIdentity === undefined ? "checkout-unavailable" : "fresh";
+  } finally {
+    db.close();
+  }
+}
 
 // File mtimes measure checkpoints, not conversation activity. A single read
 // sees committed WAL frames too. Durable 1.10's storage opener runs migrations
 // even in read-only mode, so keep this schema-dependent query here.
-function inspect(file: string): SessionSummary | undefined {
+function inspect(
+  file: string,
+  checkoutIdentity: string | undefined,
+  projectCwd?: string,
+): SessionSummary | undefined {
   try {
     const key = identity(file);
     if (!key) throw Error("Missing session");
@@ -82,6 +349,21 @@ function inspect(file: string): SessionSummary | undefined {
       if (!row) return; // Blank terminals and orphaned legacy .title files.
       const { prompt, time } = row;
       if (typeof prompt !== "string") throw Error("Invalid prompt");
+      const project = db
+        .prepare(`
+        SELECT json_extract(r.content, '$.identity') AS identity
+        FROM documents d
+        JOIN document_revisions r ON r.document_id = d.id AND r.kind = 'base'
+        WHERE d.kind = 'wu.project' AND d.scope_kind = 'conversation'
+          AND d.owner_id = ? AND d.family = 0 AND d.retired_at IS NULL
+        ORDER BY r.seq DESC LIMIT 1
+      `)
+        .get(ROOT_CONVERSATION_ID);
+      const recorded = typeof project?.identity === "string" ? project.identity : undefined;
+      let inspectOnly: SessionSummary["inspectOnly"];
+      if (checkoutIdentity === undefined) inspectOnly = "checkout-unavailable";
+      else if (recorded === undefined) inspectOnly = "legacy";
+      else if (recorded !== checkoutIdentity) inspectOnly = "checkout-changed";
       return {
         file,
         identity: key,
@@ -89,6 +371,10 @@ function inspect(file: string): SessionSummary | undefined {
         preview: prompt.replace(/\s+/g, " ").slice(0, 80),
         time:
           typeof time === "number" && Number.isFinite(new Date(time).getTime()) ? time : undefined,
+        projectIdentity: recorded,
+        checkoutIdentity,
+        projectCwd,
+        inspectOnly,
       };
     } finally {
       db.close();
@@ -96,24 +382,25 @@ function inspect(file: string): SessionSummary | undefined {
   } catch {
     // A busy, damaged or newer database might be the latest. Never skip it
     // silently and send the user's next prompt to a different conversation.
-    return { file, preview: "[unavailable]" };
+    return { file, preview: "[unavailable]", checkoutIdentity, projectCwd };
   }
 }
 
-function list(dir: string) {
+function list(dir: string, checkoutIdentity: string | undefined, projectCwd?: string) {
   const sessions: SessionSummary[] = [];
   for (const name of readdirSync(dir)) {
     if (!/^[a-f0-9-]{36}\.sqlite$/.test(name)) continue;
-    const summary = inspect(join(dir, name));
+    const summary = inspect(join(dir, name), checkoutIdentity, projectCwd);
     if (summary) sessions.push(summary);
   }
   return sessions.sort((a, b) => (b.time ?? 0) - (a.time ?? 0) || a.file.localeCompare(b.file));
 }
 
 export function latest(sessions: SessionSummary[]): SessionSummary {
-  const first = sessions[0];
+  const writable = sessions.filter((session) => !session.inspectOnly);
+  const first = writable[0];
   if (!first) throw Error("No sessions here yet. Start with wu.");
-  if (sessions.some((s) => s.time === undefined) || first.time === sessions[1]?.time) {
+  if (writable.some((s) => s.time === undefined) || first.time === writable[1]?.time) {
     throw Error("Cannot determine the latest session. Choose one with wu -r.");
   }
   return { ...first, automatic: true };
@@ -121,18 +408,26 @@ export function latest(sessions: SessionSummary[]): SessionSummary {
 
 // A picker may have been open for minutes. Check again under the writer lock
 // before Durable can create a missing database or start opening a changed one.
-export function verifySelection(selected: SessionSummary) {
+export async function verifySelection(selected: SessionSummary) {
+  // Re-read the live checkout identity: a replacement between picker display
+  // and open must not reuse the old snapshot's identity.
+  const checkoutIdentity = selected.projectCwd
+    ? await projectIdentity(selected.projectCwd)
+    : selected.checkoutIdentity;
+  if (checkoutIdentity === undefined && selected.inspectOnly !== "checkout-unavailable")
+    throw Error("Project directory unavailable. Choose again with wu -r.");
   // For -c a competing writer may have added a newer prompt elsewhere.
   const current = selected.automatic
-    ? latest(list(dirname(selected.file)))
-    : inspect(selected.file);
+    ? latest(list(dirname(selected.file), checkoutIdentity, selected.projectCwd))
+    : inspect(selected.file, checkoutIdentity, selected.projectCwd);
   if (
     !selected.revision ||
     current?.file !== selected.file ||
     current.identity !== selected.identity ||
     current.revision !== selected.revision ||
     current.time !== selected.time ||
-    current.preview !== selected.preview
+    current.preview !== selected.preview ||
+    current.inspectOnly !== selected.inspectOnly
   ) {
     throw Error("Session unavailable or changed. Choose again with wu -r.");
   }
@@ -146,11 +441,17 @@ export async function project(cwd: string, readOnly = false) {
     .digest("hex");
   const dir = join(process.env.WU_HOME || join(homedir(), ".wu"), "sessions", key);
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  const checkoutIdentity = await projectIdentity(cwd);
+  const scan = () => list(dir, checkoutIdentity, cwd);
   return {
     fresh: () => join(dir, randomUUID() + ".sqlite"),
     // Don't open every database when starting a fresh conversation.
     get sessions() {
-      return list(dir);
+      return scan().filter((session) => !session.inspectOnly);
+    },
+    // The picker may show old history for inspection without granting writes.
+    get inspectable() {
+      return scan();
     },
   };
 }
