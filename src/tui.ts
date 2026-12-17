@@ -1,14 +1,15 @@
 /** The terminal is a view, not a second conversation. Durable's watch supplies
  * both startup history and live updates. Only presentation choices live here. */
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
   AssistantEntry,
   ConversationTranscript,
   UserEntry,
+  type AgentState,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
 import {
+  decodeKittyPrintable,
   getKeybindings,
   setKeybindings,
   KeybindingsManager,
@@ -16,16 +17,24 @@ import {
   isKeyRepeat,
   isKeyRelease,
   matchesKey,
+  truncateToWidth,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
-import { modelChoices } from "./names.js";
-import { type CodingSession, defaultModel, hasQueuedWrite, live } from "./session.js";
-import { isTheme, loadTheme, saveTheme } from "./theme.js";
+import { modelRefText, refOf, resolveModel, shortName } from "./names.js";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { supportedThinkingLevels } from "./thinking.js";
+import type { AuthInfo, ModelRef } from "./providers.js";
+import { type CodingSession, hasQueuedWrite, live, thinkingText } from "./session.js";
+import { isTheme, loadTheme, saveTheme, type Theme } from "./theme.js";
 import { clean, turnUsage } from "./transcript.js";
 import type { Tokometer } from "./tokometer.js";
-import { screen } from "./screen.js";
+import { accent, dim, screen } from "./screen.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [id] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+
+export type AuthDescribe = (ref?: ModelRef) => AuthInfo | Promise<AuthInfo>;
+const defaultAuth: AuthDescribe = () => ({ route: "custom", configured: false });
 // Number() alone also accepts exponents, hex and fractional forms.
 export function positiveIndex(value: string) {
   const n = Number(value);
@@ -39,7 +48,10 @@ const exitCommands = new Map<string, Exit>([
   ["/resume", "resume"],
 ]);
 
-export async function interactive(session: CodingSession, authRoute = "custom"): Promise<Exit> {
+export async function interactive(
+  session: CodingSession,
+  authInfo: AuthDescribe = defaultAuth,
+): Promise<Exit> {
   const exit = Promise.withResolvers<Exit>();
   let shuttingDown = false;
   // Process signals close the session rather than invoking the editor's
@@ -55,7 +67,7 @@ export async function interactive(session: CodingSession, authRoute = "custom"):
   try {
     let next: Exit;
     try {
-      next = await edit(session, exit, authRoute);
+      next = await edit(session, exit, authInfo);
     } finally {
       await session.close();
     }
@@ -74,6 +86,96 @@ function outputLength(parts: readonly { text?: string; thinking?: string; argume
     for (const _ of text) length++;
   }
   return length;
+}
+
+function printableInput(data: string) {
+  const decoded = decodeKittyPrintable(data);
+  if (decoded !== undefined) return decoded;
+  for (const char of data) {
+    const code = char.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) return undefined;
+  }
+  return data.length ? data : undefined;
+}
+
+function pickerPaste(data: string) {
+  const start = "\x1b[200~";
+  const end = "\x1b[201~";
+  if (!data.startsWith(start) || !data.endsWith(end)) return undefined;
+  if (data.length < start.length + end.length) return undefined;
+  return clean(data.slice(start.length, data.length - end.length))
+    .replace(/^\n+|\n+$/g, "")
+    .replace(/\n/g, " ")
+    .replace(/\t/g, " ");
+}
+
+function pickerPalette(theme: Theme) {
+  const truecolor = theme === "dark" || theme === "light";
+  const fg = (rgb: string, ansi: string) => (truecolor ? `\x1b[38;2;${rgb}m` : ansi);
+  const bg = (rgb: string) => (truecolor ? `\x1b[48;2;${rgb}m` : "");
+  return {
+    panelBg: bg(theme === "dark" ? "19;17;15" : "250;237;166"),
+    searchBg: bg(theme === "dark" ? "18;16;14" : "252;240;173"),
+    selectedBg: bg(theme === "dark" ? "43;37;24" : "238;219;135"),
+    border: fg(theme === "dark" ? "52;48;45" : "170;151;88", "\x1b[2m"),
+    text: fg(theme === "dark" ? "232;231;231" : "8;7;4", "\x1b[39m"),
+    muted: fg(theme === "dark" ? "143;141;140" : "75;72;59", "\x1b[2m"),
+    dim: fg(theme === "dark" ? "93;90;57" : "120;110;78", "\x1b[2m"),
+    accent: fg(theme === "dark" ? "255;221;51" : "181;26;0", "\x1b[36m"),
+    tag: fg(theme === "dark" ? "169;180;255" : "62;77;170", "\x1b[34m"),
+    error: fg(theme === "dark" ? "255;147;136" : "113;0;33", "\x1b[31m"),
+    selectedText: fg(theme === "dark" ? "255;246;208" : "8;7;4", "\x1b[1m"),
+  };
+}
+
+function wrapPickerFooter(text: string, width: number, maxLines = 2) {
+  const words = clean(text).split(" ");
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    const next = current ? current + " " + word : word;
+    if (current && visibleWidth(next) > width) {
+      lines.push(current);
+      current = word;
+    } else current = next;
+  }
+  if (current) lines.push(current);
+  if (lines.length > maxLines) {
+    const kept = lines.slice(0, maxLines);
+    kept[maxLines - 1] = truncateToWidth((kept[maxLines - 1] ?? "") + " …", width);
+    return kept;
+  }
+  return lines.length ? lines : [""];
+}
+
+function pickerCanvas(width: number, bg: string) {
+  let out = bg;
+  let used = 0;
+  return {
+    add(text: string, color = "", bold = false, dimmed = false) {
+      if (color || bold || dimmed) {
+        out += "\x1b[22m";
+        if (color) out += color;
+        if (bold) out += "\x1b[1m";
+        if (dimmed) out += "\x1b[2m";
+      }
+      const fitted = truncateToWidth(text, Math.max(0, width - used));
+      out += fitted;
+      used += visibleWidth(fitted);
+    },
+    pad(count = 1) {
+      if (count <= 0) return;
+      out += " ".repeat(count);
+      used += count;
+    },
+    get used() {
+      return used;
+    },
+    finish() {
+      if (used < width) out += " ".repeat(width - used);
+      return out + "\x1b[0m";
+    },
+  };
 }
 
 function latestAnswer(view: TranscriptView) {
@@ -112,13 +214,17 @@ export function observeMeter(
   );
 }
 
-async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, authRoute: string) {
+async function edit(
+  session: CodingSession,
+  exit: PromiseWithResolvers<Exit>,
+  authInfo: AuthDescribe,
+) {
   const { root, watch, models } = session;
   const transcript = new ConversationTranscript((query, limit, context) =>
     root.entries(query, limit, undefined, context),
   );
   let view = transcript.merge(watch.value);
-  let note: string | { kind: "context" } = "",
+  let note: string | { kind: "context" } = session.notice ?? "",
     expandAll = false;
   let colors = loadTheme();
   const toggled = new Set<string>();
@@ -161,10 +267,425 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
     const state = live(view);
     return state.run || state.compactions?.length || hasQueuedWrite(view.docs["pi.inbox"]);
   }
+  interface PickerEntry {
+    key: string;
+    provider: string;
+    modelId: string;
+    model?: Model<Api>;
+    current: boolean;
+    unavailable?: boolean;
+  }
+  let picker:
+    | { query: string; all: PickerEntry[]; entries: PickerEntry[]; index: number }
+    | undefined;
+  let pickerNotice = "";
+  let pickerRowVisible = false;
+  const pickerAuthMeta = new Map<string, string>();
+  const pickerAuthPending = new Set<string>();
+  let pickerVisibleEntries: PickerEntry[] = [];
+
+  function loadPickerMeta() {
+    if (!picker) return;
+    for (const entry of pickerVisibleEntries) {
+      if (entry.unavailable) continue;
+      if (pickerAuthMeta.has(entry.provider) || pickerAuthPending.has(entry.provider)) continue;
+      pickerAuthPending.add(entry.provider);
+      const provider = entry.provider;
+      const modelId = entry.modelId;
+      void (async () => {
+        try {
+          const auth = await authInfo({ provider, modelId });
+          pickerAuthMeta.set(
+            provider,
+            auth.configured
+              ? `${auth.route} · configured`
+              : auth.route === "not configured"
+                ? "not configured"
+                : `${auth.route} · not configured`,
+          );
+        } catch {
+          /* Leave meta blank if auth status cannot be described. */
+        } finally {
+          pickerAuthPending.delete(provider);
+          if (picker && !stopped) render();
+        }
+      })();
+    }
+  }
+
+  function currentRef() {
+    const raw = view.docs["pi.agent"] as AgentState | undefined;
+    return raw?.model;
+  }
+
+  function pickerCatalog(current: ModelRef | undefined) {
+    const entries: PickerEntry[] = [];
+    if (current && !models.getModel(current.provider, current.modelId)) {
+      entries.push({
+        key: modelRefText(current),
+        provider: current.provider,
+        modelId: current.modelId,
+        current: true,
+        unavailable: true,
+      });
+    }
+    for (const model of models.getModels()) {
+      entries.push({
+        key: modelRefText({ provider: model.provider, modelId: model.id }),
+        provider: model.provider,
+        modelId: model.id,
+        model,
+        current:
+          current !== undefined &&
+          current.provider === model.provider &&
+          current.modelId === model.id,
+      });
+    }
+    return entries;
+  }
+
+  function filterPicker() {
+    if (!picker) return;
+    pickerRowVisible = false;
+    const query = picker.query.trim().toLowerCase();
+    picker.entries = query
+      ? picker.all.filter((entry) => {
+          if (entry.key.toLowerCase().includes(query)) return true;
+          if (entry.modelId.toLowerCase().includes(query)) return true;
+          if (shortName(entry.modelId).toLowerCase().includes(query)) return true;
+          return entry.model ? entry.model.name.toLowerCase().includes(query) : false;
+        })
+      : picker.all;
+    const currentIndex = picker.entries.findIndex((entry) => entry.current);
+    const availableIndex = picker.entries.findIndex((entry) => !entry.unavailable);
+    picker.index = !query && currentIndex >= 0 ? currentIndex : Math.max(0, availableIndex);
+    pickerNotice = "";
+    render();
+  }
+
+  function openPicker() {
+    editor.menu = undefined;
+    const current = currentRef();
+    const all = pickerCatalog(current);
+    picker = { query: "", all, entries: all, index: 0 };
+    const currentIndex = all.findIndex((entry) => entry.current);
+    const availableIndex = all.findIndex((entry) => !entry.unavailable);
+    picker.index = currentIndex >= 0 ? currentIndex : Math.max(0, availableIndex);
+    pickerNotice = "";
+    pickerRowVisible = false;
+    render();
+  }
+
+  function closePicker() {
+    picker = undefined;
+    pickerNotice = "";
+    pickerRowVisible = false;
+    render();
+  }
+
+  function movePicker(delta: number) {
+    if (!picker) return;
+    let index = picker.index;
+    while (true) {
+      const next = index + delta;
+      if (next < 0 || next >= picker.entries.length) break;
+      index = next;
+      if (!picker.entries[index]?.unavailable) {
+        picker.index = index;
+        pickerNotice = "";
+        pickerRowVisible = false;
+        render();
+        return;
+      }
+    }
+  }
+
+  async function modelSetNote(selected: Model<Api>) {
+    const result = await session.setModel(refOf(selected));
+    const auth = await authInfo(result.ref);
+    if (result.unchanged) {
+      return [
+        "Model unchanged: " + modelRefText(result.ref),
+        "Thinking: " +
+          thinkingText(result.thinkingLevel) +
+          " · options: " +
+          result.levels.join(" · "),
+      ].join("\n");
+    }
+    return [
+      "Model set: " + modelRefText(result.ref) + " · account access not checked",
+      "Auth: " +
+        auth.route +
+        " · " +
+        (auth.configured ? "credential configured" : "credentials not configured"),
+      "Thinking: " +
+        thinkingText(result.thinkingLevel ?? undefined) +
+        (result.preserved ? " (kept)" : ""),
+      result.resetReason,
+      "Thinking options: " + result.levels.join(" · "),
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  function commitPicker() {
+    if (!pickerRowVisible) {
+      pickerNotice = "Resize terminal to see the selected model";
+      render();
+      return;
+    }
+    const entry = picker?.entries[picker.index];
+    if (!entry) {
+      pickerNotice = "No matching models";
+      render();
+      return;
+    }
+    if (entry.unavailable || !entry.model) {
+      pickerNotice = "Saved model unavailable · choose an available model";
+      render();
+      return;
+    }
+    const selected = entry.model;
+    closePicker();
+    run(async () => {
+      note = await modelSetNote(selected);
+    });
+  }
+
+  function pickerMetaFor(entry: PickerEntry) {
+    if (entry.unavailable) return "not in catalog";
+    return pickerAuthMeta.get(entry.provider) ?? "";
+  }
+
+  function pickerColumns(left: string, right: string, width: number) {
+    const lw = visibleWidth(left);
+    const rw = visibleWidth(right);
+    if (lw + rw + 1 <= width) return left + " ".repeat(width - lw - rw) + right;
+    return truncateToWidth(left, width);
+  }
+
+  function pickerRow(
+    entry: PickerEntry,
+    selected: boolean,
+    width: number,
+    pal = pickerPalette(colors),
+  ) {
+    const keyText = entry.unavailable ? `${entry.key} · unavailable · saved pin` : entry.key;
+    const metaText = clean(pickerMetaFor(entry));
+    const inner = Math.max(1, width - 2);
+    const mark = selected ? "› " : "  ";
+    const canvas = pickerCanvas(width, selected ? pal.selectedBg : pal.panelBg);
+    canvas.add(" ");
+    canvas.add(mark, pal.accent, selected);
+    const keyColor = entry.unavailable ? pal.error : selected ? pal.selectedText : pal.tag;
+    const keyRoom = metaText ? inner - 2 - visibleWidth(metaText) - 2 : inner - 2;
+    const shownKey = truncateToWidth(clean(keyText), Math.max(0, keyRoom));
+    canvas.add(shownKey, keyColor, selected);
+    if (metaText && visibleWidth(shownKey) + 2 + visibleWidth(metaText) <= inner - 2) {
+      canvas.pad(inner - 2 - visibleWidth(shownKey) - visibleWidth(metaText));
+      canvas.add(metaText, selected ? pal.selectedText : pal.muted, false, !selected);
+    }
+    canvas.add(" ");
+    return canvas.finish();
+  }
+
+  function pickerPanelLines(width: number, available: number) {
+    const pal = pickerPalette(colors);
+    if (!picker || available < 1) {
+      pickerRowVisible = false;
+      pickerVisibleEntries = [];
+      return [];
+    }
+    const state = picker;
+    const paused = session.recovery ? " · paused: inspection only" : "";
+    const highlighted = state.entries[state.index];
+    let footer = pickerNotice;
+    if (!footer) {
+      if (!highlighted) footer = "No matching models";
+      else if (highlighted.unavailable)
+        footer = "Saved model unavailable · choose an available model";
+      else {
+        const levels = highlighted.model ? supportedThinkingLevels(highlighted.model) : [];
+        const thinking = `thinking: ${levels.length ? levels.join(" · ") : "none"}`;
+        const auth = pickerMetaFor(highlighted);
+        const full = `${thinking} · ${auth ? `auth: ${auth}` : "auth/status shown for selected model"} · draft preserved below`;
+        footer = visibleWidth(full) <= width - 2 ? full : `${thinking} · draft preserved below`;
+      }
+    }
+    if (available === 1) {
+      pickerRowVisible = false;
+      pickerVisibleEntries = [];
+      const status = pickerNotice
+        ? pickerNotice
+        : `Model picker · filter › ${state.query} · ${state.entries.length} matches`;
+      return [truncateToWidth(clean(status), width)];
+    }
+    const headerLine = (background: string) => {
+      const canvas = pickerCanvas(width, background);
+      canvas.add(" ");
+      canvas.add("Model picker", pal.accent, true);
+      canvas.add(` · ${state.entries.length} matches`, pal.text);
+      if (paused) canvas.add(paused, pal.dim, false, true);
+      const remaining = width - 2 - canvas.used;
+      for (const hint of ["Esc close · ↑↓ move · Enter select", "Esc close · ↑↓ · Enter"]) {
+        if (remaining > visibleWidth(hint) + 1) {
+          canvas.pad(remaining - visibleWidth(hint));
+          canvas.add(hint, pal.muted, false, true);
+          break;
+        }
+      }
+      canvas.add(" ");
+      return canvas.finish();
+    };
+    const searchLine = (background: string) => {
+      const canvas = pickerCanvas(width, background);
+      canvas.add(" ");
+      if (state.query) canvas.add(`filter › ${state.query}`, pal.text);
+      else canvas.add("filter › type provider, id or alias…", pal.muted);
+      canvas.add(" ");
+      return canvas.finish();
+    };
+    const borderLine = (background: string) => {
+      const canvas = pickerCanvas(width, background);
+      canvas.add("─".repeat(Math.max(0, width)), pal.border);
+      return canvas.finish();
+    };
+    const footerLines = (text: string, background: string) =>
+      wrapPickerFooter(text, Math.max(1, width - 2), 2).map((line) => {
+        const canvas = pickerCanvas(width, background);
+        canvas.add(" ");
+        canvas.add(line, pickerNotice ? pal.text : pal.muted, false, !pickerNotice);
+        canvas.add(" ");
+        return canvas.finish();
+      });
+    if (available === 2) {
+      pickerRowVisible = false;
+      pickerVisibleEntries = [];
+      const canvas = pickerCanvas(width, pal.panelBg);
+      canvas.add(" ");
+      const content =
+        pickerNotice ||
+        (state.query ? `filter › ${state.query}` : "filter › type provider, id or alias…");
+      canvas.add(truncateToWidth(clean(content), Math.max(0, width - 2)), pal.text);
+      canvas.add(" ");
+      return [headerLine(pal.panelBg), canvas.finish()];
+    }
+    const wrappedFooter = wrapPickerFooter(footer, Math.max(1, width - 2), 2);
+    const cellsFixed = 7 + wrappedFooter.length;
+    const cells = available >= cellsFixed + 1;
+    const rowsAvailable = cells ? Math.max(1, available - cellsFixed) : Math.max(1, available - 3);
+    let start = 0;
+    if (state.entries.length > rowsAvailable) {
+      start = Math.max(
+        0,
+        Math.min(state.index - Math.floor(rowsAvailable / 2), state.entries.length - rowsAvailable),
+      );
+    }
+    const visibleEntries = state.entries.slice(start, start + rowsAvailable);
+    pickerVisibleEntries = visibleEntries;
+    loadPickerMeta();
+    const rows = visibleEntries.length
+      ? visibleEntries.map((entry, offset) =>
+          pickerRow(entry, start + offset === state.index, width, pal),
+        )
+      : [
+          (() => {
+            const canvas = pickerCanvas(width, pal.panelBg);
+            canvas.add(" ");
+            canvas.add("No matching models", pal.muted);
+            canvas.add(" ");
+            return canvas.finish();
+          })(),
+        ];
+    pickerRowVisible = Boolean(highlighted && visibleEntries.includes(highlighted));
+    if (cells) {
+      return [
+        borderLine(pal.panelBg),
+        headerLine(pal.panelBg),
+        borderLine(pal.panelBg),
+        searchLine(pal.searchBg),
+        borderLine(pal.panelBg),
+        ...rows,
+        borderLine(pal.panelBg),
+        ...footerLines(footer, pal.panelBg),
+        borderLine(pal.panelBg),
+      ];
+    }
+    if (available === 3) {
+      const selected =
+        highlighted && pickerRowVisible
+          ? pickerRow(highlighted, true, width, pal)
+          : (rows[0] ?? "");
+      return [headerLine(pal.panelBg), truncateToWidth(searchLine(pal.searchBg), width), selected];
+    }
+    const header = pickerColumns(
+      accent("Model picker") + ` · ${state.entries.length} matches` + (paused ? dim(paused) : ""),
+      dim("Esc close · ↑↓ move · Enter select"),
+      width,
+    );
+    const search = truncateToWidth(
+      "filter › " + (state.query || dim("type provider, id or alias…")),
+      width,
+    );
+    const withBorders = available >= 6;
+    return withBorders
+      ? [
+          dim("─".repeat(Math.max(0, width))),
+          header,
+          search,
+          ...rows,
+          truncateToWidth(clean(footer), width),
+          dim("─".repeat(Math.max(0, width))),
+        ]
+      : [header, search, ...rows, truncateToWidth(clean(footer), width)];
+  }
+
+  function pickerKey(data: string) {
+    if (!picker) return;
+    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+l")) return closePicker();
+    if (matchesKey(data, "enter")) return commitPicker();
+    if (matchesKey(data, "up")) return movePicker(-1);
+    if (matchesKey(data, "down")) return movePicker(1);
+    if (matchesKey(data, "backspace")) {
+      picker.query = picker.query.slice(0, -1);
+      return filterPicker();
+    }
+    const pasted = pickerPaste(data);
+    if (pasted !== undefined) {
+      if (pasted) {
+        picker.query += pasted;
+        filterPicker();
+      }
+      return;
+    }
+    const printable = printableInput(data);
+    if (printable !== undefined) {
+      picker.query += printable;
+      filterPicker();
+    }
+  }
+
+  function cycleThinking() {
+    run(async () => {
+      const result = await session.cycleThinking();
+      const modelText = modelRefText(result.ref);
+      if (result.levels.length === 0) {
+        note = `Thinking options: none · no cycle · ${modelText}`;
+        return;
+      }
+      if (result.levels.length === 1) {
+        note = `Thinking options: ${result.levels[0]} · only one level · ${modelText}`;
+        return;
+      }
+      note = `Thinking set: ${result.thinkingLevel} · ${modelText}`;
+    });
+  }
   async function command(text: string) {
     note = "";
-    const [cmd, arg, extra] = text.split(/\s+/, 3);
+    const [cmd] = text.split(/\s+/, 1);
     if (!cmd) return;
+    const rest = text.slice(cmd.length).trim();
+    const [arg, extra] = cmd === "/model" ? [rest, undefined] : rest.split(/\s+/, 2);
     const next = exitCommands.get(cmd);
     if (
       cmd.startsWith("/") &&
@@ -191,14 +712,16 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
     else if (cmd === "/context") note = { kind: "context" };
     else if (cmd === "/usage") note = turnUsage(view);
     else if (cmd === "/session") {
-      const { model, thinkingLevel } = await session.agent();
+      const state = await session.settings();
+      const auth = await authInfo(state.ref);
       note = [
         "\nSession: " + session.id,
         "Project: " + session.cwd,
-        "Auth route: " + authRoute,
-        "Model: " + (model ? model.provider + "/" + model.modelId : "none"),
-        "Thinking: " +
-          (thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : "no Wu level requested"),
+        "Auth route: " + auth.route,
+        "Auth status: " +
+          (auth.configured ? "credential configured" : "credentials not configured"),
+        "Model: " + (state.ref ? modelRefText(state.ref) : "none"),
+        "Thinking: " + thinkingText(state.thinkingLevel),
       ].join("\n");
     } else if (cmd === "/more") {
       const index = positiveIndex(arg ?? "");
@@ -215,37 +738,37 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
     } else if (cmd === "/model") {
-      const choices = modelChoices(models.getModels("openai").map((m) => m.id));
-      const id = arg && (choices.get(arg) ?? arg);
-      if (id) await session.setModel(id);
-      const ref = id ? { provider: "openai", modelId: id } : (await session.agent()).model;
-      const selected = ref && models.getModel(ref.provider, ref.modelId);
-      const other = [...choices.keys()].filter(
-        (name) => name !== defaultModel && choices.get(name) !== selected?.id,
-      );
-      if (choices.has(defaultModel) && choices.get(defaultModel) !== selected?.id)
-        other.unshift(defaultModel);
-      note = [
-        arg
-          ? "Model set: " + id + " · access not checked"
-          : "Local OpenAI catalog · account access not checked",
-        !arg && "Selected: " + (ref?.modelId ?? "none") + (selected ? "" : " (not in catalog)"),
-        selected && "Thinking options: " + getSupportedThinkingLevels(selected).join(" · "),
-        !arg && other.join(" · "),
-      ]
-        .filter(Boolean)
-        .join("\n");
+      if (!arg) {
+        openPicker();
+      } else {
+        try {
+          note = await modelSetNote(resolveModel(models, arg));
+        } catch (error) {
+          if (error instanceof Error && error.message.startsWith("Unknown model: radius/")) {
+            const auth = await authInfo({ provider: "radius", modelId: arg.slice(7) });
+            if (auth.catalogNote) throw Error(`${error.message}\n${auth.catalogNote}`);
+          }
+          throw error;
+        }
+      }
+    } else if (cmd === "/thinking") {
+      const result = await session.thinking(arg);
+      if (arg) {
+        if ("unsupported" in result && result.unsupported)
+          note = "Unsupported level: " + arg + ". Thinking options: " + result.levels.join(" · ");
+        else note = "Thinking set: " + thinkingText(result.thinkingLevel);
+      } else {
+        note = [
+          "Thinking: " + thinkingText(result.thinkingLevel),
+          "Thinking options: " + result.levels.join(" · "),
+        ].join("\n");
+      }
+    } else if (cmd === "/compact") {
+      if (session.recovery) throw Error("Resolve interrupted work first");
+      note = await session.compact();
     } else if (session.recovery) {
       if (text !== "/continue") throw Error("Resolve interrupted work first");
       await session.resume();
-    } else if (cmd === "/compact") note = await session.compact();
-    else if (cmd === "/thinking") {
-      const { levels, thinkingLevel } = await session.thinking(arg);
-      note = thinkingLevel
-        ? "Thinking set: " + thinkingLevel
-        : (arg ? "Unsupported level: " + arg + ". " : "") +
-          "Thinking options: " +
-          levels.join(" · ");
     } else note = help;
   }
 
@@ -295,14 +818,37 @@ async function edit(session: CodingSession, exit: PromiseWithResolvers<Exit>, au
       }
     });
   };
+  editor.pickerOpen = () => picker !== undefined;
+  editor.pickerLines = (width, available) =>
+    picker ? pickerPanelLines(width, available) : undefined;
   ui.addInputListener((data) => {
     // Pi filters releases for the editor after calling input listeners.
     if (isKeyRelease(data)) return { consume: true };
     if (
       isKeyRepeat(data) &&
-      (matchesKey(data, "ctrl+o") || matchesKey(data, "ctrl+c") || matchesKey(data, "escape"))
+      (matchesKey(data, "ctrl+o") ||
+        matchesKey(data, "ctrl+c") ||
+        matchesKey(data, "escape") ||
+        matchesKey(data, "ctrl+l") ||
+        matchesKey(data, "shift+tab") ||
+        matchesKey(data, "enter"))
     )
       return { consume: true };
+    if (picker) {
+      if (matchesKey(data, "ctrl+c")) closePicker();
+      else {
+        pickerKey(data);
+        return { consume: true };
+      }
+    }
+    if (matchesKey(data, "ctrl+l")) {
+      openPicker();
+      return { consume: true };
+    }
+    if (matchesKey(data, "shift+tab")) {
+      cycleThinking();
+      return { consume: true };
+    }
     if (matchesKey(data, "escape") && editor.menu) return;
     if (matchesKey(data, "ctrl+o")) {
       expandAll = !expandAll;

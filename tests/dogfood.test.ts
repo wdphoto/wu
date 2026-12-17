@@ -99,8 +99,8 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
       await expect("Verified locally.");
       tty.write("/usage\r");
       await expect("Last turn: 240 tokens");
-      tty.write("/model gpt-5.4\r");
-      await expect("Model set: gpt-5.4");
+      tty.write("/model openai/gpt-5.4\r");
+      await expect("Model set: openai/gpt-5.4");
       tty.write("/context\r");
       await expect("Context estimate unavailable");
       await expect("gpt-5.4");

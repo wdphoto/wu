@@ -6,9 +6,9 @@ import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import manifest from "../package.json" with { type: "json" };
-import { openAI } from "./models.js";
+import { openProviders } from "./providers.js";
 import { latest, project, type SessionSummary } from "./storage.js";
-import { modelChoices } from "./names.js";
+import { defaultModelChoice, modelRefText, refOf, resolveModel } from "./names.js";
 import { defaultModel, openSession } from "./session.js";
 import { projectReader } from "./project-read.js";
 import { print, PrintInterrupted } from "./print.js";
@@ -22,7 +22,7 @@ const help = `wu ${manifest.version} — a local Durable coding agent
   wu --read-only     project text reads only; separate history (supported macOS)
   wu -c              continue the latest prompt (use -r if ambiguous)
   wu -r              pick a project session
-  wu --model ID      choose an OpenAI name or ID (default: ${defaultModel}, low thinking)
+  wu --model REF     choose a provider/modelId or unambiguous alias (default: openai/${defaultModel}, low thinking)
 
 Use only in trusted projects. The agent can run shell commands and edit files
 with your account's permissions. In Wu, type /help for controls.`;
@@ -48,11 +48,30 @@ async function main() {
   const cwd = process.cwd();
   const readOnly = values["read-only"];
   const reader = readOnly ? projectReader(cwd) : undefined;
-  const { models, authorize, authRoute } = openAI();
-  const requested = values.model || process.env.WU_MODEL || defaultModel;
-  const modelId =
-    modelChoices(models.getModels("openai").map((m) => m.id)).get(requested) ?? requested;
+  const providers = await openProviders();
+  const { models, authorize } = providers;
+  // Radius is the only provider with a dynamic catalog. Its refresh is scoped
+  // to that provider, honors timeout/abort, and never blocks another provider
+  // on failure. Static catalogs are unchanged.
+  await providers.refresh();
+  const radiusNotice = (await providers.authInfo("radius")).catalogNote;
+  function resolveInput(input: string) {
+    try {
+      return refOf(resolveModel(models, input));
+    } catch (error) {
+      if (
+        radiusNotice &&
+        /^radius\//.test(input.trim()) &&
+        error instanceof Error &&
+        error.message.startsWith("Unknown model:")
+      )
+        throw Error(`${error.message}\n${radiusNotice}`);
+      throw error;
+    }
+  }
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
+  let pendingStartupOverride =
+    mode !== "new" && values.model !== undefined ? resolveInput(values.model) : undefined;
 
   while (mode !== "quit") {
     const history = await project(cwd, readOnly);
@@ -100,13 +119,32 @@ async function main() {
         picker.close();
       }
     }
-    // Reopening uses the saved agent, even when today's default is invalid.
-    const model = mode === "new" ? { provider: "openai", modelId } : undefined;
-    if (model && !models.getModel(model.provider, modelId))
-      throw Error("Unknown OpenAI model: " + modelId);
-    const session = await openSession(target, cwd, models, model, authorize, reader);
+    // Reopening uses the saved exact ref. WU_MODEL only seeds new sessions;
+    // an explicit launch --model overrides an idle reopened pin under the lock.
+    const model =
+      mode === "new"
+        ? values.model !== undefined
+          ? resolveInput(values.model)
+          : process.env.WU_MODEL
+            ? resolveInput(process.env.WU_MODEL)
+            : refOf(defaultModelChoice(models))
+        : undefined;
+    const override = pendingStartupOverride;
+    pendingStartupOverride = undefined;
+    if (model && !models.getModel(model.provider, model.modelId))
+      throw Error("Unknown model: " + modelRefText(model));
+    const session = await openSession(
+      target,
+      cwd,
+      models,
+      model,
+      authorize,
+      reader,
+      override ? { override } : {},
+    );
     if (values.print) {
       try {
+        if (session.notice) console.error("wu: " + clean(session.notice));
         await print(session, values.print);
       } catch (err) {
         // A consumer such as head closed stdout. Match shell SIGPIPE status.
@@ -117,7 +155,7 @@ async function main() {
       }
       return;
     }
-    mode = await interactive(session, authRoute);
+    mode = await interactive(session, (ref) => providers.authInfo(ref));
   }
 }
 

@@ -7,6 +7,14 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+## [0.0.39] - 2026-12-16
+
+### Added
+
+- Choose configured Pi provider models by exact ref or unambiguous alias with `/model`, the Ctrl+L in-pane picker, or `--model`; inspect and set thinking with `/thinking` or Shift+Tab. Saved sessions keep exact model and thinking pins; switching providers sends retained context to the newly selected provider on the next request.
+- Pi credentials remain read-only. Trusted user-level `models.json` entries add compatible endpoints, Radius refreshes its account catalog, and OpenAI never silently falls back from Pi OAuth to API-key billing. Small-window models (8k+) get bounded compaction.
+- Interrupted work is bound to its resolved provider route, including adapter API and fixed static credential identity. Unverified delegated Bedrock routes are fail-closed for recovery and in-turn follow-ups as documented in the README.
+
 ### Changed
 
 - Wax now uses a brighter yellow (`#FFDD33`), and Paper uses a 41% tint of the same yellow (`#FFF1AB`).
@@ -240,7 +248,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.38...HEAD
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.39...HEAD
+[0.0.39]: https://github.com/wdphoto/wu/compare/v0.0.38...v0.0.39
 [0.0.38]: https://github.com/wdphoto/wu/compare/v0.0.37...v0.0.38
 [0.0.37]: https://github.com/wdphoto/wu/compare/v0.0.36...v0.0.37
 [0.0.36]: https://github.com/wdphoto/wu/compare/v0.0.35...v0.0.36

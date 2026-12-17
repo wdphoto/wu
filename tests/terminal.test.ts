@@ -208,7 +208,7 @@ test("dismissing a menu over overflowing help keeps the caret and footer anchore
 
 test("CLI redraws on resize, switches sessions and restores the terminal", async (t) => {
   const cwd = await workspace(t);
-  const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused", WU_MODEL: "gpt-5.4" };
+  const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused", WU_MODEL: "openai/gpt-5.4" };
   await runTerminal(cwd, cli, env, async (tty, expect) => {
     await expect(enter);
     await expect("gpt-5.4");

@@ -1,3 +1,9 @@
+import type { Models } from "@earendil-works/pi-ai/models";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ModelRef } from "./providers.js";
+
+export const defaultModel = "luna";
+
 // Only alias named families. A dated snapshot or specialized variant is
 // never a candidate for a general-purpose default.
 export function shortName(id: string) {
@@ -23,4 +29,71 @@ export function modelChoices(ids: readonly string[]) {
       choices.set(name, id);
   }
   return choices;
+}
+
+export function refOf(model: Pick<Model<Api>, "provider" | "id">): ModelRef {
+  return { provider: model.provider, modelId: model.id };
+}
+
+export function modelRefText(ref: ModelRef) {
+  return `${ref.provider}/${ref.modelId}`;
+}
+
+export function modelShortText(ref: ModelRef) {
+  return `${ref.provider}/${shortName(ref.modelId)}`;
+}
+
+function ambiguous(input: string, choices: readonly ModelRef[]) {
+  const labels = choices.map(modelRefText).sort();
+  return Error(`Ambiguous model "${input}". Use provider/modelId: ${labels.join(" · ")}`);
+}
+
+/** Resolve an explicit provider/modelId, a unique bare ID, or an unambiguous
+ * short alias. Saved exact refs bypass this and are never rewritten. */
+export function resolveModel(models: Models, input: string): Model<Api> {
+  const value = input.trim();
+  if (!value) throw Error("Model name is empty.");
+  const slash = value.indexOf("/");
+  if (slash > 0) {
+    const providerId = value.slice(0, slash);
+    const modelPart = value.slice(slash + 1);
+    if (modelPart && models.getProvider(providerId)) {
+      const exact = models.getModel(providerId, modelPart);
+      if (exact) return exact;
+      const alias = modelChoices(models.getModels(providerId).map((model) => model.id)).get(
+        modelPart,
+      );
+      if (alias && alias !== modelPart && shortName(alias) === modelPart) {
+        const selected = models.getModel(providerId, alias);
+        if (selected) return selected;
+      }
+      throw Error(`Unknown model: ${value}`);
+    }
+  }
+  const exact = models.getModels().filter((model) => model.id === value);
+  const only = exact.length === 1 ? exact[0] : undefined;
+  if (only) return only;
+  if (exact.length > 1) throw ambiguous(value, exact.map(refOf));
+  const aliases: Model<Api>[] = [];
+  for (const provider of models.getProviders()) {
+    const ids = models.getModels(provider.id).map((model) => model.id);
+    const alias = modelChoices(ids).get(value);
+    if (alias && alias !== value && shortName(alias) === value) {
+      const selected = models.getModel(provider.id, alias);
+      if (selected) aliases.push(selected);
+    }
+  }
+  const onlyAlias = aliases.length === 1 ? aliases[0] : undefined;
+  if (onlyAlias) return onlyAlias;
+  if (aliases.length > 1) throw ambiguous(value, aliases.map(refOf));
+  throw Error(`Unknown model: ${value}`);
+}
+
+/** The default is always OpenAI's newest Luna, never a catalog-wide alias. */
+export function defaultModelChoice(models: Models): Model<Api> {
+  const ids = models.getModels("openai").map((model) => model.id);
+  const id = modelChoices(ids).get(defaultModel);
+  const selected = id ? models.getModel("openai", id) : undefined;
+  if (!selected) throw Error(`Unknown model: openai/${defaultModel}`);
+  return selected;
 }

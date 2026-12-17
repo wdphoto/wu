@@ -1,6 +1,6 @@
 {
   "name": "wu",
-  "version": "0.0.38",
+  "version": "0.0.39",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -24,7 +24,8 @@
     "@earendil-works/chord": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
-    "@earendil-works/pi-tui": "1.10.0"
+    "@earendil-works/pi-tui": "1.10.0",
+    "@smithy/core": "3.42.1"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

@@ -2,7 +2,7 @@
  * presentation choices; no key handling or scheduling lives here. */
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { shortName } from "./names.js";
+import { modelRefText, modelShortText } from "./names.js";
 import { Tokometer } from "./tokometer.js";
 import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
 import {
@@ -78,9 +78,11 @@ export function readSummary(paths: readonly string[], start: number, width: numb
 }
 
 const style = (code: number) => (s: string) => "\x1b[" + code + "m" + s + "\x1b[0m";
-const dim = style(2),
+export const dim = style(2),
   accent = style(36),
   bold = style(1),
+  tag = style(34),
+  red = style(31),
   plain = (s: string) => s;
 const theme = {
   heading: bold,
@@ -128,8 +130,10 @@ const selectList = {
 
 // Keep selection synchronous: a whole prefix and Enter can arrive in one read.
 // Pi still owns editing, including undo, paste, history and cursor movement.
-class CommandEditor extends Editor {
+export class CommandEditor extends Editor {
   menu?: SelectList;
+  pickerOpen?: () => boolean;
+  pickerLines?: (width: number, available: number) => string[] | undefined;
 
   override handleInput(data: string) {
     if (this.menu) {
@@ -161,6 +165,10 @@ class CommandEditor extends Editor {
   }
 
   menuLines(width: number, available: number) {
+    if (this.pickerLines) {
+      const lines = this.pickerLines(width, available);
+      if (lines !== undefined) return lines;
+    }
     if (!this.menu) return [];
     if (available < 1) {
       // Never let an invisible selection intercept Enter.
@@ -355,8 +363,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         : footer;
       const budget = Math.max(1, height - bottom.length);
       const cursor = input.findIndex((line) => line.includes(CURSOR_MARKER));
-      const start = Math.max(0, cursor - budget + 1);
-      const draft = input.slice(start, start + budget);
+      const pickerOpen = editor.pickerOpen?.() ?? false;
+      const draftBudget = pickerOpen ? Math.max(0, budget - 1) : budget;
+      const start = Math.max(0, cursor - Math.max(1, draftBudget) + 1);
+      const draft = draftBudget > 0 ? input.slice(start, start + draftBudget) : [];
       const menu = editor.menuLines(width, budget - draft.length);
       const controls = [
         ...(overflow ? footer : []),
@@ -601,7 +611,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
                 model.contextWindow +
                 " tokens"
               : "Context estimate unavailable",
-            "Model: " + (ref?.modelId ?? "none"),
+            "Model: " + (ref ? modelRefText(ref) : "none"),
             "Basis: latest assistant usage total divided by the model window. Requires a model match and fresh usage after compaction or a history gap. Excludes later input and tool results.",
             compaction,
           ].join("\n");
@@ -612,11 +622,11 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
       session.readOnly && "read-only",
       state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
-      !model && (ref ? clean(ref.modelId) : "Model") + " unavailable · choose /model",
+      !model && (ref ? clean(modelRefText(ref)) : "Model") + " unavailable · choose /model",
       session.warning,
     ].filter((part): part is string => typeof part === "string" && part.length > 0);
     status.details = [
-      model && ref ? clean(shortName(ref.modelId)) : "",
+      model && ref ? clean(modelShortText(ref)) : "",
       agent.thinkingLevel ?? "",
       pressure,
     ];
