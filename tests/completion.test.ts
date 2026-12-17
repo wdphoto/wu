@@ -72,3 +72,27 @@ test("completion stays bounded to the checkout and disabled for files in read-on
     else process.env.PATH = oldPath;
   }
 });
+
+test("completion finds direct matches in a large checkout and skips control names", async (t) => {
+  const cwd = await workspace(t);
+  await mkdir(join(cwd, "aaa"), { recursive: true });
+  await mkdir(join(cwd, "src"), { recursive: true });
+  const batch = Array.from({ length: 1000 }, (_, i) =>
+    writeFile(join(cwd, "aaa", `file-${i}.txt`), ""),
+  );
+  await Promise.all(batch);
+  await writeFile(join(cwd, "README.md"), "readme");
+  await writeFile(join(cwd, "src", "completion.ts"), "export {};");
+  await writeFile(join(cwd, "evil\x1b[31m.txt"), "bad");
+  const provider = createCompletionProvider(cwd, false, []);
+  const signal = new AbortController().signal;
+  const readme = await provider.getSuggestions(["@README.md"], 0, 10, { signal, force: false });
+  assert.equal(readme?.items[0]?.label, "README.md");
+  const completion = await provider.getSuggestions(["@completion.ts"], 0, 14, {
+    signal,
+    force: false,
+  });
+  assert.equal(completion?.items[0]?.label, "src/completion.ts");
+  const evil = await provider.getSuggestions(["@evil"], 0, 5, { signal, force: false });
+  assert.equal(evil, null);
+});

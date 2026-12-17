@@ -91,6 +91,27 @@ test("Ctrl+T toggles collapsed thinking blocks", async (t) => {
   });
 });
 
+test("moving to a new line dismisses a stale completion menu", async (t) => {
+  const cwd = await workspace(t);
+  await mkdir(join(cwd, "src"));
+  await writeFile(join(cwd, "src", "screen.ts"), "export {};\n");
+  let data = "";
+  await runTerminal(cwd, script, { COPY_TEST: "1" }, async (tty, expect) => {
+    tty.onData((chunk) => {
+      data += chunk;
+    });
+    await expect("faux-1");
+    tty.write("Read @scre");
+    await expect("src/screen.ts");
+    tty.write("\x1b\r");
+    await expect("Read @scre");
+    tty.write("\r");
+    await expect("copy me answer");
+    assert.doesNotMatch(data, /@@screen\.ts/);
+    tty.write("/quit\r");
+  });
+});
+
 test("@ and Tab completion insert bounded paths without submitting", async (t) => {
   const cwd = await workspace(t);
   await mkdir(join(cwd, "src"));

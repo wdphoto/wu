@@ -1,13 +1,36 @@
 /** Bounded completion for Wu's editor. Slash commands stay synchronous and
  * compact; file/path suggestions enumerate only the verified launch checkout,
- * skip symlinks, and are disabled in read-only mode. */
-import { readdirSync, realpathSync, statSync } from "node:fs";
+ * reject symlinks/control names, and are disabled in read-only mode. */
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 
 export type CommandChoice = { value: string; label: string; description?: string };
 
 type Entry = { path: string; isDir: boolean };
+
+const IGNORED = new Set([
+  ".git",
+  ".kaiju",
+  "node_modules",
+  "dist",
+  "build",
+  "coverage",
+  "vendor",
+  "__pycache__",
+  "target",
+]);
+const MAX_VISITED = 2000;
+const MAX_PER_DIR = 200;
 
 function hasControl(value: string) {
   for (const char of value) {
@@ -46,53 +69,60 @@ function safeRoot(root: string, available: () => boolean) {
   }
 }
 
-/** Walk a relative directory without following symlinks. Throws to fail closed
- * when the checkout or a directory can no longer be verified. */
+/** List one checkout-relative directory. Verify the directory identity before
+ * and after reading, reject symlink components, and fail closed on any error. */
 function listDirectory(
   root: string,
   relDir: string,
   available: () => boolean,
 ): Entry[] | undefined {
-  if (!available()) return undefined;
-  const dir = resolve(root, relDir);
+  if (!available() || hasControl(relDir)) return undefined;
+  const cleanRel = relDir.replace(/\\/g, "/").replace(/\/$/, "");
+  if (cleanRel === ".") return listDirectory(root, "", available);
+  if (cleanRel && !allowedPrefix(cleanRel)) return undefined;
+  const dir = cleanRel ? resolve(root, cleanRel) : root;
   if (dir !== root && !insideRoot(root, dir)) return undefined;
+  let fd: number | undefined;
   try {
-    const real = realpathSync(dir);
-    if (!insideRoot(root, real) && real !== root) return undefined;
-    if (!statSync(real).isDirectory()) return undefined;
+    let before: ReturnType<typeof lstatSync>;
+    try {
+      before = lstatSync(dir);
+    } catch {
+      return undefined;
+    }
+    if (!before.isDirectory() || before.isSymbolicLink()) return undefined;
+    if (realpathSync(dir) !== dir) return undefined;
+    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const opened = fstatSync(fd);
+    if (!opened.isDirectory() || opened.dev !== before.dev || opened.ino !== before.ino)
+      return undefined;
     const entries: Entry[] = [];
-    for (const item of readdirSync(real, { withFileTypes: true })) {
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
       if (hasControl(item.name)) continue;
-      if (item.name === ".git" || item.isSymbolicLink()) continue;
+      if (IGNORED.has(item.name) || item.isSymbolicLink()) continue;
       const isDir = item.isDirectory();
       if (!isDir && !item.isFile()) continue;
-      const path = relDir
-        ? `${relDir.replace(/\\/g, "/").replace(/\/$/, "")}/${item.name}`
-        : item.name;
+      const path = cleanRel ? `${cleanRel}/${item.name}` : item.name;
       entries.push({ path, isDir });
     }
     if (!available()) return undefined;
+    const after = lstatSync(dir);
+    if (
+      !after.isDirectory() ||
+      after.dev !== before.dev ||
+      after.ino !== before.ino ||
+      realpathSync(dir) !== dir
+    )
+      return undefined;
     return entries.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
       return a.path.localeCompare(b.path);
     });
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-}
-
-function walk(root: string, relDir: string, depth: number, out: Entry[], available: () => boolean) {
-  if (depth > 8 || out.length >= 800) return true;
-  const entries = listDirectory(root, relDir, available);
-  if (!entries) return false;
-  for (const entry of entries) {
-    if (out.length >= 800) break;
-    out.push(entry);
-    if (entry.isDir && !entry.path.split("/").some((part) => part === ".git")) {
-      if (!walk(root, entry.path, depth + 1, out, available)) return false;
-    }
-  }
-  return true;
 }
 
 function tokenBeforeCursor(text: string) {
@@ -123,21 +153,56 @@ function quotePath(path: string, isDir: boolean, at: boolean) {
   return { value, label: raw };
 }
 
+/** Breadth-first fuzzy search with direct files checked before descending. */
+function searchFiles(root: string, query: string, available: () => boolean): Entry[] | undefined {
+  const queue: { dir: string; depth: number }[] = [{ dir: "", depth: 0 }];
+  const results: Entry[] = [];
+  let visited = 0;
+  while (queue.length && visited < MAX_VISITED) {
+    if (!available()) return undefined;
+    const current = queue.shift();
+    if (!current) break;
+    const entries = listDirectory(root, current.dir, available);
+    if (!entries) return undefined;
+    for (const entry of entries.filter((item) => !item.isDir).slice(0, MAX_PER_DIR)) {
+      if (!query || score(entry.path, query) > 0) results.push(entry);
+      if (results.length >= 100) break;
+    }
+    if (results.length >= 20) break;
+    for (const entry of entries.filter((item) => item.isDir).slice(0, MAX_PER_DIR)) {
+      if (current.depth < 8) queue.push({ dir: entry.path, depth: current.depth + 1 });
+    }
+    visited += Math.min(entries.length, MAX_PER_DIR);
+    if (results.length > 20) break;
+  }
+  return results
+    .map((entry) => ({ ...entry, score: score(entry.path, query) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => {
+      const diff = b.score - a.score;
+      if (diff !== 0) return diff;
+      const depth = a.path.split("/").length - b.path.split("/").length;
+      if (depth !== 0) return depth;
+      return a.path.length - b.path.length || a.path.localeCompare(b.path);
+    })
+    .slice(0, 20);
+}
+
 function fileMatches(
   root: string,
   token: { token: string; raw: string; at: boolean },
   force: boolean,
   available: () => boolean,
-): Entry[] | null {
+): Entry[] | undefined {
   const raw = token.raw;
-  if (!allowedPrefix(raw)) return null;
+  if (!allowedPrefix(raw)) return undefined;
   if (token.at) {
     const scoped = raw.lastIndexOf("/");
     if (scoped >= 0) {
       const dir = raw.slice(0, scoped + 1);
       const prefix = raw.slice(scoped + 1);
       const entries = listDirectory(root, dir, available);
-      if (!entries) return null;
+      if (!entries) return undefined;
       return entries
         .filter((entry) =>
           (entry.path.slice(dir.length).split("/")[0] ?? "")
@@ -148,28 +213,16 @@ function fileMatches(
     }
     if (!raw) {
       const entries = listDirectory(root, "", available);
-      return entries ? entries.slice(0, 100) : null;
+      return entries ? entries.slice(0, 100) : undefined;
     }
-    const entries: Entry[] = [];
-    if (!walk(root, "", 0, entries, available)) return null;
-    return entries
-      .map((entry) => ({ ...entry, score: score(entry.path, raw) }))
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => {
-        const diff = b.score - a.score;
-        if (diff !== 0) return diff;
-        const depth = a.path.split("/").length - b.path.split("/").length;
-        if (depth !== 0) return depth;
-        return a.path.length - b.path.length || a.path.localeCompare(b.path);
-      })
-      .slice(0, 20);
+    return searchFiles(root, raw, available);
   }
-  if (!force && !raw.includes("/") && !raw.startsWith(".")) return null;
+  if (!force && !raw.includes("/") && !raw.startsWith(".")) return undefined;
   const slash = raw.lastIndexOf("/");
   const dir = slash >= 0 ? raw.slice(0, slash + 1) : "";
   const prefix = slash >= 0 ? raw.slice(slash + 1) : raw;
   const entries = listDirectory(root, dir, available);
-  if (!entries) return null;
+  if (!entries) return undefined;
   return entries
     .filter((entry) =>
       (entry.path.slice(dir.length).split("/")[0] ?? "")
@@ -207,9 +260,15 @@ export function createCompletionProvider(
       if (!entries || !available()) return null;
       const items: AutocompleteItem[] = [];
       for (const entry of entries) {
-        if (hasControl(entry.path)) continue;
         const { value, label } = quotePath(entry.path, entry.isDir, token.at);
-        if (hasControl(value) || hasControl(label)) continue;
+        const rawValue = cleanToken(value);
+        if (
+          hasControl(value) ||
+          hasControl(label) ||
+          !allowedPrefix(rawValue) ||
+          !insideRoot(root, resolve(root, rawValue.replace(/\/$/, "")))
+        )
+          continue;
         items.push({ value, label });
       }
       return items.length ? { items, prefix: token.token } : null;

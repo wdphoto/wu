@@ -141,6 +141,8 @@ export class CommandEditor extends Editor {
   pickerLines?: (width: number, available: number) => string[] | undefined;
   private menuKind: "commands" | "files" = "commands";
   private menuPrefix = "";
+  private menuLine = 0;
+  private menuCol = 0;
   private menuAbort?: AbortController;
   private menuToken = 0;
 
@@ -176,11 +178,15 @@ export class CommandEditor extends Editor {
     const token = ++this.menuToken;
     const controller = new AbortController();
     this.menuAbort = controller;
+    const snapshot = lines.join("\n");
     void this.files
       .getSuggestions(lines, cursorLine, cursorCol, { signal: controller.signal, force })
       .then((suggestions) => {
         if (token !== this.menuToken) return;
         this.menuAbort = undefined;
+        const cursor = this.getCursor();
+        if (cursor.line !== cursorLine || cursor.col !== cursorCol || this.getText() !== snapshot)
+          return;
         if (!suggestions?.items.length) {
           this.menu = undefined;
           this.tui.requestRender();
@@ -188,6 +194,8 @@ export class CommandEditor extends Editor {
         }
         this.menuKind = "files";
         this.menuPrefix = suggestions.prefix;
+        this.menuLine = cursor.line;
+        this.menuCol = cursor.col;
         this.menu = new SelectList(
           suggestions.items.map((item) => ({ value: item.value, label: item.label })),
           5,
@@ -234,10 +242,18 @@ export class CommandEditor extends Editor {
       }
     }
     const before = this.getText();
+    const hadMenu = this.menu !== undefined;
+    const oldLine = this.menuLine;
+    const oldCol = this.menuCol;
     super.handleInput(data);
     const text = this.getText();
     const cursor = this.getCursor();
-    if (cursor.col !== (text.split("\n")[cursor.line] ?? "").length) {
+    const currentLine = text.split("\n")[cursor.line] ?? "";
+    if (cursor.col !== currentLine.length) {
+      this.dismissMenu();
+      return;
+    }
+    if (hadMenu && before === text && (cursor.line !== oldLine || cursor.col !== oldCol)) {
       this.dismissMenu();
       return;
     }
@@ -246,6 +262,8 @@ export class CommandEditor extends Editor {
       const items = commands.filter((c) => c.value.startsWith(text) && c.value !== text);
       this.menuKind = "commands";
       this.menuPrefix = text;
+      this.menuLine = cursor.line;
+      this.menuCol = cursor.col;
       this.menu = items.length ? new SelectList(items, 5, selectList) : undefined;
       return;
     }
