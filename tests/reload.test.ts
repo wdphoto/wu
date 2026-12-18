@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, type Dirent } from "node:fs";
-import { copyFile, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { copyFile, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
 import { spawn } from "@lydell/node-pty";
 import manifest from "../package.json" with { type: "json" };
 import { childEnv, cli, runCli, workspace } from "./fixtures.ts";
@@ -305,7 +306,32 @@ test("reload does not delete an in-place replaced untouched session database", a
   );
   assert.ok(before);
   assert.equal(existsSync(current), true);
-  assert.ok((await readFile(current)).length > 0);
+  assert.deepEqual(await readFile(current), before);
+});
+
+test("reload rejects a nonregular replacement path without reading it", async (t) => {
+  const cwd = await workspace(t);
+  let current = "";
+  await runTerminal(
+    cwd,
+    cli,
+    responsesEnv,
+    async (tty, expect) => {
+      await expect(banner);
+      await expect("luna");
+      const [file] = await sessionFiles(cwd);
+      assert.ok(file);
+      current = file;
+      await rm(file, { force: true });
+      for (const suffix of ["-wal", "-shm"]) await rm(file + suffix, { force: true });
+      execFileSync("mkfifo", [file]);
+      tty.write("/reload\r");
+    },
+    [],
+    1,
+  );
+  assert.equal(lstatSync(current).isFIFO(), true);
+  await rm(current, { force: true });
 });
 
 test("reload rejects a database replaced while idle", async (t) => {

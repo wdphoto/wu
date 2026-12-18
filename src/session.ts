@@ -1576,6 +1576,7 @@ async function openSessionAttempt(
   let fileIdentity: { dev: number; ino: number } | undefined;
   let untouchedFingerprint: string | undefined;
   let removedUntouchedDatabase = false;
+  let checkpointDatabase: (() => Promise<void>) | undefined;
   if (!projectState.inspectOnly) {
     unlock = lockSession(file);
     try {
@@ -1720,6 +1721,9 @@ async function openSessionAttempt(
           () => (guardOpenCommits ? storageGuard() : undefined),
           () => {
             if (guardOpenCommits) openWrites++;
+          },
+          (database) => {
+            checkpointDatabase = () => database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
           },
         );
     let harness: Awaited<ReturnType<typeof Harness.open>>;
@@ -2239,6 +2243,9 @@ async function openSessionAttempt(
         !meaningfulConfig &&
         !inspectionDir
       ) {
+        // Checkpoint setup writes before idle so closing a later-replaced path
+        // has no old WAL frames to write into the replacement database.
+        await checkpointDatabase?.().catch(() => {});
         const content = await readFile(file).catch(() => undefined);
         if (content) untouchedFingerprint = createHash("sha256").update(content).digest("hex");
       }
@@ -2541,16 +2548,18 @@ async function openSessionAttempt(
             let cleanupOwned = false;
             if (cleanupEligible && baselineIdentity && untouchedFingerprint) {
               const current = await lstat(file).catch(() => undefined);
-              const content = await readFile(file).catch(() => undefined);
-              const currentFingerprint = content
-                ? createHash("sha256").update(content).digest("hex")
-                : undefined;
-              cleanupOwned = Boolean(
+              const sameRegularFile = Boolean(
                 current?.isFile() &&
                   current.dev === baselineIdentity.dev &&
-                  current.ino === baselineIdentity.ino &&
-                  currentFingerprint === untouchedFingerprint,
+                  current.ino === baselineIdentity.ino,
               );
+              if (sameRegularFile) {
+                const content = await readFile(file).catch(() => undefined);
+                const currentFingerprint = content
+                  ? createHash("sha256").update(content).digest("hex")
+                  : undefined;
+                cleanupOwned = currentFingerprint === untouchedFingerprint;
+              }
               if (!cleanupOwned) fileIdentity = undefined;
             }
             try {

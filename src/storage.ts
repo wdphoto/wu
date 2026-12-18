@@ -115,6 +115,7 @@ export async function openGuardedSqliteStorage(
   file: string,
   guard: () => string | undefined,
   onWrite?: () => void,
+  onDatabase?: (database: SqliteDatabase) => void,
 ) {
   const check = () => {
     const problem = guard();
@@ -227,6 +228,7 @@ export async function openGuardedSqliteStorage(
       });
     },
   };
+  onDatabase?.(db);
   return SqliteStorage.open(db);
 }
 
