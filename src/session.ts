@@ -145,13 +145,23 @@ export type WithdrawnPrompt = {
   reason: string;
   detail?: string;
 };
+type DismissedData = { ids: number[] };
 export const WithdrawnEntry = defineEntry<WithdrawnData>("wu.withdrawn");
+export const DismissedEntry = defineEntry<DismissedData>("wu.dismissed");
 
 export const withdrawn = (view: Pick<TranscriptView, "items">): WithdrawnPrompt[] => {
+  const dismissed = new Set<number>();
+  for (const item of view.items) {
+    if (item.kind !== "entry" || !DismissedEntry.is(item.entry)) continue;
+    const data = item.entry.data;
+    if (Array.isArray(data.ids))
+      for (const id of data.ids) if (typeof id === "number") dismissed.add(id);
+  }
   const prompts: WithdrawnPrompt[] = [];
   for (const item of view.items) {
     if (item.kind !== "entry" || !WithdrawnEntry.is(item.entry)) continue;
     const data = item.entry.data;
+    if (dismissed.has(data.id)) continue;
     prompts.push({
       seq: data.seq,
       id: data.id as SubmissionId,
@@ -2215,6 +2225,16 @@ async function openSessionAttempt(
         get queued() {
           return recovery.queued;
         },
+        dismiss: (ids: readonly SubmissionId[]) =>
+          ordered(async () => {
+            if (!ids.length) return;
+            assertInspectable();
+            await root.commit(async (tx) => {
+              await tx.appendEntry(DismissedEntry, root.id, {
+                data: { ids: ids.map((id) => Number(id)) },
+              });
+            }, ctx);
+          }),
         resume: () =>
           admit(async (cancel) => {
             const check = () => {

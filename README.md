@@ -75,7 +75,7 @@ New sessions can use Wu-owned models in `$WU_HOME/preferences.json` (default `~/
 
 Sessions created by Wu 0.0.39 or earlier lack checkout identity tracking. Wu excludes them from `wu -c` and shows them as inspect-only history in `wu -r`; editing, prompting, discarding and `/continue` are refused, and the original session is left untouched. Start a new session to work in that directory.
 
-Withdrawn queued prompts are recorded in the conversation with their reason and order after a failed or aborted turn. `/restore N` puts one back in the editor without sending it or overwriting a non-empty draft. Output-limit replies are marked incomplete in history; print mode exits nonzero with an actionable stderr notice after writing any committed partial answer once.
+Withdrawn queued prompts are recorded compactly in the conversation with their reason and order after a failed or aborted turn. `/restore N` puts the full prompt back in the editor without sending it or overwriting a non-empty draft. `/dismiss N` clears one withdrawn note, and `/dismiss` clears all of them without rewriting durable history. Output-limit replies are marked incomplete in history; print mode exits nonzero with an actionable stderr notice after writing any committed partial answer once.
 
 Use `/theme dark` for Wax or `/theme light` for Paper in a truecolor terminal. Wu remembers your choice. `/theme terminal` restores the default terminal colors.
 

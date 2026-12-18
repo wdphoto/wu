@@ -5,6 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import manifest from "../package.json" with { type: "json" };
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
+import { withdrawn } from "../dist/session.js";
+import { fauxSession } from "./fixtures.ts";
 import { copyToClipboard } from "../dist/clipboard.js";
 import { editInExternalEditor } from "../dist/external-editor.js";
 import { workspace } from "./fixtures.ts";
@@ -264,4 +268,40 @@ test("external editor helper preserves the draft on failure and strips one newli
   assert.match(bad.message, /code 3.*prompt unchanged/);
   const missing = await editInExternalEditor("original", "");
   assert.equal(missing.status, "failed");
+});
+
+test("withdrawn notes compact and /dismiss clears them durably", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("second\r");
+    await expect("Queued 1: second");
+    tty.write("third\r");
+    await expect("Queued 2: third");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2 · second · run_failed · /restore 2 · /dismiss 2");
+    await expect("Withdrawn #3 · third · run_failed · /restore 3 · /dismiss 3");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write("\x15/dismiss 2\r");
+    await expect("Dismissed withdrawn prompt #2.");
+    tty.write("/dismiss\r");
+    await expect("Dismissed 1 withdrawn prompt.");
+    tty.write("/quit\r");
+    await expect("cooked");
+  });
+  const session = await fauxSession(cwd).open();
+  try {
+    const transcript = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    );
+    const watch = await session.root.watch(ctx);
+    const view = transcript.merge(watch.value);
+    await watch.stop();
+    assert.deepEqual(withdrawn(view), []);
+  } finally {
+    await session.close();
+  }
 });

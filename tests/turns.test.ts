@@ -61,11 +61,16 @@ test("withdrawn follow-ups are durable, ordered and keep the primary failure", a
     );
     const merged = transcript.merge(reopened.watch.value);
     const { output } = rows(merged);
-    const notes = output.filter((row) => row.kind === "note" && /Withdrawn prompt/.test(row.text));
+    const notes = output.filter((row) => row.kind === "note" && /^Withdrawn #/.test(row.text));
     assert.equal(notes.length, 2);
-    assert.match(notes[0]?.text ?? "", /Withdrawn prompt #2 .*second prompt/);
-    assert.match(notes[1]?.text ?? "", /Withdrawn prompt #3 .*third prompt/);
-    assert.match(notes[0]?.text ?? "", /\/restore 2/);
+    assert.equal(
+      notes[0]?.text,
+      "Withdrawn #2 · second prompt · run_failed · /restore 2 · /dismiss 2",
+    );
+    assert.equal(
+      notes[1]?.text,
+      "Withdrawn #3 · third prompt · run_failed · /restore 3 · /dismiss 3",
+    );
     assert.deepEqual(
       withdrawn(merged).map((item) => item.text),
       ["second prompt", "third prompt"],
@@ -273,6 +278,80 @@ test("recovery discards a queued-only summary explicitly instead of clearing sil
     assert.equal(reopened.recovery, undefined);
     assert.equal(hasQueuedWrite(reopened.watch.value.docs["pi.inbox"]), false);
     assert.equal(JSON.stringify(reopened.watch.value.entries).includes("pi.compaction"), false);
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("withdrawn notes stay compact and dismiss durably without rewriting history", async (t) => {
+  const { fake, open } = await fixture(t);
+  const gate = barrier();
+  fake.setResponses([
+    async () => {
+      await gate.pause();
+      return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+    },
+  ]);
+  const session = await open();
+  const embedded =
+    "and we need to make an item to fix this\n\n Withdrawn #2 · second prompt · run_failed · /restore 2 · /dismiss 2\n\ni get it, but we should have a more graceful solution.";
+  try {
+    const admitted = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    const first = session.send("first prompt", () => admitted[0]?.resolve());
+    await gate.started;
+    const second = session.send("second prompt", () => admitted[1]?.resolve());
+    const third = session.send(embedded, () => admitted[2]?.resolve());
+    await Promise.all(admitted.map((item) => item.promise));
+    gate.release();
+    await assert.rejects(first, /model_error|permanent|error/);
+    await assert.rejects(second, /run_failed/);
+    await assert.rejects(third, /run_failed/);
+    const view = await viewOf(session);
+    const notes = rows(view).output.filter(
+      (row): row is { kind: "note"; text: string } =>
+        row.kind === "note" && /^Withdrawn #/.test(row.text),
+    );
+    assert.equal(notes.length, 2);
+    assert.equal(
+      notes[0]?.text,
+      "Withdrawn #2 · second prompt · run_failed · /restore 2 · /dismiss 2",
+    );
+    assert.equal(
+      notes[1]?.text,
+      "Withdrawn #3 · and we need to make an item to fix this (+2 lines) · run_failed · /restore 3 · /dismiss 3",
+    );
+    assert.doesNotMatch(notes[1]?.text ?? "", /Withdrawn #2/);
+    const items = withdrawn(view);
+    assert.equal(items.length, 2);
+    assert.equal(items[1]?.text, embedded);
+    const firstItem = items[0];
+    if (!firstItem) throw Error("missing withdrawn prompt");
+    await session.dismiss([firstItem.id]);
+    const afterOne = rows(await viewOf(session)).output.filter(
+      (row) => row.kind === "note" && /^Withdrawn #/.test(row.text),
+    );
+    assert.equal(afterOne.length, 1);
+    assert.match(afterOne[0]?.text ?? "", /^Withdrawn #3 /);
+    await session.dismiss(items.map((item) => item.id));
+    assert.deepEqual(withdrawn(await viewOf(session)), []);
+    assert.equal(
+      rows(await viewOf(session)).output.filter(
+        (row) => row.kind === "note" && /^Withdrawn #/.test(row.text),
+      ).length,
+      0,
+    );
+  } finally {
+    await session.close();
+  }
+  const reopened = await open();
+  try {
+    assert.deepEqual(withdrawn(await viewOf(reopened)), []);
+    assert.equal(
+      rows(await viewOf(reopened)).output.filter(
+        (row) => row.kind === "note" && /^Withdrawn #/.test(row.text),
+      ).length,
+      0,
+    );
   } finally {
     await reopened.close();
   }

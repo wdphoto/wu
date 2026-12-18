@@ -14,7 +14,7 @@ import {
   type ToolDiagnostic,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
-import { live, textOf, WithdrawnEntry } from "./session.js";
+import { live, textOf, withdrawn } from "./session.js";
 
 export const clean = (text: string) =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
@@ -367,7 +367,6 @@ export function rows(view: TranscriptView) {
   const output: Row[] = [];
   const tools = new Map<string, { row: ToolRow; name: string; target: unknown }>();
   const notRunIds = new Set<string>();
-  const withdrawnNotes: { seq: number; text: string; reason: string; detail: string }[] = [];
   let compaction = "No compaction in loaded history.";
   let usage: { model: string; provider: string; tokens: number } | undefined;
   for (const item of view.items) {
@@ -377,10 +376,6 @@ export function rows(view: TranscriptView) {
       notRunIds.clear();
       usage = undefined;
       output.push({ kind: "note", text: "… /earlier to load more" });
-      continue;
-    }
-    if (WithdrawnEntry.is(item.entry)) {
-      withdrawnNotes.push(item.entry.data);
       continue;
     }
     if (ResetEntry.is(item.entry)) {
@@ -508,13 +503,20 @@ export function rows(view: TranscriptView) {
   }
   const partial = live(view).generation?.message;
   if (partial) output.push({ kind: "answer", text: clean(textOf(partial.content)) });
-  for (const data of withdrawnNotes.sort((a, b) => a.seq - b.seq)) {
+  for (const prompt of withdrawn(view)) {
+    const lines = prompt.text
+      .split(/\r?\n/)
+      .map((line) => clean(line).trim())
+      .filter(Boolean);
+    const headline = label(lines[0] ?? "", 96) || "(empty)";
+    const extra = lines.length - 1;
+    const detail = prompt.detail ? ": " + label(clean(prompt.detail), 80) : "";
     output.push({
       kind: "note",
       text:
-        `Withdrawn prompt #${data.seq} (not sent): ${clean(data.text)} · ${clean(data.reason)}` +
-        (data.detail ? `: ${clean(data.detail)}` : "") +
-        ` · /restore ${data.seq}`,
+        `Withdrawn #${prompt.seq} · ${headline}` +
+        (extra > 0 ? ` (+${extra} ${extra === 1 ? "line" : "lines"})` : "") +
+        ` · ${clean(prompt.reason)}${detail} · /restore ${prompt.seq} · /dismiss ${prompt.seq}`,
     });
   }
   return { output, usage, compaction, ...project(output) };

@@ -47,7 +47,7 @@ import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · /restore N · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
 const hotkeys =
   "Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -889,7 +889,10 @@ async function edit(
     if (
       cmd.startsWith("/") &&
       (extra ||
-        (arg && !["/fold", "/more", "/restore", "/model", "/thinking", "/theme"].includes(cmd)))
+        (arg &&
+          !["/fold", "/more", "/restore", "/dismiss", "/model", "/thinking", "/theme"].includes(
+            cmd,
+          )))
     )
       throw Error("Unexpected argument. See /help.");
     if (next) {
@@ -964,6 +967,23 @@ async function edit(
         throw Error("Draft not empty; clear it before restoring a withdrawn prompt.");
       editor.setText(item.text);
       note = "Restored withdrawn prompt #" + index + " to the editor (not sent).";
+    } else if (cmd === "/dismiss") {
+      const current = withdrawn(view);
+      if (arg) {
+        const index = positiveIndex(arg);
+        const item = current.find((prompt) => prompt.seq === index);
+        if (!item) throw Error("Use /dismiss N with a withdrawn prompt number.");
+        await session.dismiss([item.id]);
+        note = "Dismissed withdrawn prompt #" + index + ".";
+      } else {
+        if (!current.length) throw Error("No withdrawn prompts to dismiss.");
+        await session.dismiss(current.map((prompt) => prompt.id));
+        note =
+          "Dismissed " +
+          current.length +
+          " withdrawn " +
+          (current.length === 1 ? "prompt." : "prompts.");
+      }
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");
       view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);

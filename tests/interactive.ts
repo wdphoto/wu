@@ -103,6 +103,16 @@ if (process.env.COPY_TEST === "2")
     reply(fauxToolCall("bash", { command: "sleep 1" }), { stopReason: "toolUse" }),
     reply("tool finished"),
   ]);
+if (process.env.WITHDRAW_TEST === "1") {
+  fake.setResponses([
+    async () => {
+      const release = once(process, "SIGUSR2");
+      process.stderr.write("[waiting]");
+      await release;
+      return reply("", { stopReason: "error", errorMessage: "injected failure" });
+    },
+  ]);
+}
 if (process.env.THINK_TEST === "1")
   fake.setResponses([reply([fauxThinking("thought line one"), fauxText("Visible answer.")])]);
 if (process.env.FOLD_TEST === "reopen") {
