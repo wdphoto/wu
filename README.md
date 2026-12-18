@@ -52,7 +52,7 @@ Trusted static user-level `models.json` entries add compatible endpoints. They s
 
 Radius refreshes its account catalog at startup. If refresh fails or times out, Wu keeps the last/bundled catalog and can show a targeted retry or Pi login hint for an unknown Radius model. A configured credential or catalog row does not prove account access; auth status reports credential configuration, not live account usability.
 
-Amazon Bedrock routes whose credential exchange is delegated (for example `credential_process`, SSO/login, assume-role or ECS metadata), and routes resolved by the AWS SDK's ambient endpoint chain, are treated as unverified: Wu permits one model dispatch per idle prompt, may run a tool before refusing a follow-up request in that turn, and refuses `/continue` for interrupted work on those routes. Inspect and discard with Esc before starting a new prompt. Interrupted sessions from older Wu versions without a route pin follow the same discard rule.
+Amazon Bedrock routes whose credential exchange is delegated (for example `credential_process`, SSO/login, assume-role or ECS metadata), and routes resolved by the AWS SDK's ambient endpoint chain, are treated as unverified: Wu permits one model dispatch per idle prompt, may run a tool before refusing a follow-up request in that turn, and refuses `/continue` for interrupted work on those routes. Inspect and discard with Esc before starting a new prompt. Sessions that Wu marks inspect-only—such as older sessions without checkout identity—refuse input and discard; start a new session to continue.
 
 Verified Bedrock routes assume the process environment stays stable during a request. Wu snapshots populated fixed credentials and endpoint choices for its check and outgoing request, but the pinned AWS adapter/SDK can reread process-backed endpoint or auth inputs if the environment changes after the dispatch check; Wu does not rewrite process-global environment to force a snapshot.
 
@@ -70,6 +70,8 @@ New sessions can use Wu-owned models in `$WU_HOME/preferences.json` (default `~/
 ```
 
 `--model` overrides `WU_MODEL`, which overrides `defaultModel`, which overrides builtin `openai/luna` low. When `models` is non-empty, the picker and bare aliases only consider listed models; typing an exact `provider/modelId` outside the list still works. A per-model `thinking` entry overrides `defaultThinking`; unsupported values warn and fall back. Invalid preferences warn and fall back without blocking launch. `/session` shows the preference path and scope. Saved sessions keep their exact pins and ignore preference default changes. Preferences are read at startup; no project preferences or Pi `settings.json` inheritance.
+
+Sessions created by Wu 0.0.39 or earlier lack checkout identity tracking. Wu excludes them from `wu -c` and shows them as inspect-only history in `wu -r`; editing, prompting, discarding and `/continue` are refused, and the original session is left untouched. Start a new session to work in that directory.
 
 Withdrawn queued prompts are recorded in the conversation with their reason and order after a failed or aborted turn. `/restore N` puts one back in the editor without sending it or overwriting a non-empty draft. Output-limit replies are marked incomplete in history; print mode exits nonzero with an actionable stderr notice after writing any committed partial answer once.
 

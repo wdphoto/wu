@@ -1839,7 +1839,8 @@ async function openSessionAttempt(
             ctx,
           );
           startupNotice =
-            [inspectMessage, decision.resetReason].filter(Boolean).join("\n") || undefined;
+            [inspectMessage, ...creationNotices, decision.resetReason].filter(Boolean).join("\n") ||
+            undefined;
         }
       }
       if (!inspectOnly && checkoutProblem()) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);

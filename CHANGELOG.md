@@ -19,12 +19,13 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 ### Changed
 
 - Guardrails follow Pi’s stock baseline: no per-tool approval prompt and no built-in sandbox claim. Wu preserves `--read-only`, checkout identity, and Bash environment restrictions, while the tool guard enforces the allowlist through wrapped execution and read-only sessions cannot be reopened as write sessions (or vice versa).
+- Sessions created by Wu 0.0.39 or earlier lack checkout identity tracking: `wu -c` skips them and `wu -r` shows them as inspect-only history. Editing, prompting, discarding and `/continue` are refused; start a new session to work in that directory.
 
 ### Fixed
 
 - Failed active turns resolve a queued compaction summary explicitly instead of leaving `/compact` waiting or stranding a queued summary across reopen; recovery discards queued-only summaries with an actionable error.
 - Fresh CLI sessions that close without admitting input remove their empty SQLite database under the writer lock. Read-only directory walks treat unknown entry types as partial, and the Git footer helper receives only a small explicit environment.
-- Checkout identity is anchored to filesystem identity so a replaced or aliased launch checkout cannot redirect writes, and Escape is not delayed by blocked follow-up authorization.
+- Checkout identity is anchored to filesystem identity so a replaced or aliased launch checkout cannot redirect Wu’s file-tool writes, and Bash is checked at launch; arbitrary shell actions after launch remain outside Wu’s control. Escape is not delayed by blocked follow-up authorization.
 
 ## [0.0.39] - 2026-12-16
 
@@ -268,7 +269,7 @@ An offline comparison of two system prompts did not establish a model behavior i
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
 [Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.40...HEAD
-[0.0.40]: https://github.com/wdphoto/wu/compare/v0.0.39...v0.0.40
+[0.0.40]: https://github.com/wdphoto/wu/compare/v0.0.39..v0.0.40
 [0.0.39]: https://github.com/wdphoto/wu/compare/v0.0.38...v0.0.39
 [0.0.38]: https://github.com/wdphoto/wu/compare/v0.0.37...v0.0.38
 [0.0.37]: https://github.com/wdphoto/wu/compare/v0.0.36...v0.0.37

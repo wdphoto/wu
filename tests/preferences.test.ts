@@ -280,3 +280,23 @@ test("bad preferences warn and fall back instead of blocking launch", async (t) 
     0,
   );
 });
+
+test("idle model override keeps preference warnings alongside a thinking reset", async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(
+    join(cwd, "preferences.json"),
+    JSON.stringify({
+      defaultModel: "openai/gpt-5.4",
+      defaultThinking: "high",
+      models: ["openai/gpt-5.4"],
+    }),
+  );
+  const first = runCli(cwd, ["-p", "hi"], responses);
+  assert.equal(first.status, 0, first.stderr);
+  await writeFile(join(cwd, "preferences.json"), "{broken");
+  const continued = runCli(cwd, ["-c", "--model", "openai/gpt-4.1", "-p", "hi"], responses);
+  assert.equal(continued.status, 0, continued.stderr);
+  assert.equal(continued.stdout, "Hello\n");
+  assert.match(continued.stderr, /Ignoring invalid preferences JSON/);
+  assert.match(continued.stderr, /Thinking high is not supported by openai\/gpt-4\.1/);
+});
