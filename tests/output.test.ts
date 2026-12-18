@@ -40,7 +40,7 @@ test("hidden read numbers open directly, page, and collapse back to the summary"
       tty.resize(40, 30);
       await expect("\x1b[2J");
       await expect("+6 (3–8)");
-      await expect("\x1b[3A\x1b[1G");
+      await expect("\x1b[4A\x1b[1G");
       let changes = "";
       tty.onData((chunk) => {
         changes += chunk;
@@ -51,7 +51,7 @@ test("hidden read numbers open directly, page, and collapse back to the summary"
       tty.write("/fold 8\r");
       await expect("+6 (3–8)");
       await expect("\x1b[1G");
-      assertAnchored(changes, 30, 27);
+      assertAnchored(changes, 30, 26);
       tty.write("/fold 7\r");
       await expect("⌄ 7  read example-file-7.txt");
       await expect("late result");

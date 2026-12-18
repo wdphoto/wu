@@ -2,7 +2,7 @@
  * presentation choices; no key handling or scheduling lives here. */
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { modelRefText, shortName } from "./names.js";
+import { modelAbbreviation, modelRefText } from "./names.js";
 import { Tokometer } from "./tokometer.js";
 import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
 import {
@@ -354,6 +354,20 @@ export class EditDiff {
   }
 }
 
+export function footerThinkingLabel(level: string | null | undefined) {
+  if (!level) return "";
+  const labels: Record<string, string> = {
+    off: "Off",
+    minimal: "Minimal",
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    xhigh: "XHigh",
+    max: "Max",
+  };
+  return labels[level] ?? level;
+}
+
 export class Footer extends Text {
   constructor() {
     super("", 1, 0);
@@ -361,31 +375,32 @@ export class Footer extends Text {
   important: string[] = [];
   details: string[] = [];
   location = "";
+  radius = "";
   meter = new Tokometer();
 
   override render(width: number, compact = false) {
     const space = Math.max(1, width - 2);
-    const alert = this.important.join(" · ");
+    const alerts = this.important.join(" · ");
     const path = clean(this.location).replace(/\s+/g, " ");
-    const room = space - (alert ? visibleWidth(alert) + 2 : 0);
     const length = visibleWidth(path);
     const location =
-      length <= room
+      length <= space
         ? path
-        : room < 8
+        : space < 8
           ? ""
-          : "…" + sliceByColumn(path, length - room + 1, room - 1, true);
+          : "…" + sliceByColumn(path, length - space + 1, space - 1, true);
     const { lit, color, speed, peak } = this.meter.read(performance.now());
     const light = lit ? "\x1b[38;2;" + color + "m■\x1b[0m" : dim("■");
     const meter = light + dim(" " + speed + "/" + peak + "↑ t/s");
-    const info = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
-    const gap = space - visibleWidth(info);
-    const left = visibleWidth(meter) < gap ? meter : gap > 1 ? light : "";
-    const line = left + " ".repeat(Math.max(0, gap - visibleWidth(left))) + info;
-    // Keep alerts intact even when only one footer row fits.
-    const first = [location, alert].filter(Boolean).join("  ");
-    if (compact) this.setText(alert ? dim(alert) : line);
-    else this.setText(first ? dim(first) + "\n" + line : line);
+    const activity =
+      meter + (this.radius ? "  " + this.radius : "") + (alerts ? "  ·  " + alerts : "");
+    const details = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
+    if (compact) {
+      const line = [activity, details].filter(Boolean).join("   ");
+      this.setText(alerts ? dim(alerts) : truncateToWidth(line, space));
+    } else {
+      this.setText([activity, location ? dim(location) : "", details].filter(Boolean).join("\n"));
+    }
     return super.render(width);
   }
 }
@@ -806,11 +821,11 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       !model && (ref ? clean(modelRefText(ref)) : "Model") + " unavailable · choose /model",
       session.warning,
     ].filter((part): part is string => typeof part === "string" && part.length > 0);
+    status.radius = usage;
     status.details = [
-      model && ref ? clean(shortName(ref.modelId)) : "",
-      agent.thinkingLevel ?? "",
-      pressure ? "ctx " + pressure : "",
-      usage,
+      model && ref ? clean(modelAbbreviation(ref.modelId)) : "",
+      footerThinkingLabel(agent.thinkingLevel),
+      pressure,
     ];
     ui.requestRender();
     return tools.map((row) => ({ key: row.key, count: row.pages?.length ?? 0 }));

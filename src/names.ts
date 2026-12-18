@@ -10,6 +10,54 @@ export function shortName(id: string) {
   return /^gpt-\d+(?:\.\d+)*-(luna|sol|astra|terra|cyber)$/.exec(id)?.[1] ?? id;
 }
 
+const familyAbbreviations: Record<string, string> = {
+  deepseek: "ds",
+  claude: "cl",
+  gemini: "gm",
+  qwen: "qw",
+  llama: "ll",
+  mistral: "mi",
+  grok: "gr",
+  kimi: "km",
+  glm: "glm",
+  phi: "phi",
+  gpt: "gpt",
+  openai: "oa",
+  anthropic: "an",
+  google: "gg",
+  meta: "mt",
+  moonshot: "ms",
+  sonnet: "s",
+  opus: "o",
+  haiku: "h",
+};
+
+/** Compact display form for narrow footers. Keep saved/session refs exact. */
+export function modelAbbreviation(id: string) {
+  const alias = /^gpt-\d+(?:\.\d+)*-(luna|sol|astra|terra|cyber)$/i.exec(id)?.[1];
+  if (alias) return alias.toLowerCase();
+  if (id.length <= 12) return id;
+  let base = id;
+  let tag = "";
+  const tagged = /^(.*?)([:@]([A-Za-z0-9._-]+))$/.exec(id);
+  if (tagged) {
+    base = tagged[1] ?? id;
+    tag = tagged[3] ?? "";
+  }
+  const versions: string[] = [];
+  const words: string[] = [];
+  for (const token of base.split(/[-_./\s]+/).filter(Boolean)) {
+    if (/^v?\d+(?:\.\d+)*$/i.test(token)) versions.push(token.replace(/^v/i, ""));
+    else words.push(token);
+  }
+  const family = (words.shift() ?? "").toLowerCase();
+  const variants = words.map((word) => word[0]?.toLowerCase() ?? "").join("");
+  const known = familyAbbreviations[family];
+  const familyText = family ? (known ?? (family.length <= 3 ? family : family.slice(0, 2))) : "";
+  const out = familyText + versions.join(".") + variants;
+  return (out || base) + (tag ? "(" + tag + ")" : "");
+}
+
 const numeric = new Intl.Collator("en", { numeric: true });
 function generation(id: string) {
   return id.split("-")[1] ?? "";

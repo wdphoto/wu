@@ -6,8 +6,8 @@ import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { fixture } from "./fixtures.ts";
 import { observeMeter } from "../dist/tui.js";
-import { Footer } from "../dist/screen.js";
-import { modelChoices, shortName } from "../dist/names.js";
+import { Footer, footerThinkingLabel } from "../dist/screen.js";
+import { modelAbbreviation, modelChoices, shortName } from "../dist/names.js";
 import { Tokometer } from "../dist/tokometer.js";
 
 test("short names choose numeric generations, never specialized variants or snapshots", () => {
@@ -33,17 +33,33 @@ test("short names choose numeric generations, never specialized variants or snap
   assert.equal(modelChoices(["sol", "gpt-6-sol"]).get("sol"), "sol");
 });
 
-test("compact rows keep the caret budget and normal rows keep the path during work", () => {
+test("footer model abbreviations and thinking labels are compact and general", () => {
+  assert.equal(modelAbbreviation("gpt-6-luna"), "luna");
+  assert.equal(modelAbbreviation("gpt-6.2-sol"), "sol");
+  assert.equal(modelAbbreviation("deepseek-v4.1-flash:1214"), "ds4.1f(1214)");
+  assert.equal(modelAbbreviation("claude-sonnet-4-5"), "cl4.5s");
+  assert.equal(modelAbbreviation("qwen3-coder:480b"), "qwc(480b)");
+  assert.equal(modelAbbreviation("o3"), "o3");
+  assert.equal(modelAbbreviation("faux-1"), "faux-1");
+  assert.equal(modelAbbreviation("gpt-4.1"), "gpt-4.1");
+  assert.equal(footerThinkingLabel(null), "");
+  assert.equal(footerThinkingLabel("low"), "Low");
+  assert.equal(footerThinkingLabel("high"), "High");
+  assert.equal(footerThinkingLabel("xhigh"), "XHigh");
+  assert.equal(footerThinkingLabel("max"), "Max");
+});
+
+test("compact rows keep the caret budget and normal rows show activity, path, and details", () => {
   const footer = new Footer();
   footer.location = "~/Code/wu/ (main)";
-  footer.details = ["luna", "low"];
+  footer.details = ["luna", "Low"];
   footer.important = ["Working", "1 queued"];
   const lines = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
   assert.deepEqual(lines, ["Working · 1 queued"]);
-  assert.match(
-    stripVTControlCharacters(footer.render(40)[0] ?? ""),
-    /wu\/ \(main\).*Working · 1 queued/,
-  );
+  const normal = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
+  assert.match(normal[0] ?? "", /^■ 0\/0↑ t\/s .*Working · 1 queued$/);
+  assert.equal(normal[1], "~/Code/wu/ (main)");
+  assert.equal(normal[2], "luna | Low");
 });
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {
   const { open, fake } = await fixture(t);
@@ -131,24 +147,27 @@ test("Tokometer measures growth, weights delayed flushes and dims without idle t
   assert.equal(meter.read(6700).peak, 2);
   assert.notEqual(meter.read(6700).lit, meter.read(6900).lit);
 });
-for (const width of [40, 100])
+for (const width of [40, 60, 100])
   test("footer at " + width + " columns", () => {
     const status = new Footer();
     status.location = "~/Code/wu/ (main)";
-    status.details = ["luna", "low", "36%"];
+    status.details = ["luna", "Low", "36%"];
     const render = () =>
       status.render(width).map((line) => {
         assert.ok(visibleWidth(line) <= width);
         return stripVTControlCharacters(line).trim();
       });
-    const [location, info] = render();
+    const [activity, location, info] = render();
+    assert.match(activity ?? "", /^■ 0\/0↑ t\/s$/);
     assert.equal(location, status.location);
-    assert.match(info ?? "", /^■ 0\/0↑ t\/s +luna \| low \| 36%$/);
+    assert.match(info ?? "", /^luna \| Low \| 36%$/);
+    status.radius = "[RAD] 40% ↻15d";
+    assert.match(render()[0] ?? "", /^■ 0\/0↑ t\/s +\[RAD\] 40% ↻15d$/);
     status.location = "~/a\n" + "界".repeat(100) + "/ (main)";
-    assert.equal(render().length, 2);
-    assert.match(render()[0] ?? "", /\(main\)$/);
+    assert.equal(render().length, 3);
+    assert.match(render()[1] ?? "", /\(main\)$/);
     status.details = ["luna", "", ""];
-    assert.match(render()[1] ?? "", / +luna$/);
+    assert.match(render()[2] ?? "", /^luna$/);
     status.important = ["1 queued", "read-only"];
     assert.match(render().join(" "), /1 queued · read-only/);
     const error = "Unable to continue: " + "x".repeat(100);

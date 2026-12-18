@@ -15,7 +15,7 @@ const pause = (ms = 80) => new Promise<void>((resolve) => setTimeout(resolve, ms
 test("new sessions default to Luna low without requiring a login", async (t) => {
   await runTerminal(await workspace(t), cli, {}, async (tty, expect) => {
     await expect("luna");
-    await expect("low");
+    await expect("Low");
     tty.write("/quit\r");
     await expect(leave);
   });
@@ -144,7 +144,7 @@ test("an explicit model wins over WU_MODEL and saved thinking survives -c", asyn
     {},
     async (tty, expect) => {
       await expect("gpt-5.4");
-      await expect("high");
+      await expect("High");
       tty.write("/quit\r");
       await expect(leave);
     },

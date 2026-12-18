@@ -28,9 +28,9 @@ test("empty sessions anchor the editor and footer on first paint and resize", as
         const beforeFooter = output.slice(0, output.indexOf("faux-1"));
         const lines = stripVTControlCharacters(beforeFooter).split("\n");
         assert.equal(lines.length, height);
-        assert.match(lines.at(-3) ?? "", /──/);
+        assert.match(lines.at(-4) ?? "", /──/);
+        assert.match(lines.at(-3) ?? "", /■ 0\/0↑ t\/s/);
         assert.match(lines.at(-2) ?? "", /\//);
-        assert.match(lines.at(-1) ?? "", /■ 0\/0↑ t\/s/);
         return lines;
       }
       await frame(30);
@@ -41,8 +41,8 @@ test("empty sessions anchor the editor and footer on first paint and resize", as
         tty.resize(40, height);
         await expect("\x1b[2J");
         const lines = await frame(height);
-        assert.match(lines.at(-4) ?? "", /\/m/);
-        assert.match(lines.slice(0, -5).join("\n"), /Choose model/);
+        assert.match(lines.at(-5) ?? "", /\/m/);
+        assert.match(lines.slice(0, -6).join("\n"), /Choose model/);
       }
       tty.write("\x15");
       tty.write("/quit\r");
@@ -120,12 +120,13 @@ test("streaming paints a nonzero speed before completion and resets live speed",
       tty.write("stream\r");
       await expect("Streaming.");
       await expect("Finished.");
-      await expect("~/");
-      await expect("↑ t/s");
-      await expect("faux-1");
+      for (let i = 0; i < 300; i++) {
+        if (/■ 0\/[1-9]\d*↑ t\/s/.test(stripVTControlCharacters(data))) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       const plain = stripVTControlCharacters(data);
       assert.match(plain.split("Finished.")[0] ?? "", /■ [1-9]\d*\/[1-9]\d*↑ t\/s/);
-      assert.match(plain.slice(plain.lastIndexOf("~/")), /■ 0\/[1-9]\d*↑ t\/s/);
+      assert.match(plain, /■ 0\/[1-9]\d*↑ t\/s/);
       assert.ok(!data.includes("\x1b[3J"));
       tty.write("/quit\r");
       await expect(leave);

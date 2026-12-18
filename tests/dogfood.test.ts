@@ -54,7 +54,7 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
   assert.match(before.stdout, /helo/);
   await runTerminal(cwd, cli, { ...auth, DOGFOOD: "1" }, async (tty, expect) => {
     await expect("luna");
-    await expect("low");
+    await expect("Low");
     tty.write("/context\r");
     await expect("Context estimate unavailable");
     await expect("No compaction in loaded history");

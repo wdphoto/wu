@@ -378,6 +378,7 @@ test("interactive Radius model shows footer allowance and /usage plan details", 
       tty.write("/model radius/deepseek-v4.1-flash:1214\r");
       await expect("Model set: radius/deepseek-v4.1-flash:1214");
       await expect("[RAD] 40%");
+      await expect("ds4.1f(1214)");
       tty.write("/usage\r");
       await expect("Radius plan: 40.0% used (12 / 30)");
       await expect("Radius prepaid credit: $4.25 (separate from plan)");
