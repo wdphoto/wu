@@ -1563,6 +1563,8 @@ async function openSessionAttempt(
   let inspectionDir: string | undefined;
   let storageFile = file;
   let createdFresh = false;
+  let fileIdentity: { dev: number; ino: number } | undefined;
+  let removedUntouchedDatabase = false;
   if (!projectState.inspectOnly) {
     unlock = lockSession(file);
     try {
@@ -1728,6 +1730,8 @@ async function openSessionAttempt(
       }
       throw err;
     }
+    const openedStat = await lstat(file).catch(() => undefined);
+    if (openedStat?.isFile()) fileIdentity = { dev: openedStat.dev, ino: openedStat.ino };
     try {
       const initial = model ? models.getModel(model.provider, model.modelId) : undefined;
       const root = inspectOnly
@@ -2216,6 +2220,12 @@ async function openSessionAttempt(
         },
         agent: () => ordered(() => root.agent(ctx)),
         id: basename(file, ".sqlite"),
+        get fileIdentity() {
+          return fileIdentity;
+        },
+        get removedUntouchedDatabase() {
+          return removedUntouchedDatabase;
+        },
         readOnly,
         checkoutAvailable: () => checkoutProblem() === undefined,
         cwd,
@@ -2508,6 +2518,7 @@ async function openSessionAttempt(
                 ) {
                   for (const suffix of ["", "-wal", "-shm"])
                     await rm(file + suffix, { force: true }).catch(() => {});
+                  removedUntouchedDatabase = true;
                 }
               } finally {
                 unlock();

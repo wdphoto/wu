@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { existsSync, type Dirent } from "node:fs";
+import { copyFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { spawn } from "@lydell/node-pty";
@@ -111,6 +111,11 @@ test("reload does not reapply a launch model override", async (t) => {
       await expect("new session");
       tty.write("/session\r");
       await expect("Model: openai/gpt-6-luna");
+      tty.write("/reload\r");
+      await expect(banner);
+      await expect("new session");
+      tty.write("/session\r");
+      await expect("Model: openai/gpt-6-luna");
       tty.write("/quit\r");
     },
     ["--model", "openai/gpt-4.1"],
@@ -208,6 +213,82 @@ test("reload fails clearly when its saved session disappears", async (t) => {
     1,
   );
   assert.equal(existsSync(missing), false);
+});
+
+async function sessionFiles(cwd: string) {
+  const files: string[] = [];
+  async function walk(dir: string) {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.name.endsWith(".sqlite")) files.push(path);
+    }
+  }
+  await walk(join(cwd, "sessions"));
+  return files;
+}
+
+test("reload rejects a database replaced while idle", async (t) => {
+  const cwd = await workspace(t);
+  const old = runCli(cwd, ["-p", "replacement transcript"], responsesEnv);
+  assert.equal(old.status, 0, old.stderr);
+  const [oldFile] = await sessionFiles(cwd);
+  assert.ok(oldFile);
+  await runTerminal(
+    cwd,
+    cli,
+    responsesEnv,
+    async (tty, expect) => {
+      await expect(banner);
+      await expect("luna");
+      tty.write("say hi\r");
+      await expect("Hello");
+      const current = (await sessionFiles(cwd)).find((file) => file !== oldFile);
+      assert.ok(current);
+      const replacement = current + ".replacement";
+      await copyFile(oldFile, replacement);
+      await rename(replacement, current);
+      tty.write("/reload\r");
+    },
+    [],
+    1,
+  );
+});
+
+test("reload does not treat a missing completed session as blank", async (t) => {
+  const cwd = await workspace(t);
+  let moved = "";
+  let original = "";
+  await runTerminal(
+    cwd,
+    cli,
+    responsesEnv,
+    async (tty, expect) => {
+      await expect(banner);
+      await expect("luna");
+      tty.write("say hi\r");
+      await expect("Hello");
+      const [file] = await sessionFiles(cwd);
+      assert.ok(file);
+      original = file;
+      moved = file + ".moved";
+      for (const suffix of ["", "-wal", "-shm"]) {
+        const source = file + suffix;
+        if (existsSync(source)) await rename(source, moved + suffix);
+      }
+      tty.write("/reload\r");
+    },
+    [],
+    1,
+  );
+  assert.equal(existsSync(original), false);
+  assert.equal(existsSync(moved), true);
 });
 
 async function crashStreamingCli(cwd: string) {

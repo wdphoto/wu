@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Start here. Select a project and session, give it to one frontend, then
  * release its database before switching sessions or returning to the shell. */
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -52,8 +52,7 @@ async function main() {
   let reloadTarget = process.env.WU_RELOAD_SESSION;
   if (reloadTarget === "") reloadTarget = undefined;
   let reloadFresh = !reloadTarget && process.env.WU_RELOAD_FRESH === "1";
-  const reloadFreshTarget =
-    reloadTarget !== undefined && process.env.WU_RELOAD_FRESH_TARGET === "1";
+  let allowHiddenTarget = reloadTarget !== undefined && process.env.WU_RELOAD_FRESH_TARGET === "1";
   const reloadDev = Number(process.env.WU_RELOAD_DEV);
   const reloadIno = Number(process.env.WU_RELOAD_INO);
   let reloadExpectedFile =
@@ -117,11 +116,10 @@ async function main() {
     const history = await project(cwd, readOnly);
     let target: string | SessionSummary;
     let targetFile: string;
-    let targetFresh = false;
     let expectedFileForOpen: { dev: number; ino: number } | undefined;
     if (reloadTarget) {
       const selected = history.inspectable.find((session) => session.file === reloadTarget);
-      if (!selected && !reloadFreshTarget)
+      if (!selected && !allowHiddenTarget)
         throw Error("Reload target unavailable. Choose again with wu -r.");
       target = selected ?? reloadTarget;
       targetFile = reloadTarget;
@@ -132,11 +130,12 @@ async function main() {
     } else if (mode === "new") {
       target = history.fresh();
       targetFile = target;
-      targetFresh = true;
+      allowHiddenTarget = true;
       reloadFresh = false;
     } else if (mode === "continue") {
       target = latest(history.sessions);
       targetFile = target.file;
+      allowHiddenTarget = false;
       reloadFresh = false;
     } else {
       const sessions = history.inspectable;
@@ -181,6 +180,7 @@ async function main() {
           if (!selected) throw Error("No such session");
           target = selected.session;
           targetFile = selected.session.file;
+          allowHiddenTarget = false;
           reloadFresh = false;
           break;
         }
@@ -257,18 +257,15 @@ async function main() {
       delete env.WU_RELOAD_FRESH_TARGET;
       delete env.WU_RELOAD_DEV;
       delete env.WU_RELOAD_INO;
-      const stat = existsSync(targetFile)
-        ? lstatSync(targetFile, { throwIfNoEntry: false })
-        : undefined;
-      if (stat?.isFile()) {
-        env.WU_RELOAD_SESSION = targetFile;
-        env.WU_RELOAD_DEV = String(stat.dev);
-        env.WU_RELOAD_INO = String(stat.ino);
-        if (targetFresh) env.WU_RELOAD_FRESH_TARGET = "1";
-      } else if (targetFresh) {
+      if (session.removedUntouchedDatabase && !existsSync(targetFile)) {
         env.WU_RELOAD_FRESH = "1";
-      } else {
+      } else if (!session.fileIdentity || !existsSync(targetFile)) {
         throw Error("Session unavailable or changed. Choose again with wu -r.");
+      } else {
+        env.WU_RELOAD_SESSION = targetFile;
+        env.WU_RELOAD_DEV = String(session.fileIdentity.dev);
+        env.WU_RELOAD_INO = String(session.fileIdentity.ino);
+        if (allowHiddenTarget) env.WU_RELOAD_FRESH_TARGET = "1";
       }
       const args = [
         process.execPath,
