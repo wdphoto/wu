@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { inspectRecovery } from "./recovery.js";
 import {
+  checkpointIdle,
   classifySession,
   lockSession,
   openGuardedSqliteStorage,
@@ -1576,7 +1577,9 @@ async function openSessionAttempt(
   let fileIdentity: { dev: number; ino: number } | undefined;
   let untouchedFingerprint: string | undefined;
   let removedUntouchedDatabase = false;
-  let checkpointDatabase: (() => Promise<void>) | undefined;
+  let checkpointDatabase:
+    | (() => Promise<{ busy: number; log: number; checkpointed: number }>)
+    | undefined;
   if (!projectState.inspectOnly) {
     unlock = lockSession(file);
     try {
@@ -1723,7 +1726,18 @@ async function openSessionAttempt(
             if (guardOpenCommits) openWrites++;
           },
           (database) => {
-            checkpointDatabase = () => database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            checkpointDatabase = async () => {
+              const row = await database.get<{
+                busy?: unknown;
+                log?: unknown;
+                checkpointed?: unknown;
+              }>("PRAGMA wal_checkpoint(TRUNCATE)");
+              return {
+                busy: typeof row?.busy === "number" ? row.busy : 1,
+                log: typeof row?.log === "number" ? row.log : 0,
+                checkpointed: typeof row?.checkpointed === "number" ? row.checkpointed : -1,
+              };
+            };
           },
         );
     let harness: Awaited<ReturnType<typeof Harness.open>>;
@@ -2245,7 +2259,9 @@ async function openSessionAttempt(
       ) {
         // Checkpoint setup writes before idle so closing a later-replaced path
         // has no old WAL frames to write into the replacement database.
-        await checkpointDatabase?.().catch(() => {});
+        if (!checkpointDatabase)
+          throw Error("Cannot prepare a new session: database checkpoint unavailable.");
+        await checkpointIdle(checkpointDatabase);
         const content = await readFile(file).catch(() => undefined);
         if (content) untouchedFingerprint = createHash("sha256").update(content).digest("hex");
       }

@@ -111,6 +111,23 @@ function nodeExecutor(database: DatabaseSync): SqliteExecutor {
 
 /** Open SQLite with a guard checked synchronously immediately before every
  * write statement and immediately before the transaction COMMIT runs. */
+
+/** Checkpoint a fresh session before it goes idle; fail rather than leave WAL frames. */
+export async function checkpointIdle(
+  checkpoint: () => Promise<{ busy: number; log: number; checkpointed: number }>,
+  attempts = 10,
+  delayMs = 50,
+) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const result = await checkpoint().catch(() => undefined);
+    if (result && result.busy === 0 && result.log === result.checkpointed) return;
+    if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  throw Error(
+    "Cannot prepare a new session while another reader holds its database open. Close other readers and retry.",
+  );
+}
+
 export async function openGuardedSqliteStorage(
   file: string,
   guard: () => string | undefined,

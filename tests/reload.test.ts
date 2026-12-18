@@ -4,8 +4,10 @@ import { copyFile, readFile, readdir, rename, rm, writeFile } from "node:fs/prom
 import { join } from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { spawn } from "@lydell/node-pty";
 import manifest from "../package.json" with { type: "json" };
+import { checkpointIdle } from "../dist/storage.js";
 import { childEnv, cli, runCli, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
@@ -444,4 +446,28 @@ test("reload preserves paused recovery", async (t) => {
     },
     ["-c"],
   );
+});
+
+test("idle checkpoint fails clearly while a reader holds WAL frames", async (t) => {
+  const cwd = await workspace(t);
+  const file = join(cwd, "wal.sqlite");
+  const db = new DatabaseSync(file);
+  const reader = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)");
+    reader.exec("BEGIN");
+    reader.prepare("SELECT * FROM t").get();
+    const checkpoint = async () =>
+      (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() ?? {
+        busy: 1,
+        log: 0,
+        checkpointed: -1,
+      }) as { busy: number; log: number; checkpointed: number };
+    await assert.rejects(checkpointIdle(checkpoint, 2, 10), /another reader/);
+    reader.exec("COMMIT");
+    await checkpointIdle(checkpoint, 2, 10);
+  } finally {
+    reader.close();
+    db.close();
+  }
 });
