@@ -7,6 +7,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+## [0.0.40] - 2026-12-17
+
 ### Added
 
 - Wu-owned `$WU_HOME/preferences.json` adds exact provider/modelId scope, a default model, global and per-model thinking defaults, and clear fallback notices for invalid preferences. The picker and bare aliases respect the list; exact refs remain an escape hatch. Saved sessions keep their exact pins.
@@ -14,11 +16,15 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 - Print mode reports output-limit stops as incomplete, writes committed partial output once, and exits nonzero with a stderr notice. A lost print observer cancels stalled work and falls back to committed deltas on success and failure.
 - The TUI startup intro shows the two-hands mark (`👐`) and Wu version with compact keys and context, collapses in short panes, and stays out of print stdout. Bounded `/`, `@`, and Tab completion stays inside the checkout and is disabled for files in `--read-only`. `/copy` and Ctrl+X copy the last committed reply (`Copied last answer`), Ctrl+G edits the draft in `$VISUAL`/`$EDITOR`, Ctrl+T toggles provider thinking blocks (collapsed by default), and `/hotkeys` lists controls.
 
+### Changed
+
+- Guardrails follow Pi’s stock baseline: no per-tool approval prompt and no built-in sandbox claim. Wu preserves `--read-only`, checkout identity, and Bash environment restrictions, while the tool guard enforces the allowlist through wrapped execution and read-only sessions cannot be reopened as write sessions (or vice versa).
+
 ### Fixed
 
 - Failed active turns resolve a queued compaction summary explicitly instead of leaving `/compact` waiting or stranding a queued summary across reopen; recovery discards queued-only summaries with an actionable error.
-- Fresh CLI sessions that close without admitting input remove their empty SQLite database while holding/unlinking under the writer lock. Read-only directory walks treat unknown entry types as partial, and the Git footer helper receives only a small explicit environment.
-- Checkout identity and cancellation hardening from 0.0.41 is included in this unreleased checkpoint; guardrails baseline from 0.0.45 is also included.
+- Fresh CLI sessions that close without admitting input remove their empty SQLite database under the writer lock. Read-only directory walks treat unknown entry types as partial, and the Git footer helper receives only a small explicit environment.
+- Checkout identity is anchored to filesystem identity so a replaced or aliased launch checkout cannot redirect writes, and Escape is not delayed by blocked follow-up authorization.
 
 ## [0.0.39] - 2026-12-16
 
@@ -261,7 +267,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.39...HEAD
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.40...HEAD
+[0.0.40]: https://github.com/wdphoto/wu/compare/v0.0.39...v0.0.40
 [0.0.39]: https://github.com/wdphoto/wu/compare/v0.0.38...v0.0.39
 [0.0.38]: https://github.com/wdphoto/wu/compare/v0.0.37...v0.0.38
 [0.0.37]: https://github.com/wdphoto/wu/compare/v0.0.36...v0.0.37
