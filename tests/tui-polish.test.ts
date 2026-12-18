@@ -288,7 +288,7 @@ test("withdrawn notes compact and /dismiss clears them durably", async (t) => {
     tty.write("\x15/dismiss 2\r");
     await expect("Dismissed withdrawn prompt #2.");
     tty.write("/dismiss\r");
-    await expect("Dismissed 1 withdrawn prompt.");
+    await expect("Dismissed withdrawn prompts.");
     tty.write("/quit\r");
     await expect("cooked");
   });

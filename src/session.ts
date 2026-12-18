@@ -2225,15 +2225,20 @@ async function openSessionAttempt(
         get queued() {
           return recovery.queued;
         },
-        dismiss: (ids: readonly SubmissionId[]) =>
+        dismiss: (ids?: readonly SubmissionId[]) =>
           ordered(async () => {
-            if (!ids.length) return;
             assertInspectable();
+            const targetIds =
+              ids === undefined
+                ? Array.from(
+                    new Set(((await pendingPrompts()).withdrawn ?? []).map((id) => Number(id))),
+                  )
+                : Array.from(new Set(ids.map((id) => Number(id))));
+            if (!targetIds.length) return 0;
             await root.commit(async (tx) => {
-              await tx.appendEntry(DismissedEntry, root.id, {
-                data: { ids: ids.map((id) => Number(id)) },
-              });
+              await tx.appendEntry(DismissedEntry, root.id, { data: { ids: targetIds } });
             }, ctx);
+            return targetIds.length;
           }),
         resume: () =>
           admit(async (cancel) => {

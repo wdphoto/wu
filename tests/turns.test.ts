@@ -9,6 +9,8 @@ import {
 import { barrier } from "./gates.ts";
 import { fixture } from "./fixtures.ts";
 import { hasQueuedWrite, withdrawn } from "../dist/session.js";
+import { screen } from "../dist/screen.js";
+import { stripVTControlCharacters } from "node:util";
 import { rows, turnUsage } from "../dist/transcript.js";
 import type { CodingSession } from "../dist/session.js";
 
@@ -61,7 +63,7 @@ test("withdrawn follow-ups are durable, ordered and keep the primary failure", a
     );
     const merged = transcript.merge(reopened.watch.value);
     const { output } = rows(merged);
-    const notes = output.filter((row) => row.kind === "note" && /^Withdrawn #/.test(row.text));
+    const notes = output.filter((row) => row.kind === "withdrawn");
     assert.equal(notes.length, 2);
     assert.equal(
       notes[0]?.text,
@@ -308,8 +310,7 @@ test("withdrawn notes stay compact and dismiss durably without rewriting history
     await assert.rejects(third, /run_failed/);
     const view = await viewOf(session);
     const notes = rows(view).output.filter(
-      (row): row is { kind: "note"; text: string } =>
-        row.kind === "note" && /^Withdrawn #/.test(row.text),
+      (row): row is { kind: "withdrawn"; text: string } => row.kind === "withdrawn",
     );
     assert.equal(notes.length, 2);
     assert.equal(
@@ -327,17 +328,13 @@ test("withdrawn notes stay compact and dismiss durably without rewriting history
     const firstItem = items[0];
     if (!firstItem) throw Error("missing withdrawn prompt");
     await session.dismiss([firstItem.id]);
-    const afterOne = rows(await viewOf(session)).output.filter(
-      (row) => row.kind === "note" && /^Withdrawn #/.test(row.text),
-    );
+    const afterOne = rows(await viewOf(session)).output.filter((row) => row.kind === "withdrawn");
     assert.equal(afterOne.length, 1);
     assert.match(afterOne[0]?.text ?? "", /^Withdrawn #3 /);
     await session.dismiss(items.map((item) => item.id));
     assert.deepEqual(withdrawn(await viewOf(session)), []);
     assert.equal(
-      rows(await viewOf(session)).output.filter(
-        (row) => row.kind === "note" && /^Withdrawn #/.test(row.text),
-      ).length,
+      rows(await viewOf(session)).output.filter((row) => row.kind === "withdrawn").length,
       0,
     );
   } finally {
@@ -347,12 +344,100 @@ test("withdrawn notes stay compact and dismiss durably without rewriting history
   try {
     assert.deepEqual(withdrawn(await viewOf(reopened)), []);
     assert.equal(
-      rows(await viewOf(reopened)).output.filter(
-        (row) => row.kind === "note" && /^Withdrawn #/.test(row.text),
-      ).length,
+      rows(await viewOf(reopened)).output.filter((row) => row.kind === "withdrawn").length,
       0,
     );
   } finally {
     await reopened.close();
+  }
+});
+
+test("dismiss-all clears withdrawn notes outside the loaded transcript window", async (t) => {
+  const { fake, open } = await fixture(t);
+  const gate = barrier();
+  fake.setResponses([
+    async () => {
+      await gate.pause();
+      return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+    },
+  ]);
+  const session = await open();
+  try {
+    const admitted = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    const first = session.send("first prompt", () => admitted[0]?.resolve());
+    await gate.started;
+    const second = session.send("second prompt", () => admitted[1]?.resolve());
+    const third = session.send("third prompt", () => admitted[2]?.resolve());
+    await Promise.all(admitted.map((item) => item.promise));
+    gate.release();
+    await assert.rejects(first, /model_error|permanent|error/);
+    await assert.rejects(second, /run_failed/);
+    await assert.rejects(third, /run_failed/);
+  } finally {
+    await session.close();
+  }
+  const reopened = await open();
+  try {
+    const tailWatch = await reopened.root.watch(ctx, { min: 1, max: 1 });
+    try {
+      const tailTranscript = new ConversationTranscript((q, n, c) =>
+        reopened.root.entries(q, n, undefined, c),
+      );
+      const tailView = tailTranscript.merge(tailWatch.value);
+      assert.ok(withdrawn(tailView).length < 2);
+    } finally {
+      await tailWatch.stop();
+    }
+    assert.equal(await reopened.dismiss(), 2);
+    assert.deepEqual(withdrawn(await viewOf(reopened)), []);
+  } finally {
+    await reopened.close();
+  }
+  const again = await open();
+  try {
+    assert.deepEqual(withdrawn(await viewOf(again)), []);
+  } finally {
+    await again.close();
+  }
+});
+
+test("withdrawn notes render as one truncated line at narrow width", async (t) => {
+  const { fake, open } = await fixture(t);
+  const gate = barrier();
+  fake.setResponses([
+    async () => {
+      await gate.pause();
+      return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+    },
+  ]);
+  const session = await open();
+  try {
+    const admitted = Promise.withResolvers<void>();
+    const first = session.send("first prompt");
+    await gate.started;
+    const second = session.send("HEADLINE " + "word ".repeat(80), () => admitted.resolve());
+    await admitted.promise;
+    gate.release();
+    await assert.rejects(first, /model_error|permanent|error/);
+    await assert.rejects(second, /run_failed/);
+    const view = await viewOf(session);
+    const panel = screen(session, (cause) => {
+      throw cause;
+    });
+    try {
+      panel.ui.requestRender = () => {};
+      Object.defineProperty(panel.ui.terminal, "rows", { value: 24 });
+      panel.render(view, "", false, new Set(), new Map());
+      const frame = panel.ui.render(40).map(stripVTControlCharacters);
+      const line = frame.find((candidate) => candidate.includes("Withdrawn #2"));
+      assert.ok(line);
+      assert.ok(line.length <= 40);
+      assert.equal(frame.filter((candidate) => candidate.includes("Withdrawn #2")).length, 1);
+      assert.equal(frame.filter((candidate) => candidate.includes("word")).length, 1);
+    } finally {
+      panel.dispose();
+    }
+  } finally {
+    await session.close();
   }
 });

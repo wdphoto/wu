@@ -968,21 +968,15 @@ async function edit(
       editor.setText(item.text);
       note = "Restored withdrawn prompt #" + index + " to the editor (not sent).";
     } else if (cmd === "/dismiss") {
-      const current = withdrawn(view);
       if (arg) {
         const index = positiveIndex(arg);
-        const item = current.find((prompt) => prompt.seq === index);
+        const item = withdrawn(view).find((prompt) => prompt.seq === index);
         if (!item) throw Error("Use /dismiss N with a withdrawn prompt number.");
         await session.dismiss([item.id]);
         note = "Dismissed withdrawn prompt #" + index + ".";
       } else {
-        if (!current.length) throw Error("No withdrawn prompts to dismiss.");
-        await session.dismiss(current.map((prompt) => prompt.id));
-        note =
-          "Dismissed " +
-          current.length +
-          " withdrawn " +
-          (current.length === 1 ? "prompt." : "prompts.");
+        if (!(await session.dismiss())) throw Error("No withdrawn prompts to dismiss.");
+        note = "Dismissed withdrawn prompts.";
       }
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");

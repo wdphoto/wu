@@ -15,6 +15,7 @@ import {
   Markdown,
   ProcessTerminal,
   Text,
+  TruncatedText,
   TuiMainScreen,
   Container,
   SelectList,
@@ -726,6 +727,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
           }
           offset += length;
         }
+      } else if (row.kind === "withdrawn") {
+        body.addChild(new TruncatedText(dim(row.text), 1, 1));
       } else if (row.kind === "thinking") {
         const count = row.text.split("\n").length;
         body.addChild(
