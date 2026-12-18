@@ -88,6 +88,7 @@ test("preferred scope filters aliases/picker input but keeps exact refs as escap
       path: join(dir, "preferences.json"),
       defaultModel: { provider: "missing", modelId: "model" },
       defaultThinking: "high",
+      defaultTools: ["read", "bash", "codemode"],
       models: [
         { ref: { provider: "openai", modelId: "gpt-6-luna" }, thinking: "low" },
         { ref: { provider: "openai", modelId: "gpt-4.1" }, thinking: "max" },
@@ -100,11 +101,74 @@ test("preferred scope filters aliases/picker input but keeps exact refs as escap
     { provider: "openai", modelId: "gpt-4.1" },
   ]);
   assert.equal(prepared.defaultModel, undefined);
+  assert.deepEqual(prepared.defaultTools, ["read", "bash", "codemode"]);
   assert.match(prepared.warnings.join("\n"), /missing\/model is not in the current catalog/);
   assert.match(
     prepared.warnings.join("\n"),
     /Preference thinking max for openai\/gpt-4\.1 is not supported/,
   );
+});
+
+test("defaultTools accepts Pi-style deltas and plain selections with strict warnings", () => {
+  const path = "/tmp/wu-preferences.json";
+  const parse = (value: unknown) => parsePreferences(JSON.stringify({ defaultTools: value }), path);
+  assert.equal(parse(undefined).preferences.defaultTools, undefined);
+  assert.deepEqual(parse([]).preferences.defaultTools, []);
+  assert.deepEqual(parse(["read", "bash"]).preferences.defaultTools, ["read", "bash"]);
+  assert.deepEqual(parse(["+codemode"]).preferences.defaultTools, [
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "codemode",
+  ]);
+  assert.deepEqual(parse(["+codemode", "-write"]).preferences.defaultTools, [
+    "read",
+    "edit",
+    "bash",
+    "codemode",
+  ]);
+  assert.deepEqual(parse(["-codemode"]).preferences.defaultTools, [
+    "read",
+    "write",
+    "edit",
+    "bash",
+  ]);
+
+  let parsed = parse(["read", "+codemode"]);
+  assert.deepEqual(parsed.preferences.defaultTools, []);
+  assert.match(parsed.warnings.join("\n"), /do not mix plain tool names.*no built-in tools/);
+
+  parsed = parse(["raed"]);
+  assert.deepEqual(parsed.preferences.defaultTools, []);
+  assert.match(parsed.warnings.join("\n"), /unknown tool "raed"/);
+
+  parsed = parse(["+codemode", "-bogus"]);
+  assert.deepEqual(parsed.preferences.defaultTools, []);
+  assert.match(parsed.warnings.join("\n"), /unknown removal "-bogus".*no built-in tools/);
+
+  parsed = parse(["-write"]);
+  assert.deepEqual(parsed.preferences.defaultTools, ["read", "edit", "bash"]);
+
+  parsed = parse(["+codemode", "+nope"]);
+  assert.deepEqual(parsed.preferences.defaultTools, ["read", "write", "edit", "bash", "codemode"]);
+  assert.match(parsed.warnings.join("\n"), /unknown tool "nope"/);
+
+  parsed = parse(["write", "nope"]);
+  assert.deepEqual(parsed.preferences.defaultTools, ["write"]);
+  assert.match(parsed.warnings.join("\n"), /unknown tool "nope"/);
+
+  parsed = parse(["nope"]);
+  assert.deepEqual(parsed.preferences.defaultTools, []);
+  assert.match(parsed.warnings.join("\n"), /no known tools; using no built-in tools/);
+
+  parsed = parse("+codemode");
+  assert.deepEqual(parsed.preferences.defaultTools, []);
+  assert.match(parsed.warnings.join("\n"), /expected an array; using no built-in tools/);
+
+  parsed = parse(["+codemode", 3]);
+  assert.deepEqual(parsed.preferences.defaultTools, []);
+  assert.match(parsed.warnings.join("\n"), /entries must be strings; using no built-in tools/);
 });
 
 test("an all-unavailable model list still rejects an out-of-list default", async (t) => {

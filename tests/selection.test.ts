@@ -506,7 +506,7 @@ test("interactive resume override shows the thinking reset note and /new uses la
     offline,
     async (tty, expect) => {
       await expect("Thinking high is not supported by openai/gpt-4.1; reset to no override.");
-      await expect("openai/gpt-4.1");
+      await expect("gpt-4.1");
       tty.write("/session\r");
       await expect("Model: openai/gpt-4.1");
       await expect("Thinking: no override");
@@ -520,10 +520,10 @@ test("interactive resume override shows the thinking reset note and /new uses la
     cli,
     { ...offline, WU_MODEL: "openai/gpt-5-pro" },
     async (tty, expect) => {
-      await expect("openai/gpt-4.1");
+      await expect("gpt-4.1");
       tty.write("/new\r");
       await expect(leave);
-      await expect("openai/gpt-5-pro");
+      await expect("gpt-5-pro");
       tty.write("/session\r");
       await expect("Model: openai/gpt-5-pro");
       await expect("Thinking: no override");
@@ -599,7 +599,7 @@ test("compaction in progress gates model and thinking changes", async (t) => {
 test("thinking inspection distinguishes no override from explicit off", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-4.1" }, async (tty, expect) => {
-    await expect("openai/gpt-4.1");
+    await expect("gpt-4.1");
     tty.write("/thinking\r");
     await expect("Thinking: no override");
     await expect("Thinking options: off");
@@ -737,7 +737,7 @@ test("Bedrock override resolves the ambient profile's nested service endpoint", 
 test("launch --model does not rewrite a session chosen through interactive /resume", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-4.1" }, async (tty, expect) => {
-    await expect("openai/gpt-4.1");
+    await expect("gpt-4.1");
     tty.write("saved turn\r");
     await expect("Hello");
     tty.write("/quit\r");
@@ -754,7 +754,7 @@ test("launch --model does not rewrite a session chosen through interactive /resu
     cli,
     offline,
     async (tty, expect) => {
-      await expect("openai/luna");
+      await expect("luna");
       tty.write("/resume\r");
       await expect("saved turn");
       await expect("Session (Enter to exit)");

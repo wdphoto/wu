@@ -5,6 +5,7 @@ import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { IdentityEnv } from "../dist/identity-env.js";
 import { live, hasQueuedWrite } from "../dist/session.js";
+import { defaultToolNames } from "../dist/preferences.js";
 import { fauxSession } from "./fixtures.ts";
 
 function crash(): never {
@@ -15,7 +16,13 @@ function crash(): never {
 const [cwd, file, phase] = process.argv.slice(2);
 if (!cwd || !file) throw Error("Expected a project directory and session file");
 const { fake, open } = fauxSession(cwd, file);
-const session = await open();
+const session = await open(
+  undefined,
+  false,
+  phase === "codemode" || phase === "codemode-pending"
+    ? { defaultTools: [...defaultToolNames, "codemode"] }
+    : {},
+);
 if (phase === "tool-aborted") {
   session.watch.start(async (call) => {
     if (call.kind === "value" && live(call.value).tools?.[0]?.status === "done") crash();
@@ -57,6 +64,47 @@ if (phase === "tool-aborted") {
       });
     await session.send("third");
   }
+} else if (phase === "codemode-pending") {
+  session.watch.start(async (call) => {
+    if (
+      call.kind === "value" &&
+      live(call.value).nestedTools?.some(
+        (slot) => slot.name === "write" && slot.status === "pending",
+      )
+    )
+      crash();
+  });
+  fake.setResponses([
+    reply(
+      fauxToolCall("codemode", {
+        code: 'await tools.write({ path: "nested.txt", content: "fixture" });',
+      }),
+      { stopReason: "toolUse" },
+    ),
+    reply("done"),
+  ]);
+  await session.send("run");
+} else if (phase === "codemode") {
+  let crashed = false;
+  session.watch.start(async (call) => {
+    if (call.kind !== "value" || crashed) return;
+    if ((live(call.value).nestedTools ?? []).some((slot) => slot.status === "done")) {
+      crashed = true;
+      crash();
+    }
+  });
+  fake.setResponses([
+    reply(
+      fauxToolCall("codemode", {
+        code: `const first = await tools.bash({ command: "echo once >> marker" });
+const second = await tools.bash({ command: "sleep 2" });
+return first.output + second.output;`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+    reply("done"),
+  ]);
+  await session.send("run");
 } else if (phase === "compact") {
   fake.setResponses([reply("done")]);
   await session.send("a finished turn");

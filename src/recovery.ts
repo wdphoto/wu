@@ -1,13 +1,86 @@
 /** Inspect once, under the writer lock and before anything enables scheduling.
  * A manual compaction can outlive a turn, so a transcript isn't sufficient. */
-import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT as ctx, type Context } from "@earendil-works/chord/context";
 import {
   InboxDoc,
   type Conversation,
+  type EntryId,
   type Harness,
   type HarnessInspection,
   type LiveState,
 } from "@earendil-works/pi-durable";
+
+function objectValue(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isEntryId(value: unknown): value is EntryId {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+type InspectionTask = HarnessInspection["tasks"][number];
+type InspectionRecord = InspectionTask["record"];
+type InspectionTaskId = InspectionRecord["id"];
+
+function isTaskId(value: unknown): value is InspectionTaskId {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+async function modelCallName(
+  root: Conversation,
+  record: InspectionRecord,
+  context: Context,
+): Promise<string | undefined> {
+  const input = record.input;
+  if (!objectValue(input) || input.kind !== "model") return undefined;
+  const { assistant, callId } = input;
+  if (!isEntryId(assistant) || typeof callId !== "string") return undefined;
+  const page = await root.entries(
+    { minEntryId: assistant, maxEntryId: assistant },
+    1,
+    undefined,
+    context,
+  );
+  const entry = page.items[0];
+  if (!entry) return undefined;
+  for (const message of entry.model ?? []) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.content) {
+      if (part.type === "toolCall" && part.id === callId) return part.name;
+    }
+  }
+  return undefined;
+}
+
+/** A recovered codemode parent must validate its sandbox before its nested
+ * calls run; Durable 1.10 does not gate them on that validation. */
+async function unfinishedCodemodeChildren(
+  root: Conversation,
+  tasks: HarnessInspection["tasks"],
+  context: Context,
+): Promise<boolean> {
+  const live = tasks.filter(
+    ({ record }) => record.state.status !== "terminal" && record.state.status !== "completing",
+  );
+  const byId = new Map(live.map(({ record }) => [record.id, record]));
+  const names = new Map<InspectionTaskId, string | undefined>();
+  async function nameOf(id: InspectionTaskId) {
+    if (names.has(id)) return names.get(id);
+    const parent = byId.get(id);
+    const name = parent ? await modelCallName(root, parent, context) : undefined;
+    names.set(id, name);
+    return name;
+  }
+  for (const { record } of live) {
+    if (record.kind !== "pi.tool") continue;
+    const input = record.input;
+    if (!objectValue(input) || input.kind !== "nested") continue;
+    const parent = input.parent;
+    if (!isTaskId(parent)) continue;
+    if ((await nameOf(parent)) === "codemode") return true;
+  }
+  return false;
+}
 
 function describe({ tasks, submissions }: HarnessInspection, live: LiveState, cancelling: boolean) {
   const parts = new Set<string>();
@@ -72,6 +145,11 @@ export async function inspectRecovery(harness: Harness, root: Conversation, live
       check?.();
       const inspection = await harness.inspect(ctx);
       check?.();
+      if (await unfinishedCodemodeChildren(root, inspection.tasks, ctx)) {
+        throw Error(
+          "Cannot continue: recovered codemode work has unfinished nested tool calls that would run before the script's sandbox is validated. Press Esc to discard the interrupted work.",
+        );
+      }
       const onlyQueuedWrites =
         inspection.tasks.length === 0 &&
         inspection.submissions.length > 0 &&

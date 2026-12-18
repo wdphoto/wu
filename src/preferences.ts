@@ -18,6 +18,15 @@ export const thinkingLevels: readonly ModelThinkingLevel[] = [
   "max",
 ];
 
+export const toolNames = ["read", "write", "edit", "bash", "codemode"] as const;
+export type ToolName = (typeof toolNames)[number];
+export const defaultToolNames: readonly ToolName[] = ["read", "write", "edit", "bash"];
+const knownToolNames = new Set<string>(toolNames);
+
+export function isToolName(value: unknown): value is ToolName {
+  return typeof value === "string" && knownToolNames.has(value);
+}
+
 export type ModelPreference = {
   ref: ModelRef;
   thinking?: ModelThinkingLevel;
@@ -27,6 +36,7 @@ export type Preferences = {
   path: string;
   defaultModel?: ModelRef;
   defaultThinking?: ModelThinkingLevel;
+  defaultTools?: readonly ToolName[];
   models: readonly ModelPreference[];
 };
 
@@ -111,6 +121,76 @@ function readPreferences(path: string): { text?: string; warning?: string } {
   }
 }
 
+function parseDefaultTools(
+  value: unknown,
+  path: string,
+  warnings: string[],
+): ToolName[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    warnings.push(
+      `Ignoring invalid defaultTools in ${path}: expected an array; using no built-in tools.`,
+    );
+    return [];
+  }
+  if (value.length === 0) return [];
+  if (!value.every((entry): entry is string => typeof entry === "string")) {
+    warnings.push(
+      `Ignoring invalid defaultTools in ${path}: entries must be strings; using no built-in tools.`,
+    );
+    return [];
+  }
+  const entries = value as string[];
+  const deltas = entries.map((entry) => entry.startsWith("+") || entry.startsWith("-"));
+  if (deltas.some(Boolean) && !deltas.every(Boolean)) {
+    warnings.push(
+      `Ignoring defaultTools in ${path}: do not mix plain tool names with +name/-name entries; using no built-in tools.`,
+    );
+    return [];
+  }
+  if (deltas.every(Boolean)) {
+    const result = [...defaultToolNames];
+    let valid = 0;
+    for (const entry of entries) {
+      const name = entry.slice(1);
+      if (!isToolName(name)) {
+        warnings.push(
+          entry.startsWith("-")
+            ? `Ignoring unknown removal "${entry}" in defaultTools in ${path}; using no built-in tools.`
+            : `Ignoring unknown tool "${name}" in defaultTools in ${path}.`,
+        );
+        if (entry.startsWith("-")) return [];
+        continue;
+      }
+      valid++;
+      if (entry.startsWith("+")) {
+        if (!result.includes(name)) result.push(name);
+      } else {
+        const index = result.indexOf(name);
+        if (index >= 0) result.splice(index, 1);
+      }
+    }
+    if (!valid) {
+      warnings.push(`Ignoring defaultTools in ${path}: no known tools; using no built-in tools.`);
+      return [];
+    }
+    return result;
+  }
+  const result: ToolName[] = [];
+  for (const entry of entries) {
+    if (!isToolName(entry)) {
+      warnings.push(`Ignoring unknown tool "${entry}" in defaultTools in ${path}.`);
+      continue;
+    }
+    if (!result.includes(entry)) result.push(entry);
+  }
+  if (!result.length) {
+    warnings.push(`Ignoring defaultTools in ${path}: no known tools; using no built-in tools.`);
+    return [];
+  }
+  return result;
+}
+
 export function parsePreferences(text: string, path: string): LoadedPreferences {
   const warnings: string[] = [];
   const preferences: Preferences = { path, models: [] };
@@ -129,7 +209,7 @@ export function parsePreferences(text: string, path: string): LoadedPreferences 
       warnings: [`Ignoring invalid preferences at ${path}: expected a JSON object.`],
     };
   }
-  const known = new Set(["defaultModel", "defaultThinking", "models"]);
+  const known = new Set(["defaultModel", "defaultThinking", "defaultTools", "models"]);
   for (const key of Object.keys(value)) {
     if (!known.has(key)) warnings.push(`Ignoring unknown preference field "${key}" in ${path}.`);
   }
@@ -145,6 +225,8 @@ export function parsePreferences(text: string, path: string): LoadedPreferences 
     if (isThinkingLevel(value.defaultThinking)) preferences.defaultThinking = value.defaultThinking;
     else warnings.push(`Ignoring invalid defaultThinking in ${path}.`);
   }
+  const defaultTools = parseDefaultTools(value.defaultTools, path, warnings);
+  if (defaultTools !== undefined) preferences.defaultTools = defaultTools;
   if (value.models !== undefined) {
     if (!Array.isArray(value.models)) {
       warnings.push(`Ignoring invalid models list in ${path}: expected an array.`);
@@ -261,6 +343,7 @@ export function preparePreferences(
     path: preferences.path,
     defaultModel,
     defaultThinking: preferences.defaultThinking,
+    ...(preferences.defaultTools === undefined ? {} : { defaultTools: preferences.defaultTools }),
     models: valid,
     scope,
     warnings: notices,

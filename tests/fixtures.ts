@@ -30,7 +30,11 @@ export function fauxSession(
     models: [{ id: "faux-1", contextWindow }],
   });
   models.setProvider(fake.provider);
-  const open = (authorize?: () => Promise<void>, readOnly = false) =>
+  const open = (
+    authorize?: () => Promise<void>,
+    readOnly = false,
+    options: Parameters<typeof openSession>[6] = {},
+  ) =>
     openSession(
       file,
       cwd,
@@ -38,6 +42,7 @@ export function fauxSession(
       { provider: "faux", modelId: "faux-1" },
       authorize,
       readOnly ? projectReader(cwd) : undefined,
+      options,
     );
   return { cwd, file, fake, open };
 }
@@ -85,6 +90,8 @@ export async function crash(
   file: string,
   phase:
     | "generation"
+    | "codemode"
+    | "codemode-pending"
     | "tool"
     | "project-write"
     | "write-intent"

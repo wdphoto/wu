@@ -66,7 +66,7 @@ test("model choices describe local support without proving access or switching",
       tty.write("/model\r");
       await expect("Model picker");
       await expect("filter ›");
-      await expect("openai/gpt-5-pro");
+      await expect("gpt-5-pro");
       await expect("thinking: high");
       tty.write("\x1b");
       await pause();

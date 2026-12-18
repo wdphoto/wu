@@ -2,7 +2,7 @@
  * presentation choices; no key handling or scheduling lives here. */
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { modelRefText, modelShortText } from "./names.js";
+import { modelRefText, shortName } from "./names.js";
 import { Tokometer } from "./tokometer.js";
 import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
 import {
@@ -644,6 +644,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     offsets: Map<string, number>,
     selected: Theme = "terminal",
     showThinking = false,
+    usage = "",
   ) {
     colors = selected;
     sessionState ??= session.recovery
@@ -814,9 +815,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       session.warning,
     ].filter((part): part is string => typeof part === "string" && part.length > 0);
     status.details = [
-      model && ref ? clean(modelShortText(ref)) : "",
+      model && ref ? clean(shortName(ref.modelId)) : "",
       agent.thinkingLevel ?? "",
-      pressure,
+      pressure ? "ctx " + pressure : "",
+      usage,
     ];
     ui.requestRender();
     return tools.map((row) => ({ key: row.key, count: row.pages?.length ?? 0 }));

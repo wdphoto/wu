@@ -167,6 +167,7 @@ async function main() {
       throw Error("Unknown model: " + modelRefText(model));
     const openOptions: OpenSessionOptions = {
       scope: preparedPreferences.scope,
+      defaultTools: preparedPreferences.defaultTools,
       preferencesPath: preparedPreferences.path,
       preferenceDefault: preparedPreferences.defaultModel,
       startupNotices: launchNotices.length ? launchNotices : undefined,

@@ -6,6 +6,8 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import type { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
@@ -87,14 +89,38 @@ export function withToolGuard<T extends ToolRegistration>(
   return extension.tools?.map((tool) => guarded(tool, guard, allowed));
 }
 
-export function codingToolsFor(guard: ToolGuard) {
-  const allowed = ["read", "write", "edit", "bash"];
+export function codingToolsFor(
+  guard: ToolGuard,
+  tools: readonly string[] = ["read", "write", "edit", "bash"],
+) {
+  const selected = new Set(tools);
+  // The hook also covers codemode, which this extension does not register;
+  // the codemode extension wraps its own tool with the same guard below.
+  const allowed = ["read", "write", "edit", "bash", "codemode"].filter((name) =>
+    selected.has(name),
+  );
+  const registered = [
+    ["read", createReadTool()],
+    ["write", createWriteTool()],
+    ["edit", createEditTool()],
+    ["bash", bash],
+  ] as const;
   const base = defineExtension({
     name: "coding-tools",
-    tools: [createReadTool(), createWriteTool(), createEditTool(), bash],
+    tools: registered.filter(([name]) => selected.has(name)).map(([, tool]) => tool),
     hooks: [allow(...allowed)],
   });
   return { ...base, tools: withToolGuard(base, guard, allowed) };
+}
+
+export function codemodeToolsFor(
+  sandbox: CodemodeSandbox,
+  guard: ToolGuard,
+  allowed: readonly string[],
+) {
+  // Wu has no classifier or image model controls yet; keep models.* off.
+  const base = createCodemodeExtension({ sandbox, models: false });
+  return { ...base, tools: withToolGuard(base, guard, allowed) ?? [] };
 }
 
 export const codingTools = defineExtension({

@@ -34,6 +34,13 @@ import {
 } from "./session.js";
 import { isTheme, loadTheme, saveTheme, type Theme } from "./theme.js";
 import { clean, turnUsage } from "./transcript.js";
+import {
+  formatRadiusFooter,
+  loadRadiusUsage,
+  radiusUsageDetails,
+  RadiusUsageError,
+  type RadiusUsageResult,
+} from "./radius-usage.js";
 import type { Tokometer } from "./tokometer.js";
 import { accent, dim, screen } from "./screen.js";
 import { copyToClipboard } from "./clipboard.js";
@@ -335,10 +342,108 @@ async function edit(
   let tools: ReturnType<typeof paint> = [];
   const offsets = new Map<string, number>();
   let stopped = false;
+  type RadiusUsageState = {
+    value?: RadiusUsageResult;
+    loading: boolean;
+    error?: string;
+    checkedAt: number;
+    identity?: string;
+    pending?: AbortController;
+    generation: number;
+  };
+  const radiusUsage: RadiusUsageState = { loading: false, checkedAt: 0, generation: 0 };
+  let radiusTimer: NodeJS.Timeout | undefined;
+  let usageRequest = 0;
+  function activeRadius() {
+    return currentRef()?.provider === "radius";
+  }
+  function radiusFooterChip() {
+    if (!activeRadius()) return "";
+    if (radiusUsage.loading) return "[RAD] loading…";
+    if (radiusUsage.error) return "[RAD] unavailable";
+    if (!radiusUsage.value) return "[RAD] pending";
+    return formatRadiusFooter(radiusUsage.value, Date.now());
+  }
+  function radiusUsageStatusNote() {
+    if (radiusUsage.loading) return "Radius usage: loading…";
+    if (radiusUsage.error) return "Radius usage: " + radiusUsage.error;
+    if (radiusUsage.value) return radiusUsageDetails(radiusUsage.value, Date.now());
+    return "Radius usage: pending.";
+  }
+  async function refreshRadiusUsage(force = false) {
+    if (!activeRadius()) return;
+    if (
+      !force &&
+      (radiusUsage.loading ||
+        (radiusUsage.checkedAt && Date.now() - radiusUsage.checkedAt < 5 * 60_000))
+    )
+      return;
+    if (radiusUsage.pending) radiusUsage.pending.abort();
+    const controller = new AbortController();
+    radiusUsage.pending = controller;
+    radiusUsage.generation++;
+    const generation = radiusUsage.generation;
+    radiusUsage.loading = true;
+    radiusUsage.checkedAt = Date.now();
+    try {
+      const result = await loadRadiusUsage((provider) => models.getAuth(provider), {
+        signal: controller.signal,
+      });
+      if (stopped || generation !== radiusUsage.generation) return;
+      if (radiusUsage.identity !== undefined && radiusUsage.identity !== result.identity) {
+        radiusUsage.value = undefined;
+      }
+      radiusUsage.value = result;
+      radiusUsage.identity = result.identity;
+      radiusUsage.error = undefined;
+    } catch (error) {
+      if (stopped || generation !== radiusUsage.generation) return;
+      radiusUsage.value = undefined;
+      radiusUsage.identity = undefined;
+      radiusUsage.error =
+        error instanceof RadiusUsageError
+          ? error.message
+          : "Radius usage refresh failed. Check connectivity and /login radius.";
+    } finally {
+      if (generation === radiusUsage.generation) {
+        radiusUsage.loading = false;
+        if (radiusUsage.pending === controller) radiusUsage.pending = undefined;
+        render();
+      }
+    }
+  }
+  function ensureRadiusUsage() {
+    if (!activeRadius()) {
+      if (radiusUsage.pending) {
+        radiusUsage.pending.abort();
+        radiusUsage.pending = undefined;
+        radiusUsage.generation++;
+      }
+      radiusUsage.loading = false;
+      radiusUsage.value = undefined;
+      radiusUsage.identity = undefined;
+      radiusUsage.error = undefined;
+      radiusUsage.checkedAt = 0;
+      return;
+    }
+    if (radiusUsage.loading) return;
+    if (radiusUsage.checkedAt && Date.now() - radiusUsage.checkedAt < 5 * 60_000) return;
+    void refreshRadiusUsage(false);
+  }
   function render() {
     if (stopped) return;
+    ensureRadiusUsage();
     try {
-      tools = paint(view, note, expandAll, toggled, offsets, colors, showThinking);
+      tools = paint(
+        view,
+        note,
+        expandAll,
+        toggled,
+        offsets,
+        colors,
+        showThinking,
+        radiusFooterChip(),
+      );
     } catch (error) {
       exit.reject(error);
     }
@@ -807,8 +912,21 @@ async function edit(
     else if (cmd === "/instructions")
       note = `\nAGENTS.md: ${session.instructionStatus} at open\nLaunch directory only: ${session.cwd}`;
     else if (cmd === "/context") note = { kind: "context" };
-    else if (cmd === "/usage") note = turnUsage(view);
-    else if (cmd === "/session") {
+    else if (cmd === "/usage") {
+      const tokens = turnUsage(view);
+      if (!activeRadius()) note = tokens;
+      else {
+        const loadingNote = tokens + "\nRadius usage: loading…";
+        note = loadingNote;
+        const owner = ++usageRequest;
+        render();
+        void refreshRadiusUsage(true).then(() => {
+          if (stopped || owner !== usageRequest || note !== loadingNote) return;
+          note = tokens + "\n" + radiusUsageStatusNote();
+          render();
+        });
+      }
+    } else if (cmd === "/session") {
       const state = await session.settings();
       const auth = await authInfo(state.ref);
       note = [
@@ -1035,10 +1153,16 @@ async function edit(
     ui.start();
     refreshBranch();
     render();
+    radiusTimer = setInterval(() => {
+      if (!stopped) ensureRadiusUsage();
+    }, 30_000);
+    radiusTimer.unref?.();
     return await exit.promise;
   } finally {
     setKeybindings(previous);
     stopped = true;
+    if (radiusTimer) clearInterval(radiusTimer);
+    radiusUsage.pending?.abort();
     editorAbort?.abort();
     if (editorWork) await editorWork.catch(() => {});
     dispose();

@@ -1,8 +1,33 @@
-// Offline Radius /v1/config stub for CLI verification tests.
+// Offline Radius /v1/config and usage stub for CLI verification tests.
+let contextCalls = 0;
 globalThis.fetch = async (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   const auth = new Headers(init?.headers).get("authorization");
-  if (url !== "https://radius.pi.dev/v1/config" || auth !== "Bearer radius-key")
+  if (auth !== "Bearer radius-key") throw Error(`Unexpected fetch ${url} (${auth ?? "no auth"})`);
+  if (url === "https://radius.pi.dev/v1/context") {
+    if (process.env.RADIUS_USAGE_SLOW === "1" && contextCalls++ > 0)
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    return Response.json({
+      organization: { id: "org_1" },
+      actor: { principal_id: "principal_1" },
+    });
+  }
+  if (url === "https://radius.pi.dev/v1/organizations/org_1/billing/membership") {
+    const end = new Date(Date.now() + 14 * 86_400_000).toISOString();
+    return Response.json({
+      ok: true,
+      currency: "USD",
+      membership: {
+        status: "active",
+        current_period_start: new Date(Date.now() - 86_400_000).toISOString(),
+        current_period_end: end,
+      },
+      seats: [{ principal_id: "principal_1", used: 12, allowance: 30 }],
+    });
+  }
+  if (url === "https://radius.pi.dev/v1/organizations/org_1/billing/balance")
+    return Response.json({ ok: true, currency: "USD", balance: { available: 4.25 } });
+  if (url !== "https://radius.pi.dev/v1/config")
     throw Error(`Unexpected fetch ${url} (${auth ?? "no auth"})`);
   if (process.env.RADIUS_FAIL === "1")
     return Response.json({ error: "upstream-secret-sentinel" }, { status: 500 });

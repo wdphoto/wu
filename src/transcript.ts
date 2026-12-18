@@ -102,6 +102,81 @@ function label(value: unknown, limit = 96) {
     : "";
 }
 
+function firstCodeLine(code: string) {
+  for (const line of code.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+type NestedCallRow = {
+  name: string;
+  args: string;
+  status: string;
+  durationMs?: number;
+  error?: string;
+};
+
+function codemodeCalls(details: unknown): NestedCallRow[] | undefined {
+  if (!details || typeof details !== "object" || !("calls" in details)) return undefined;
+  const raw = details.calls;
+  if (!Array.isArray(raw)) return undefined;
+  const calls: NestedCallRow[] = [];
+  for (const call of raw) {
+    if (!call || typeof call !== "object") continue;
+    const name = "name" in call && typeof call.name === "string" ? call.name : "tool";
+    const args = "args" in call && typeof call.args === "string" ? call.args : "";
+    const status = "status" in call && typeof call.status === "string" ? call.status : "unknown";
+    const durationMs =
+      "durationMs" in call &&
+      typeof call.durationMs === "number" &&
+      Number.isFinite(call.durationMs) &&
+      call.durationMs >= 0
+        ? call.durationMs
+        : undefined;
+    const error =
+      "error" in call && typeof call.error === "string" && call.error ? call.error : undefined;
+    calls.push({
+      name,
+      args,
+      status,
+      ...(durationMs === undefined ? {} : { durationMs }),
+      ...(error === undefined ? {} : { error }),
+    });
+  }
+  return calls;
+}
+
+function nestedCallText(call: NestedCallRow) {
+  const icon =
+    call.status === "ok"
+      ? "✓"
+      : call.status === "error"
+        ? "✗"
+        : call.status === "cancelled"
+          ? "⊘"
+          : "…";
+  const parts = [icon, label(call.name, 48) || "tool"];
+  const args = label(call.args, 100);
+  if (args) parts.push(args);
+  if (call.durationMs !== undefined) {
+    const time =
+      call.durationMs < 1000
+        ? Math.round(call.durationMs) + "ms"
+        : (call.durationMs / 1000).toFixed(1) + "s";
+    parts.push(time);
+  }
+  if (call.error) parts.push(label(call.error, 120));
+  return parts.join("  ");
+}
+
+function codemodeFullOutput(details: unknown) {
+  if (!details || typeof details !== "object" || !("fullOutputPath" in details)) return undefined;
+  const value = details.fullOutputPath;
+  return typeof value === "string" && value.trim() ? clean(value) : undefined;
+}
+
 // Bound each repaint, not the saved result. Keep every retained character
 // reachable and never split the two halves of a Unicode code point.
 export function pages(text: string) {
@@ -149,6 +224,10 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     typeof details.diff === "string"
       ? details.diff
       : "";
+  const nested = msg.toolName === "codemode" ? codemodeCalls(details) : undefined;
+  if (nested?.length) {
+    row.text += `  ${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`;
+  }
   const content = clean(diff || outputText);
   if (diff) {
     // Pi joins display rows with LF. Other Unicode separators are file content.
@@ -186,13 +265,25 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
       row.text += reason ? "  failed: " + reason : exit ? "" : "  failed";
     }
   }
-  if (diagnostics.some((d) => d.code === "truncated")) row.text += "  truncated";
   const spill = diagnostics.find((d) => d.code === "full_output");
   if (spill) row.spill = clean(spill.message);
+  const fullOutput = msg.toolName === "codemode" ? codemodeFullOutput(details) : undefined;
+  if (fullOutput) row.spill = "Full output: " + fullOutput;
+  const truncated =
+    diagnostics.some(
+      (d) =>
+        d.code === "truncated" ||
+        (msg.toolName === "codemode" && d.code === "nested_output_truncated"),
+    ) || Boolean(fullOutput);
+  if (truncated) row.text += "  truncated";
   const notes = diagnostics
     .filter((d) => d.code !== "full_output" && d.code !== "exit_code")
     .map((d) => clean(d.message));
-  row.pages = pages([content, ...notes].filter(Boolean).join("\n"));
+  row.pages = pages(
+    [nested?.length ? nested.map(nestedCallText).join("\n") : "", content, ...notes]
+      .filter(Boolean)
+      .join("\n"),
+  );
   // A 6000-character boundary may cut through one changed line.
   if (row.diff) {
     let continuation = "";
@@ -339,10 +430,15 @@ export function rows(view: TranscriptView) {
             : part.name === "bash"
               ? part.arguments?.command
               : (part.arguments?.path ?? part.arguments?.query);
+          const script =
+            part.name === "codemode" && typeof part.arguments?.code === "string"
+              ? label(firstCodeLine(part.arguments.code), 80)
+              : "";
           const display =
-            typeof target === "string" && (file || part.name === "bash")
+            script ||
+            (typeof target === "string" && (file || part.name === "bash")
               ? clean(target)
-              : label(target);
+              : label(target));
           const row: ToolRow = {
             kind: "tool",
             key: item.entry.id + ":" + part.id,

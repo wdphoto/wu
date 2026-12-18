@@ -25,7 +25,8 @@ import {
   writeSync,
 } from "node:fs";
 import type { Stats } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtemp } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -396,6 +397,21 @@ export class IdentityEnv extends NodeExecutionEnv {
     if (pre) return pre;
     if (existsSync(parent)) return undefined;
     return this.runMkdir(parent, true, context);
+  }
+
+  override async createTempDir(
+    prefix: string | undefined,
+    context: Context,
+  ): Promise<Result<string, FileError>> {
+    if (context.abortSignal?.aborted) return err(new FileError("aborted", "aborted"));
+    try {
+      // Resolve the temp root first: on macOS TMPDIR commonly contains the
+      // /var symlink, and spills later go through the symlink write guard.
+      const base = realpathSync(tmpdir());
+      return ok(await mkdtemp(join(base, prefix ?? "tmp-")));
+    } catch (error) {
+      return err(fileError(error, ""));
+    }
   }
 
   override async writeFile(

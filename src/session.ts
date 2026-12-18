@@ -51,6 +51,8 @@ import {
   GenerationTask,
   Harness,
   hook,
+  LiveDoc,
+  ToolTask,
   section,
   type AgentState,
   type LiveState,
@@ -61,8 +63,10 @@ import {
 import { resolveHttpProxyUrlForTarget } from "@earendil-works/pi-ai/utils/node-http-proxy";
 import { loadSharedConfigFiles } from "@smithy/core/config";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { codingToolsFor, readOnlyTools, type ToolGuard } from "./tools.js";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { codemodeToolsFor, codingToolsFor, readOnlyTools, type ToolGuard } from "./tools.js";
 import type { ProjectReader } from "./project-read.js";
+import { defaultToolNames, type ToolName } from "./preferences.js";
 import { projectIdentity, projectIdentitySync } from "./project-identity.js";
 import { IdentityEnv } from "./identity-env.js";
 import { defaultModel, modelRefText, modelShortText, refOf, shortName } from "./names.js";
@@ -1268,6 +1272,8 @@ export interface OpenSessionOptions {
   override?: ModelRef;
   /** Exact model refs allowed in the picker and bare-alias resolution. */
   scope?: readonly ModelRef[];
+  /** Resolved defaultTools preference; read-only mode ignores it. */
+  defaultTools?: readonly ToolName[];
   /** Path shown in /session so the user knows where to edit preferences. */
   preferencesPath?: string;
   preferenceDefault?: ModelRef;
@@ -1445,7 +1451,19 @@ async function openSessionAttempt(
     instructionStatus = instructions?.status ?? "unreadable";
   }
   const registry = createRegistry();
-  registry.install(reader ? readOnlyTools(reader, toolGuard) : codingToolsFor(toolGuard));
+  const selectedTools: readonly ToolName[] = reader
+    ? []
+    : (options.defaultTools ?? defaultToolNames);
+  let codemodeSandbox: CodemodeSandbox | undefined;
+  let sandboxClosed = false;
+  async function closeSandbox() {
+    if (!codemodeSandbox || sandboxClosed) return;
+    sandboxClosed = true;
+    await codemodeSandbox.close().catch(() => {});
+  }
+  registry.install(
+    reader ? readOnlyTools(reader, toolGuard) : codingToolsFor(toolGuard, selectedTools),
+  );
   registry.install(
     defineExtension({
       name: "wu",
@@ -1467,9 +1485,58 @@ async function openSessionAttempt(
             sanitizeProviderMessage(message);
           },
         }),
+        hook(ToolTask, {
+          async afterTool(call, result, api, context) {
+            if (call.name !== "codemode" || call.parent !== undefined) return undefined;
+            const current = result.details;
+            const base =
+              current && typeof current === "object" && !Array.isArray(current) ? current : {};
+            if ("calls" in base && Array.isArray(base.calls)) return undefined;
+            const live = await api.snapshot(LiveDoc, api.conversationId, context);
+            const slots = (live?.nestedTools ?? []).filter(
+              (slot) => slot.parentTaskId === api.taskId,
+            );
+            if (!slots.length) return undefined;
+            const calls = slots.map((slot, index) => {
+              const summary = slot.summary;
+              const match = /\/c(\d+)$/.exec(slot.callId);
+              const parsed = match?.[1] ? Number(match[1]) : NaN;
+              const id = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : index + 1;
+              const rawArgs = JSON.stringify(slot.arguments) ?? "";
+              const args =
+                rawArgs.length > 200
+                  ? rawArgs.slice(0, 197).replace(/[\ud800-\udbff]$/, "") + "..."
+                  : rawArgs;
+              const rawError = summary?.error ?? "";
+              const error =
+                rawError.length > 500
+                  ? rawError.slice(0, 497).replace(/[\ud800-\udbff]$/, "") + "..."
+                  : rawError;
+              return {
+                id,
+                name: slot.name,
+                args,
+                status: summary
+                  ? summary.isError
+                    ? "error"
+                    : "ok"
+                  : slot.status === "done"
+                    ? "ok"
+                    : "cancelled",
+                ...(summary?.durationMs === undefined ? {} : { durationMs: summary.durationMs }),
+                ...(error ? { error } : {}),
+              };
+            });
+            return { ...result, details: { ...base, calls } };
+          },
+        }),
       ],
     }),
   );
+  if (!reader && selectedTools.includes("codemode")) {
+    codemodeSandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
+    registry.install(codemodeToolsFor(codemodeSandbox, toolGuard, selectedTools));
+  }
 
   let unlock = () => {};
   let inspectionDir: string | undefined;
@@ -2380,6 +2447,7 @@ async function openSessionAttempt(
               closed = true;
             } finally {
               try {
+                await closeSandbox();
                 // A fresh session closed without ever admitting input is just
                 // scaffolding. Remove its database while the writer lock is
                 // still held; keep the lock file in place (never unlink a lock).
@@ -2412,6 +2480,7 @@ async function openSessionAttempt(
       throw err;
     }
   } catch (err) {
+    await closeSandbox();
     unlock();
     if (inspectionDir) await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
     throw err;

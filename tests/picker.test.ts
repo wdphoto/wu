@@ -33,7 +33,7 @@ test("Ctrl+L opens an in-pane picker, filters provider-qualified IDs, and preser
     }),
   );
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-5.4" }, async (tty, expect) => {
-    await expect("openai/gpt-5.4");
+    await expect("gpt-5.4");
     tty.write("ab");
     await expect("ab");
     tty.write("\x1b[D");
@@ -52,7 +52,7 @@ test("Ctrl+L opens an in-pane picker, filters provider-qualified IDs, and preser
     tty.write("\x0c");
     await expect("Model picker");
     tty.write("openai/gpt-6-luna");
-    await expect("openai/gpt-6-luna");
+    await expect("gpt-6-luna");
     tty.write("\r");
     await expect("Model set: openai/gpt-6-luna");
     tty.write("/session\r");
@@ -65,7 +65,7 @@ test("Ctrl+L opens an in-pane picker, filters provider-qualified IDs, and preser
 test("Shift+Tab cycles thinking, ignores repeat/release, and reports one/zero levels", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-5.4" }, async (tty, expect) => {
-    await expect("openai/gpt-5.4");
+    await expect("gpt-5.4");
     tty.write("\x1b[Z");
     await expect("Thinking set: off · openai/gpt-5.4");
     tty.write("\x1b[Z");
@@ -86,7 +86,7 @@ test("Shift+Tab cycles thinking, ignores repeat/release, and reports one/zero le
 
   const one = await workspace(t);
   await runTerminal(one, cli, { ...offline, WU_MODEL: "openai/gpt-4.1" }, async (tty, expect) => {
-    await expect("openai/gpt-4.1");
+    await expect("gpt-4.1");
     tty.write("\x1b[Z");
     await expect("Thinking options: off · only one level · openai/gpt-4.1");
     tty.write("/session\r");
@@ -124,7 +124,7 @@ test("Shift+Tab cycles thinking, ignores repeat/release, and reports one/zero le
     }),
   );
   await runTerminal(zero, cli, { ...offline, WU_MODEL: "local/no-levels" }, async (tty, expect) => {
-    await expect("local/no-levels");
+    await expect("no-levels");
     tty.write("\x1b[Z");
     await expect("Thinking options: none · no cycle · local/no-levels");
     tty.write("/session\r");
@@ -137,7 +137,7 @@ test("Shift+Tab cycles thinking, ignores repeat/release, and reports one/zero le
 test("Kitty Ctrl+L ignores repeat/release and keeps the picker open", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-5.4" }, async (tty, expect) => {
-    await expect("openai/gpt-5.4");
+    await expect("gpt-5.4");
     tty.write("\x1b[108;5:1u\x1b[108;5:2u\x1b[108;5:3u");
     await expect("Model picker");
     tty.write("openai/gpt-6-luna");
@@ -158,7 +158,7 @@ test("Escape dismisses the picker before aborting running work", async (t) => {
     await expect("keep this");
     tty.write("\x0c");
     await expect("Model picker");
-    await expect("faux/faux-1");
+    await expect("faux-1");
     let output = "";
     tty.onData((data) => {
       output += data;
@@ -212,7 +212,7 @@ test("an unavailable saved pin is shown in the picker and can be replaced", asyn
       tty.write("\r");
       await expect("Saved model unavailable · choose an available model");
       tty.write("target/pick-me");
-      await expect("target/pick-me");
+      await expect("pick-me");
       tty.write("\r");
       await expect("Model set: target/pick-me");
       tty.write("/session\r");
@@ -253,7 +253,7 @@ test("paused recovery allows picker and thinking inspection but blocks mutations
       tty.write("\x0c");
       await expect("Model picker");
       await expect("paused: inspection only");
-      await expect("faux/faux-1");
+      await expect("faux-1");
       tty.write("faux-2");
       await expect("faux/faux-2");
       tty.write("\x1b");
@@ -291,7 +291,7 @@ test("the in-pane picker stays usable in a narrow terminal", async (t) => {
     }),
   );
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-5.4" }, async (tty, expect) => {
-    await expect("openai/gpt-5.4");
+    await expect("gpt-5.4");
     tty.resize(36, 14);
     await expect("\x1b[2J");
     tty.write("draft");
@@ -299,7 +299,7 @@ test("the in-pane picker stays usable in a narrow terminal", async (t) => {
     tty.write("\x0c");
     await expect("Model picker");
     tty.write("target/pick-me");
-    await expect("target/pick-me");
+    await expect("pick-me");
     tty.write("\r");
     await expect("Model set: target/pick-me");
     tty.write("\x0c");
@@ -319,7 +319,7 @@ test("Kitty Enter repeat after a picker choice does not submit the preserved dra
     cli,
     { ...offline, WU_MODEL: "openai/gpt-5.4" },
     async (tty, expect) => {
-      await expect("openai/gpt-5.4");
+      await expect("gpt-5.4");
       tty.write("keep draft");
       await expect("keep draft");
       tty.write("\x0c");
@@ -346,7 +346,7 @@ test("Enter does not choose a picker row that is not visible in a five-row termi
     cli,
     { ...offline, WU_MODEL: "openai/gpt-5.4" },
     async (tty, expect) => {
-      await expect("openai/gpt-5.4");
+      await expect("gpt-5.4");
       tty.resize(36, 5);
       await expect("\x1b[2J");
       tty.write("\x0c");
@@ -369,7 +369,7 @@ test("rapid Shift+Tab presses advance more than one thinking step", async (t) =>
     cli,
     { ...offline, WU_MODEL: "openai/gpt-5.4" },
     async (tty, expect) => {
-      await expect("openai/gpt-5.4");
+      await expect("gpt-5.4");
       tty.write("\x1b[Z");
       tty.write("\x1b[Z");
       await expect("Thinking set: low");
@@ -387,7 +387,7 @@ test("batched Ctrl+L filter Enter does not choose an unpainted picker row", asyn
     cli,
     { ...offline, WU_MODEL: "openai/gpt-5.4" },
     async (tty, expect) => {
-      await expect("openai/gpt-5.4");
+      await expect("gpt-5.4");
       tty.resize(36, 5);
       await expect("\x1b[2J");
       tty.write("\x0copenai/gpt-6-luna\r");
@@ -411,7 +411,7 @@ test("a full draft in a short pane still shows the picker and protects invisible
     cli,
     { ...offline, WU_MODEL: "openai/gpt-5.4" },
     async (tty, expect) => {
-      await expect("openai/gpt-5.4");
+      await expect("gpt-5.4");
       tty.resize(36, 8);
       await expect("\x1b[2J");
       tty.write("a".repeat(240));
@@ -451,7 +451,7 @@ test("the picker accepts sanitized bracketed paste without editing the draft", a
     }),
   );
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-5.4" }, async (tty, expect) => {
-    await expect("openai/gpt-5.4");
+    await expect("gpt-5.4");
     tty.write("draft");
     await expect("draft");
     tty.write("\x0c");
@@ -473,7 +473,7 @@ test("one- and two-row panes show picker status instead of consuming input invis
     cli,
     { ...offline, WU_MODEL: "openai/gpt-5.4" },
     async (tty, expect) => {
-      await expect("openai/gpt-5.4");
+      await expect("gpt-5.4");
       tty.resize(36, 2);
       await expect("\x1b[2J");
       tty.write("\x0c");
@@ -516,7 +516,7 @@ test("/model accepts exact IDs containing interior spaces", async (t) => {
     }),
   );
   await runTerminal(cwd, cli, offline, async (tty, expect) => {
-    await expect("openai/luna");
+    await expect("luna");
     tty.write("/model local/model alpha\r");
     await expect("Model set: local/model alpha");
     tty.write("/session\r");

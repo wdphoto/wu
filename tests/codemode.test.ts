@@ -1,0 +1,381 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import {
+  fauxAssistantMessage as reply,
+  fauxToolCall as call,
+} from "@earendil-works/pi-ai/providers/faux";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
+import { defaultToolNames } from "../dist/preferences.js";
+import { live } from "../dist/session.js";
+import { rows } from "../dist/transcript.js";
+import { project } from "../dist/storage.js";
+import { crash, fixture, fauxSession, runCli, withHome, workspace } from "./fixtures.ts";
+
+const withCodemode = [...defaultToolNames, "codemode"] as const;
+
+async function transcriptRows(file: string, cwd: string) {
+  const { open } = fauxSession(cwd, file);
+  const session = await open();
+  try {
+    const transcript = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    );
+    return rows(transcript.merge(session.watch.value));
+  } finally {
+    await session.close();
+  }
+}
+
+test("codemode opt-in runs nested tools and shows calls in transcript rows", async (t) => {
+  const dir = await workspace(t);
+  const cwd = join(dir, "project");
+  await mkdir(cwd);
+  await writeFile(join(cwd, "a.txt"), "one\ntwo\n");
+  const file = join(dir, "session.sqlite");
+  const { fake, open } = fauxSession(cwd, file);
+  let system = "";
+  let toolResult = "";
+  fake.setResponses([
+    ({ messages }) => {
+      system = JSON.stringify(messages.filter((message) => message.role === "system"));
+      return reply(
+        call("codemode", {
+          code: `const a = await tools.read({ path: "a.txt" });
+await tools.write({ path: "b.txt", content: a.trim() + "!" });
+const list = await tools.bash({ command: "cat b.txt" });
+text(list.output);`,
+        }),
+        { stopReason: "toolUse" },
+      );
+    },
+    ({ messages }) => {
+      toolResult = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
+      return reply("Done.");
+    },
+  ]);
+  const session = await open(undefined, false, { defaultTools: withCodemode });
+  try {
+    assert.deepEqual(
+      (await session.agent()).tools.map((tool) => tool.name),
+      [...withCodemode],
+    );
+    assert.equal(await session.send("run"), "Done.");
+  } finally {
+    await session.close();
+  }
+  assert.match(system, /<codemode>/);
+  assert.match(toolResult, /Script completed/);
+  assert.match(toolResult, /one\\ntwo!/);
+  assert.equal(await readFile(join(cwd, "b.txt"), "utf8"), "one\ntwo!");
+
+  const { tools, blocks } = await transcriptRows(file, cwd);
+  assert.equal(tools.length, 1);
+  assert.equal(blocks.filter((block) => block.kind === "tool").length, 1);
+  const row = tools[0];
+  assert.ok(row);
+  assert.match(row.text, /^codemode const a = await tools\.read/);
+  assert.match(row.text, /3 nested calls/);
+  const output = row.pages?.join("\n") ?? "";
+  assert.match(output, /✓\s+read\s+\{"path":"a\.txt"\}/);
+  assert.match(output, /✓\s+write\s+\{"path":"b\.txt"/);
+  assert.match(output, /✓\s+bash\s+\{"command":"cat b\.txt"\}/);
+  assert.match(output, /Script completed/);
+  assert.match(output, /one\ntwo!/);
+});
+
+test("codemode output truncation names the full output path", async (t) => {
+  const dir = await workspace(t);
+  const cwd = join(dir, "project");
+  await mkdir(cwd);
+  const file = join(dir, "session.sqlite");
+  const { fake, open } = fauxSession(cwd, file);
+  const tmpLink = join(dir, "tmp-link");
+  await symlink(dir, tmpLink);
+  const previousTmp = process.env.TMPDIR;
+  process.env.TMPDIR = tmpLink;
+  t.after(() => {
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+  });
+  fake.setResponses([
+    reply(
+      call("codemode", {
+        code: `// @options: {"max_output_tokens": 10}
+text("x".repeat(400));`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+    reply("Done."),
+  ]);
+  const session = await open(undefined, false, { defaultTools: withCodemode });
+  try {
+    assert.equal(await session.send("run"), "Done.");
+  } finally {
+    await session.close();
+  }
+  const { tools } = await transcriptRows(file, cwd);
+  const row = tools[0];
+  assert.ok(row);
+  assert.match(row.text, /^codemode \/\/ @options/);
+  assert.match(row.text, /truncated/);
+  assert.match(row.spill ?? "", /^Full output: .*\/output\.txt$/);
+  const output = row.pages?.join("\n") ?? "";
+  assert.match(output, /Warning: truncated output/);
+  const spillPath = (row.spill ?? "").replace(/^Full output: /, "");
+  assert.equal(await readFile(spillPath, "utf8"), "x".repeat(400));
+});
+
+test("read-only sessions ignore defaultTools and never register codemode", async (t) => {
+  const previous = process.cwd();
+  t.after(() => process.chdir(previous));
+  const cwd = await workspace(t);
+  process.chdir(cwd);
+  const { fake, open } = await fauxSession(cwd, join(cwd, "test.sqlite"));
+  fake.setResponses([reply("Read only.")]);
+  const session = await open(undefined, true, { defaultTools: withCodemode });
+  try {
+    const agent = await session.agent();
+    assert.deepEqual(
+      agent.tools.map((tool) => tool.name),
+      ["read", "find", "grep"],
+    );
+    assert.equal(await session.send("hi"), "Read only.");
+  } finally {
+    await session.close();
+  }
+});
+
+test("a replaced checkout blocks codemode and nested calls without effects", {
+  timeout: 10000,
+}, async (t) => {
+  const home = await workspace(t);
+  const cwd = join(home, "checkout");
+  const moved = join(home, "moved");
+  await mkdir(cwd);
+  await writeFile(join(cwd, "AGENTS.md"), "original instructions");
+  const started = join(home, "started");
+  const go = join(home, "go");
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([
+      reply(
+        call("codemode", {
+          code: `const waited = await tools.bash({ command: \`touch ${JSON.stringify(started)}; while [ ! -f ${JSON.stringify(go)} ]; do sleep 0.05; done\` });
+return await tools.write({ path: "landed.txt", content: "bad" });`,
+        }),
+        { stopReason: "toolUse" },
+      ),
+      ({ messages }) => {
+        const result = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
+        assert.match(result, /checkout at this path changed/i);
+        return reply("Blocked.");
+      },
+    ]);
+    const session = await open(undefined, false, { defaultTools: withCodemode });
+    try {
+      const turn = session.send("write");
+      for (let i = 0; i < 200 && !existsSync(started); i++)
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(existsSync(started), true);
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+      await writeFile(go, "go");
+      assert.equal(await turn, "Blocked.");
+      assert.equal(existsSync(join(cwd, "landed.txt")), false);
+      assert.equal(existsSync(join(moved, "landed.txt")), false);
+    } finally {
+      await session.close();
+    }
+  });
+});
+
+test("preferences defaultTools +codemode enables the tool and prompt section from the CLI", async (t) => {
+  const dir = await workspace(t);
+  const capture = join(dir, "provider-request.json");
+  await writeFile(join(dir, "preferences.json"), JSON.stringify({ defaultTools: ["+codemode"] }));
+  const result = runCli(dir, ["-p", "hi"], {
+    WU_HOME: dir,
+    WU_AUTH: "api-key",
+    OPENAI_API_KEY: "dummy",
+    CAPTURE_REQUEST: capture,
+    NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "Hello\n");
+  const requestText = await readFile(capture, "utf8");
+  assert.match(requestText, /"name":"codemode"/);
+  assert.match(requestText, /<codemode>/);
+});
+
+test("unknown defaultTools entries warn while valid deltas still apply", async (t) => {
+  const dir = await workspace(t);
+  await writeFile(
+    join(dir, "preferences.json"),
+    JSON.stringify({ defaultTools: ["+codemode", "+bogus"] }),
+  );
+  const capture = join(dir, "provider-request.json");
+  const result = runCli(dir, ["-p", "hi"], {
+    WU_HOME: dir,
+    WU_AUTH: "api-key",
+    OPENAI_API_KEY: "dummy",
+    CAPTURE_REQUEST: capture,
+    NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /unknown tool "bogus"/);
+  const requestText = await readFile(capture, "utf8");
+  assert.match(requestText, /"name":"codemode"/);
+});
+
+test("defaultTools plain selection limits built-in and nested tools", async (t) => {
+  const dir = await workspace(t);
+  const cwd = join(dir, "project");
+  await mkdir(cwd);
+  await writeFile(join(cwd, "a.txt"), "read-ok");
+  const file = join(dir, "session.sqlite");
+  const { fake, open } = fauxSession(cwd, file);
+  let toolResult = "";
+  fake.setResponses([
+    reply(
+      call("codemode", {
+        code: `const results = [];
+try {
+  await tools.write({ path: "x.txt", content: "no" });
+  results.push("wrote");
+} catch (error) {
+  results.push(String(error && error.message || error));
+}
+const read = await tools.read({ path: "a.txt" });
+results.push(String(read));
+return results;`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+    ({ messages }) => {
+      toolResult = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
+      return reply("Done.");
+    },
+  ]);
+  const session = await open(undefined, false, { defaultTools: ["read", "codemode"] });
+  try {
+    assert.deepEqual(
+      (await session.agent()).tools.map((tool) => tool.name),
+      ["read", "codemode"],
+    );
+    assert.equal(await session.send("run"), "Done.");
+  } finally {
+    await session.close();
+  }
+  assert.equal(existsSync(join(cwd, "x.txt")), false);
+  assert.match(toolResult, /Script completed/);
+  assert.match(toolResult, /read-ok/);
+  assert.match(toolResult, /write/);
+});
+
+test("a crashed codemode script resumes without rerunning finished nested calls", {
+  timeout: 15000,
+}, async (t) => {
+  const { cwd, file, fake, open } = await fixture(t);
+  await crash(cwd, file, "codemode");
+  assert.equal(await readFile(join(cwd, "marker"), "utf8"), "once\n");
+  let seen = "";
+  fake.setResponses([
+    ({ messages }) => {
+      seen = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
+      return reply("Resumed.");
+    },
+  ]);
+  const session = await open(undefined, false, { defaultTools: withCodemode });
+  try {
+    assert.ok(session.recovery);
+    await session.resume();
+    await session.root.waitForIdle(ctx);
+    assert.match(seen, /Script completed/);
+    assert.equal(await readFile(join(cwd, "marker"), "utf8"), "once\n");
+  } finally {
+    await session.close();
+  }
+});
+
+test("recovered codemode work with an unfinished nested call refuses continue", {
+  timeout: 10000,
+}, async (t) => {
+  const { cwd, file, fake, open } = await fixture(t);
+  await crash(cwd, file, "codemode-pending");
+  assert.equal(existsSync(join(cwd, "nested.txt")), false);
+  fake.setResponses([reply("must not run")]);
+  const session = await open(undefined, false, {
+    defaultTools: [...defaultToolNames, "codemode"],
+  });
+  try {
+    assert.match(session.recovery ?? "", /Interrupted work/);
+    await assert.rejects(session.resume(), /unfinished nested tool calls/i);
+    assert.equal(existsSync(join(cwd, "nested.txt")), false);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(existsSync(join(cwd, "nested.txt")), false);
+    await session.abort();
+    assert.equal(existsSync(join(cwd, "nested.txt")), false);
+  } finally {
+    await session.close();
+  }
+});
+
+test("aborted codemode folds keep completed nested calls after reopening", async (t) => {
+  const { cwd, file, fake, open } = await fixture(t);
+  fake.setResponses([
+    reply(
+      call("codemode", {
+        code: `await tools.write({ path: "kept.txt", content: "kept" });
+await tools.bash({ command: "sleep 5" });`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+  ]);
+  const session = await open(undefined, false, {
+    defaultTools: [...defaultToolNames, "codemode"],
+  });
+  try {
+    const ran = Promise.withResolvers<void>();
+    session.watch.start(async (watch) => {
+      if (
+        watch.kind === "value" &&
+        live(watch.value).nestedTools?.some(
+          (slot) => slot.name === "write" && slot.summary !== undefined,
+        )
+      )
+        ran.resolve();
+    });
+    const turn = session.send("run").catch((error: unknown) => error);
+    await ran.promise;
+    await session.abort();
+    await turn;
+    await session.root.waitForIdle(ctx);
+  } finally {
+    await session.close();
+  }
+  assert.equal(await readFile(join(cwd, "kept.txt"), "utf8"), "kept");
+  const { tools } = await transcriptRows(file, cwd);
+  const row = tools[0];
+  assert.ok(row);
+  assert.match(row.text, /aborted: check for partial effects/);
+  const output = row.pages?.join("\n") ?? "";
+  assert.match(output, /✓\s+write\s+\{"path":"kept\.txt"/);
+});
+
+test("empty defaultTools disables built-in tools", async (t) => {
+  const { fake, open } = await fauxSession(await workspace(t));
+  fake.setResponses([reply("Hi.")]);
+  const session = await open(undefined, false, { defaultTools: [] });
+  try {
+    assert.deepEqual((await session.agent()).tools, []);
+    assert.equal(await session.send("hi"), "Hi.");
+  } finally {
+    await session.close();
+  }
+});
