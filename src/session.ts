@@ -1,6 +1,7 @@
 /** Both frontends use this session. Wu selects the environment and prompt;
  * Durable owns the loop, recorded tool calls, retries and conversation. */
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { lstat, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -1416,12 +1417,21 @@ async function openSessionAttempt(
 ) {
   const readOnly = reader !== undefined;
   const file = typeof target === "string" ? target : target.file;
-  async function checkExpectedFile() {
+  function expectedFileProblem() {
     const expected = options.expectedFile;
-    if (!expected) return;
-    const stat = await lstat(file).catch(() => undefined);
-    if (!stat?.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino)
-      throw Error("Session unavailable or changed. Choose again with wu -r.");
+    if (!expected) return undefined;
+    try {
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino)
+        return "Session unavailable or changed. Choose again with wu -r.";
+      return undefined;
+    } catch {
+      return "Session unavailable or changed. Choose again with wu -r.";
+    }
+  }
+  async function checkExpectedFile() {
+    const problem = expectedFileProblem();
+    if (problem) throw Error(problem);
   }
   await checkExpectedFile();
   if (typeof target !== "string") await verifySelection(target);
@@ -1564,6 +1574,7 @@ async function openSessionAttempt(
   let storageFile = file;
   let createdFresh = false;
   let fileIdentity: { dev: number; ino: number } | undefined;
+  let untouchedFingerprint: string | undefined;
   let removedUntouchedDatabase = false;
   if (!projectState.inspectOnly) {
     unlock = lockSession(file);
@@ -1572,10 +1583,15 @@ async function openSessionAttempt(
       await checkExpectedFile();
       const lockedIdentity = await projectIdentity(cwd);
       if (!openedIdentity || lockedIdentity !== openedIdentity) throw Error(CHANGED_OPENING);
+      await checkExpectedFile();
       const lockedModeError = modeError(sessionReadOnly(file));
       if (lockedModeError) throw lockedModeError;
       const lockedAccess = classifySession(file, lockedIdentity);
-      if (lockedAccess === "missing") createdFresh = true;
+      if (lockedAccess === "missing") {
+        if (options.expectedFile)
+          throw Error("Session unavailable or changed. Choose again with wu -r.");
+        createdFresh = true;
+      }
       if (
         lockedAccess === "legacy" ||
         lockedAccess === "checkout-changed" ||
@@ -1695,11 +1711,13 @@ async function openSessionAttempt(
   try {
     let guardOpenCommits = !inspectOnly;
     let openWrites = 0;
+    const storageGuard = () =>
+      options.expectedFile ? (expectedFileProblem() ?? checkoutProblem()) : checkoutProblem();
     const storage = inspectOnly
       ? await openNodeSqliteStorage(storageFile)
       : await openGuardedSqliteStorage(
           storageFile,
-          () => (guardOpenCommits ? checkoutProblem() : undefined),
+          () => (guardOpenCommits ? storageGuard() : undefined),
           () => {
             if (guardOpenCommits) openWrites++;
           },
@@ -2213,6 +2231,17 @@ async function openSessionAttempt(
       }
 
       let lastOutcome: SendOutcome | undefined;
+      if (
+        !inspectOnly &&
+        options.cleanupIfUntouched &&
+        createdFresh &&
+        !admittedInput &&
+        !meaningfulConfig &&
+        !inspectionDir
+      ) {
+        const content = await readFile(file).catch(() => undefined);
+        if (content) untouchedFingerprint = createHash("sha256").update(content).digest("hex");
+      }
 
       return {
         get lastOutcome() {
@@ -2499,6 +2528,31 @@ async function openSessionAttempt(
             await watch.stop();
           } finally {
             let closed = false;
+            const cleanupEligible = Boolean(
+              options.cleanupIfUntouched &&
+                createdFresh &&
+                !admittedInput &&
+                !meaningfulConfig &&
+                !inspectionDir &&
+                fileIdentity &&
+                untouchedFingerprint,
+            );
+            const baselineIdentity = fileIdentity;
+            let cleanupOwned = false;
+            if (cleanupEligible && baselineIdentity && untouchedFingerprint) {
+              const current = await lstat(file).catch(() => undefined);
+              const content = await readFile(file).catch(() => undefined);
+              const currentFingerprint = content
+                ? createHash("sha256").update(content).digest("hex")
+                : undefined;
+              cleanupOwned = Boolean(
+                current?.isFile() &&
+                  current.dev === baselineIdentity.dev &&
+                  current.ino === baselineIdentity.ino &&
+                  currentFingerprint === untouchedFingerprint,
+              );
+              if (!cleanupOwned) fileIdentity = undefined;
+            }
             try {
               await harness.close(ctx);
               closed = true;
@@ -2506,19 +2560,26 @@ async function openSessionAttempt(
               try {
                 await closeSandbox();
                 // A fresh session closed without ever admitting input is just
-                // scaffolding. Remove its database while the writer lock is
-                // still held; keep the lock file in place (never unlink a lock).
-                if (
-                  closed &&
-                  options.cleanupIfUntouched &&
-                  createdFresh &&
-                  !admittedInput &&
-                  !meaningfulConfig &&
-                  !inspectionDir
-                ) {
-                  for (const suffix of ["", "-wal", "-shm"])
-                    await rm(file + suffix, { force: true }).catch(() => {});
-                  removedUntouchedDatabase = true;
+                // scaffolding. Remove its database only if the path still holds
+                // the database Wu opened; keep the lock file in place.
+                if (closed && cleanupEligible && cleanupOwned && baselineIdentity) {
+                  const current = await lstat(file).catch(() => undefined);
+                  if (
+                    current?.isFile() &&
+                    current.dev === baselineIdentity.dev &&
+                    current.ino === baselineIdentity.ino
+                  ) {
+                    let removed = false;
+                    try {
+                      await rm(file);
+                      removed = true;
+                    } catch {
+                      /* keep the replacement or unremovable file */
+                    }
+                    for (const suffix of ["-wal", "-shm"])
+                      await rm(file + suffix, { force: true }).catch(() => {});
+                    if (removed) removedUntouchedDatabase = true;
+                  } else if (fileIdentity === baselineIdentity) fileIdentity = undefined;
                 }
               } finally {
                 unlock();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, type Dirent } from "node:fs";
-import { copyFile, readdir, rename, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, type Dirent } from "node:fs";
+import { copyFile, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { spawn } from "@lydell/node-pty";
@@ -203,16 +203,61 @@ test("reload after /new keeps a fresh session instead of reopening the old one",
 
 test("reload fails clearly when its saved session disappears", async (t) => {
   const cwd = await workspace(t);
-  const missing = join(cwd, "missing.sqlite");
+  const saved = runCli(cwd, ["-p", "saved"], responsesEnv);
+  assert.equal(saved.status, 0, saved.stderr);
+  const [missing] = await sessionFiles(cwd);
+  assert.ok(missing);
+  const stat = lstatSync(missing);
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const source = missing + suffix;
+    if (existsSync(source)) await rename(source, source + ".moved");
+  }
   await runTerminal(
     cwd,
     cli,
-    { ...responsesEnv, WU_RELOAD_SESSION: missing },
+    {
+      ...responsesEnv,
+      WU_RELOAD_SESSION: missing,
+      WU_RELOAD_DEV: String(stat.dev),
+      WU_RELOAD_INO: String(stat.ino),
+      WU_RELOAD_FRESH_TARGET: "1",
+    },
     async () => {},
     [],
     1,
   );
   assert.equal(existsSync(missing), false);
+});
+
+test("reload does not delete a replacement database of an untouched session", async (t) => {
+  const cwd = await workspace(t);
+  const old = runCli(cwd, ["-p", "replacement transcript"], responsesEnv);
+  assert.equal(old.status, 0, old.stderr);
+  const [oldFile] = await sessionFiles(cwd);
+  assert.ok(oldFile);
+  let current = "";
+  let before: Buffer | undefined;
+  await runTerminal(
+    cwd,
+    cli,
+    responsesEnv,
+    async (tty, expect) => {
+      await expect(banner);
+      await expect("luna");
+      current = (await sessionFiles(cwd)).find((file) => file !== oldFile) ?? "";
+      assert.ok(current);
+      const replacement = current + ".replacement";
+      await copyFile(oldFile, replacement);
+      await rename(replacement, current);
+      before = await readFile(current);
+      tty.write("/reload\r");
+    },
+    [],
+    1,
+  );
+  assert.ok(before);
+  assert.equal(existsSync(current), true);
+  assert.deepEqual(await readFile(current), before);
 });
 
 async function sessionFiles(cwd: string) {
@@ -233,6 +278,35 @@ async function sessionFiles(cwd: string) {
   await walk(join(cwd, "sessions"));
   return files;
 }
+
+test("reload does not delete an in-place replaced untouched session database", async (t) => {
+  const cwd = await workspace(t);
+  const old = runCli(cwd, ["-p", "replacement transcript"], responsesEnv);
+  assert.equal(old.status, 0, old.stderr);
+  const [oldFile] = await sessionFiles(cwd);
+  assert.ok(oldFile);
+  let current = "";
+  let before: Buffer | undefined;
+  await runTerminal(
+    cwd,
+    cli,
+    responsesEnv,
+    async (tty, expect) => {
+      await expect(banner);
+      await expect("luna");
+      current = (await sessionFiles(cwd)).find((file) => file !== oldFile) ?? "";
+      assert.ok(current);
+      await copyFile(oldFile, current);
+      before = await readFile(current);
+      tty.write("/reload\r");
+    },
+    [],
+    1,
+  );
+  assert.ok(before);
+  assert.equal(existsSync(current), true);
+  assert.ok((await readFile(current)).length > 0);
+});
 
 test("reload rejects a database replaced while idle", async (t) => {
   const cwd = await workspace(t);
