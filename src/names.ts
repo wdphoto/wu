@@ -10,27 +10,27 @@ export function shortName(id: string) {
   return /^gpt-\d+(?:\.\d+)*-(luna|sol|astra|terra|cyber)$/.exec(id)?.[1] ?? id;
 }
 
-const familyAbbreviations: Record<string, string> = {
-  deepseek: "ds",
-  claude: "cl",
-  gemini: "gm",
-  qwen: "qw",
-  llama: "ll",
-  mistral: "mi",
-  grok: "gr",
-  kimi: "km",
-  glm: "glm",
-  phi: "phi",
-  gpt: "gpt",
-  openai: "oa",
-  anthropic: "an",
-  google: "gg",
-  meta: "mt",
-  moonshot: "ms",
-  sonnet: "s",
-  opus: "o",
-  haiku: "h",
-};
+const familyAbbreviations = new Map([
+  ["deepseek", "ds"],
+  ["claude", "cl"],
+  ["gemini", "gm"],
+  ["qwen", "qw"],
+  ["llama", "ll"],
+  ["mistral", "mi"],
+  ["grok", "gr"],
+  ["kimi", "km"],
+  ["glm", "glm"],
+  ["phi", "phi"],
+  ["gpt", "gpt"],
+  ["openai", "oa"],
+  ["anthropic", "an"],
+  ["google", "gg"],
+  ["meta", "mt"],
+  ["moonshot", "ms"],
+  ["sonnet", "s"],
+  ["opus", "o"],
+  ["haiku", "h"],
+]);
 
 /** Compact display form for narrow footers. Keep saved/session refs exact. */
 export function modelAbbreviation(id: string) {
@@ -51,8 +51,16 @@ export function modelAbbreviation(id: string) {
     else words.push(token);
   }
   const family = (words.shift() ?? "").toLowerCase();
-  const variants = words.map((word) => word[0]?.toLowerCase() ?? "").join("");
-  const known = familyAbbreviations[family];
+  const variants =
+    words.length <= 1
+      ? words.map((word) => word[0]?.toLowerCase() ?? "").join("")
+      : words
+          .map((word, index) => {
+            const lower = word.toLowerCase();
+            return index === words.length - 1 ? lower.slice(0, 3) : lower.slice(0, 1);
+          })
+          .join("");
+  const known = familyAbbreviations.get(family);
   const familyText = family ? (known ?? (family.length <= 3 ? family : family.slice(0, 2))) : "";
   const out = familyText + versions.join(".") + variants;
   return (out || base) + (tag ? "(" + tag + ")" : "");

@@ -42,6 +42,12 @@ test("footer model abbreviations and thinking labels are compact and general", (
   assert.equal(modelAbbreviation("o3"), "o3");
   assert.equal(modelAbbreviation("faux-1"), "faux-1");
   assert.equal(modelAbbreviation("gpt-4.1"), "gpt-4.1");
+  assert.notEqual(
+    modelAbbreviation("openai/gpt-5.1-codex-max"),
+    modelAbbreviation("openai/gpt-5.1-codex-mini"),
+  );
+  assert.equal(modelAbbreviation("constructor-2-medium"), "co2m");
+  assert.doesNotMatch(modelAbbreviation("toString-2-high"), /function|native|\[object/);
   assert.equal(footerThinkingLabel(null), "");
   assert.equal(footerThinkingLabel("low"), "Low");
   assert.equal(footerThinkingLabel("high"), "High");
@@ -61,6 +67,36 @@ test("compact rows keep the caret budget and normal rows show activity, path, an
   assert.equal(normal[1], "~/Code/wu/ (main)");
   assert.equal(normal[2], "luna | Low");
 });
+test("footer stays three rows during ordinary streaming and compact keeps model details", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (main)";
+  footer.details = ["ds4.1f(1214)", "High", "7%"];
+  footer.radius = "[RAD] 40% ↻15d";
+  footer.important = ["Working"];
+  const meterAt = (speed: number) =>
+    ({
+      read: () => ({ lit: true, color: "137;180;250", speed, peak: speed, delay: undefined }),
+    }) as unknown as Tokometer;
+  footer.meter = meterAt(0);
+  const idle = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
+  footer.meter = meterAt(500);
+  const busy = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(idle.length, 3);
+  assert.equal(busy.length, 3);
+  assert.match(busy[0] ?? "", /Working/);
+  assert.ok(busy.every((line) => visibleWidth(line) <= 38));
+
+  const compact = new Footer();
+  compact.location = "~/Code/wu/ (main)";
+  compact.details = ["ds4.1f(1214)", "High", "7%"];
+  compact.radius = "[RAD] 40% ↻15d";
+  for (const width of [40, 32]) {
+    const line = stripVTControlCharacters(compact.render(width, true)[0] ?? "").trim();
+    assert.ok(visibleWidth(line) <= width - 2);
+    assert.match(line, /ds4\.1f\(1214\).*High/);
+  }
+});
+
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {
   const { open, fake } = await fixture(t);
   fake.setResponses([fauxAssistantMessage("response")]);

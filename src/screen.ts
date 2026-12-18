@@ -392,15 +392,30 @@ export class Footer extends Text {
     const { lit, color, speed, peak } = this.meter.read(performance.now());
     const light = lit ? "\x1b[38;2;" + color + "m■\x1b[0m" : dim("■");
     const meter = light + dim(" " + speed + "/" + peak + "↑ t/s");
-    const activity =
-      meter + (this.radius ? "  " + this.radius : "") + (alerts ? "  ·  " + alerts : "");
+    const prefix = meter + (this.radius ? "  " + this.radius : "");
     const details = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
     if (compact) {
-      const line = [activity, details].filter(Boolean).join("   ");
-      this.setText(alerts ? dim(alerts) : truncateToWidth(line, space));
-    } else {
-      this.setText([activity, location ? dim(location) : "", details].filter(Boolean).join("\n"));
+      if (alerts) this.setText(dim(alerts));
+      else {
+        const gap = space - visibleWidth(details);
+        const left = visibleWidth(meter) < gap ? meter : gap > 1 ? light : "";
+        this.setText(left + " ".repeat(Math.max(0, gap - visibleWidth(left))) + details);
+      }
+      return super.render(width);
     }
+    let activity = truncateToWidth(prefix, space);
+    if (alerts) {
+      const separator = " · ";
+      const alertWidth = visibleWidth(alerts);
+      const separatorWidth = visibleWidth(separator);
+      if (alertWidth > space) activity = alerts;
+      else {
+        const room = space - alertWidth - separatorWidth;
+        const fitted = room > 0 ? truncateToWidth(prefix, room) : "";
+        activity = fitted ? fitted + separator + alerts : alerts;
+      }
+    }
+    this.setText([activity, location ? dim(location) : "", details].filter(Boolean).join("\n"));
     return super.render(width);
   }
 }
