@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /** Start here. Select a project and session, give it to one frontend, then
  * release its database before switching sessions or returning to the shell. */
+import { existsSync } from "node:fs";
 import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
@@ -47,6 +49,9 @@ async function main() {
   if (values.print !== undefined && !values.print.trim()) throw Error("Provide a non-empty prompt");
   if ((!values.print || values.resume) && !(stdin.isTTY && stdout.isTTY))
     throw Error('Use wu -p "question" without a terminal.');
+  let reloadTarget = process.env.WU_RELOAD_SESSION;
+  if (reloadTarget === "") reloadTarget = undefined;
+  delete process.env.WU_RELOAD_SESSION;
   const cwd = process.cwd();
   const readOnly = values["read-only"];
   const reader = readOnly ? projectReader(cwd) : undefined;
@@ -79,14 +84,26 @@ async function main() {
   }
   let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
   let pendingStartupOverride =
-    mode !== "new" && values.model !== undefined ? resolveInput(values.model) : undefined;
+    !reloadTarget && mode !== "new" && values.model !== undefined
+      ? resolveInput(values.model)
+      : undefined;
 
   while (mode !== "quit") {
     const history = await project(cwd, readOnly);
     let target: string | SessionSummary;
-    if (mode === "new") target = history.fresh();
-    else if (mode === "continue") target = latest(history.sessions);
-    else {
+    let targetFile: string;
+    if (reloadTarget) {
+      target = reloadTarget;
+      targetFile = reloadTarget;
+      reloadTarget = undefined;
+      mode = "continue";
+    } else if (mode === "new") {
+      target = history.fresh();
+      targetFile = target;
+    } else if (mode === "continue") {
+      target = latest(history.sessions);
+      targetFile = target.file;
+    } else {
       const sessions = history.inspectable;
       if (!sessions.length) throw Error("No sessions here yet. Start with wu.");
       // Keep the original row numbers even when a filter hides earlier rows.
@@ -128,6 +145,7 @@ async function main() {
           const selected = visible.find((item) => item.number === number);
           if (!selected) throw Error("No such session");
           target = selected.session;
+          targetFile = selected.session.file;
           break;
         }
       } finally {
@@ -194,7 +212,23 @@ async function main() {
       }
       return;
     }
-    mode = await interactive(session, (ref) => providers.authInfo(ref));
+    const next = await interactive(session, (ref) => providers.authInfo(ref));
+    if (next === "reload") {
+      const env = { ...process.env };
+      if (existsSync(targetFile)) env.WU_RELOAD_SESSION = targetFile;
+      else delete env.WU_RELOAD_SESSION;
+      const args = [
+        process.execPath,
+        ...process.execArgv,
+        fileURLToPath(import.meta.url),
+        ...process.argv.slice(2),
+      ];
+      const execve = process.execve;
+      if (typeof execve !== "function") throw Error("Reload is unavailable in this Node runtime.");
+      execve.call(process, process.execPath, args, env);
+      return;
+    }
+    mode = next;
   }
 }
 

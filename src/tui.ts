@@ -47,7 +47,7 @@ import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
 const hotkeys =
   "Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -59,11 +59,12 @@ export function positiveIndex(value: string) {
   return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(n) ? n : 0;
 }
 
-export type Exit = "quit" | "new" | "resume";
+export type Exit = "quit" | "new" | "resume" | "reload";
 const exitCommands = new Map<string, Exit>([
   ["/quit", "quit"],
   ["/new", "new"],
   ["/resume", "resume"],
+  ["/reload", "reload"],
 ]);
 
 export type InteractiveOptions = {
