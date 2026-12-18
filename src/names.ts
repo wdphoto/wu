@@ -57,10 +57,18 @@ const wordAbbreviations = new Map([
   ["small", "sm"],
   ["medium", "md"],
   ["large", "lg"],
+  ["sol", "s"],
+  ["luna", "l"],
+  ["astra", "a"],
+  ["terra", "t"],
+  ["cyber", "cy"],
 ]);
 
 /** Compact display form for narrow footers. Keep saved/session refs exact. */
 export function modelAbbreviation(id: string) {
+  const alias = shortName(id);
+  if (alias !== id) return alias.toLowerCase();
+  if (id.length <= 12) return id;
   let raw = id;
   let tag = "";
   const tagged = /^(.*?)([:@]([A-Za-z0-9._-]+))$/.exec(raw);
@@ -72,38 +80,48 @@ export function modelAbbreviation(id: string) {
   const slash = raw.lastIndexOf("/");
   if (slash >= 0) {
     const vendor = raw.slice(0, slash);
-    const after = raw.slice(slash + 1);
-    if (familyAbbreviations.has(vendor.toLowerCase())) base = after;
+    if (familyAbbreviations.has(vendor.toLowerCase())) base = raw.slice(slash + 1);
   }
-  const alias = /^gpt-\d+(?:\.\d+)*-(luna|sol|astra|terra|cyber)$/i.exec(base)?.[1];
-  if (alias) return alias.toLowerCase() + (tag ? "(" + tag + ")" : "");
-  if (id.length <= 12) return id;
-  const segments = base.split(/[-_/\s]+/).filter(Boolean);
-  const first = segments.shift() ?? "";
+  const tokens: string[] = [];
+  for (const part of base.split(/[-_/\s]+/).filter(Boolean)) {
+    for (const token of part.split(".").filter(Boolean)) tokens.push(token);
+  }
+  const first = tokens.shift() ?? "";
   const family = /^([A-Za-z]+)(.*)$/.exec(first);
   let out: string;
   if (family) {
     const word = (family[1] ?? "").toLowerCase();
+    const rest = (family[2] ?? "").replace(/^v/i, "");
     const known = familyAbbreviations.get(word);
-    out =
-      (known ?? (word.length <= 3 ? word : word.slice(0, 2))) +
-      (family[2] ?? "").replace(/^v/i, "");
+    out = (known ?? (word.length <= 3 ? word : word.slice(0, 2))) + rest;
   } else out = first.toLowerCase();
-  let previousNumeric = false;
-  for (const segment of segments) {
-    if (/^[A-Za-z]+$/.test(segment)) {
-      const word = segment.toLowerCase();
-      const piece = wordAbbreviations.get(word) ?? (word.length <= 3 ? word : word.slice(0, 3));
-      out += piece;
-      previousNumeric = false;
-    } else if (/^v?\d+(?:\.\d+)*$/i.test(segment)) {
-      const number = segment.replace(/^v/i, "");
-      out += (previousNumeric ? "." : "") + number;
-      previousNumeric = true;
-    } else {
-      out += "-" + segment.toLowerCase();
-      previousNumeric = false;
-    }
+  const versions: string[] = [];
+  const alphaWords: string[] = [];
+  const mixed: string[] = [];
+  for (const token of tokens) {
+    if (/^v?\d+(?:\.\d+)*$/i.test(token)) versions.push(token.replace(/^v/i, ""));
+    else if (/^[A-Za-z]+$/.test(token)) alphaWords.push(token.toLowerCase());
+    else mixed.push(token.toLowerCase());
+  }
+  if (versions.length) {
+    const versionText = versions.join(".");
+    out += /\d$/.test(out) ? "." + versionText : versionText;
+  }
+  let preserved = false;
+  for (const token of mixed) {
+    out += "-" + token;
+    preserved = true;
+  }
+  const multipleWords = alphaWords.length > 1;
+  for (let index = 0; index < alphaWords.length; index++) {
+    const word = alphaWords[index] ?? "";
+    const mapped = wordAbbreviations.get(word) ?? familyAbbreviations.get(word);
+    let piece: string;
+    if (mapped !== undefined) piece = mapped;
+    else if (multipleWords)
+      piece = index === alphaWords.length - 1 ? word.slice(0, 3) : word.slice(0, 2);
+    else piece = word.length <= 4 ? word : word.slice(0, 3);
+    out += preserved ? "-" + piece : piece;
   }
   return out + (tag ? "(" + tag + ")" : "");
 }

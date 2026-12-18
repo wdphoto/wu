@@ -37,10 +37,16 @@ test("footer model abbreviations and thinking labels are compact and general", (
   assert.equal(modelAbbreviation("gpt-6-luna"), "luna");
   assert.equal(modelAbbreviation("gpt-6.2-sol"), "sol");
   assert.equal(modelAbbreviation("deepseek-v4.1-flash:1214"), "ds4.1f(1214)");
-  assert.equal(modelAbbreviation("claude-sonnet-4-5"), "cls4.5");
+  assert.equal(modelAbbreviation("claude-sonnet-4-5"), "cl4.5s");
   assert.equal(modelAbbreviation("qwen3-coder:480b"), "qw3c(480b)");
   assert.equal(modelAbbreviation("qwen/qwen3-30b-a3b"), "qw3-30b-a3b");
   assert.equal(modelAbbreviation("qwen/qwen4-35b-a3b"), "qw4-35b-a3b");
+  assert.equal(modelAbbreviation("openai/gpt-6.1-sol:batch"), "gpt6.1s(batch)");
+  assert.equal(modelAbbreviation("openai/gpt-6.2-sol:batch"), "gpt6.2s(batch)");
+  assert.equal(
+    modelAbbreviation("eu.anthropic.claude-opus-4-5-20251101-v1:0"),
+    "eu4.5.20251101.1anclo(0)",
+  );
   assert.equal(modelAbbreviation("o3"), "o3");
   assert.equal(modelAbbreviation("faux-1"), "faux-1");
   assert.equal(modelAbbreviation("gpt-4.1"), "gpt-4.1");
@@ -97,6 +103,10 @@ test("footer stays three rows during ordinary streaming and compact keeps model 
     assert.ok(visibleWidth(line) <= width - 2);
     assert.match(line, /ds4\.1f\(1214\).*High/);
   }
+  compact.details = ["eu4.5.20251101.1anclo(0)", "High", "7%"];
+  const dotted = stripVTControlCharacters(compact.render(40, true)[0] ?? "").trim();
+  assert.ok(visibleWidth(dotted) <= 38);
+  assert.match(dotted, /anclo\(0\).*High \| 7%/);
 });
 
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {
