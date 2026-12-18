@@ -32,38 +32,80 @@ const familyAbbreviations = new Map([
   ["haiku", "h"],
 ]);
 
+const wordAbbreviations = new Map([
+  ["flash", "f"],
+  ["codex", "c"],
+  ["coder", "c"],
+  ["sonnet", "s"],
+  ["opus", "o"],
+  ["haiku", "h"],
+  ["instruct", "i"],
+  ["preview", "pv"],
+  ["latest", "lt"],
+  ["free", "fr"],
+  ["mini", "mi"],
+  ["max", "mx"],
+  ["pro", "pr"],
+  ["lite", "li"],
+  ["nano", "na"],
+  ["ultra", "ul"],
+  ["fast", "fa"],
+  ["plus", "pl"],
+  ["base", "ba"],
+  ["chat", "ch"],
+  ["vision", "vl"],
+  ["small", "sm"],
+  ["medium", "md"],
+  ["large", "lg"],
+]);
+
 /** Compact display form for narrow footers. Keep saved/session refs exact. */
 export function modelAbbreviation(id: string) {
-  const alias = /^gpt-\d+(?:\.\d+)*-(luna|sol|astra|terra|cyber)$/i.exec(id)?.[1];
-  if (alias) return alias.toLowerCase();
-  if (id.length <= 12) return id;
-  let base = id;
+  let raw = id;
   let tag = "";
-  const tagged = /^(.*?)([:@]([A-Za-z0-9._-]+))$/.exec(id);
+  const tagged = /^(.*?)([:@]([A-Za-z0-9._-]+))$/.exec(raw);
   if (tagged) {
-    base = tagged[1] ?? id;
+    raw = tagged[1] ?? id;
     tag = tagged[3] ?? "";
   }
-  const versions: string[] = [];
-  const words: string[] = [];
-  for (const token of base.split(/[-_./\s]+/).filter(Boolean)) {
-    if (/^v?\d+(?:\.\d+)*$/i.test(token)) versions.push(token.replace(/^v/i, ""));
-    else words.push(token);
+  let base = raw;
+  const slash = raw.lastIndexOf("/");
+  if (slash >= 0) {
+    const vendor = raw.slice(0, slash);
+    const after = raw.slice(slash + 1);
+    if (familyAbbreviations.has(vendor.toLowerCase())) base = after;
   }
-  const family = (words.shift() ?? "").toLowerCase();
-  const variants =
-    words.length <= 1
-      ? words.map((word) => word[0]?.toLowerCase() ?? "").join("")
-      : words
-          .map((word, index) => {
-            const lower = word.toLowerCase();
-            return index === words.length - 1 ? lower.slice(0, 3) : lower.slice(0, 1);
-          })
-          .join("");
-  const known = familyAbbreviations.get(family);
-  const familyText = family ? (known ?? (family.length <= 3 ? family : family.slice(0, 2))) : "";
-  const out = familyText + versions.join(".") + variants;
-  return (out || base) + (tag ? "(" + tag + ")" : "");
+  const alias = /^gpt-\d+(?:\.\d+)*-(luna|sol|astra|terra|cyber)$/i.exec(base)?.[1];
+  if (alias) return alias.toLowerCase() + (tag ? "(" + tag + ")" : "");
+  if (id.length <= 12) return id;
+  const segments = base.split(/[-_/\s]+/).filter(Boolean);
+  const first = segments.shift() ?? "";
+  const family = /^([A-Za-z]+)(.*)$/.exec(first);
+  let out: string;
+  if (family) {
+    const word = (family[1] ?? "").toLowerCase();
+    const known = familyAbbreviations.get(word);
+    out =
+      (known ?? (word.length <= 3 ? word : word.slice(0, 2))) +
+      (family[2] ?? "").replace(/^v/i, "");
+  } else out = first.toLowerCase();
+  let previousNumeric = false;
+  for (const segment of segments) {
+    if (/^[A-Za-z]+$/.test(segment)) {
+      const word = segment.toLowerCase();
+      const piece = wordAbbreviations.get(word) ?? (word.length <= 3 ? word : word.slice(0, 3));
+      out += piece;
+      previousNumeric = false;
+    } else if (/^v?\d+(?:\.\d+)*$/i.test(segment)) {
+      const number = segment.replace(/^v/i, "");
+      out += (previousNumeric ? "." : "") + number;
+      previousNumeric = true;
+    } else {
+      out += "-" + segment.toLowerCase();
+      previousNumeric = false;
+    }
+  }
+  return out + (tag ? "(" + tag + ")" : "");
 }
 
 const numeric = new Intl.Collator("en", { numeric: true });

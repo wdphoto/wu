@@ -37,8 +37,10 @@ test("footer model abbreviations and thinking labels are compact and general", (
   assert.equal(modelAbbreviation("gpt-6-luna"), "luna");
   assert.equal(modelAbbreviation("gpt-6.2-sol"), "sol");
   assert.equal(modelAbbreviation("deepseek-v4.1-flash:1214"), "ds4.1f(1214)");
-  assert.equal(modelAbbreviation("claude-sonnet-4-5"), "cl4.5s");
-  assert.equal(modelAbbreviation("qwen3-coder:480b"), "qwc(480b)");
+  assert.equal(modelAbbreviation("claude-sonnet-4-5"), "cls4.5");
+  assert.equal(modelAbbreviation("qwen3-coder:480b"), "qw3c(480b)");
+  assert.equal(modelAbbreviation("qwen/qwen3-30b-a3b"), "qw3-30b-a3b");
+  assert.equal(modelAbbreviation("qwen/qwen4-35b-a3b"), "qw4-35b-a3b");
   assert.equal(modelAbbreviation("o3"), "o3");
   assert.equal(modelAbbreviation("faux-1"), "faux-1");
   assert.equal(modelAbbreviation("gpt-4.1"), "gpt-4.1");
@@ -46,7 +48,7 @@ test("footer model abbreviations and thinking labels are compact and general", (
     modelAbbreviation("openai/gpt-5.1-codex-max"),
     modelAbbreviation("openai/gpt-5.1-codex-mini"),
   );
-  assert.equal(modelAbbreviation("constructor-2-medium"), "co2m");
+  assert.equal(modelAbbreviation("constructor-2-medium"), "co2md");
   assert.doesNotMatch(modelAbbreviation("toString-2-high"), /function|native|\[object/);
   assert.equal(footerThinkingLabel(null), "");
   assert.equal(footerThinkingLabel("low"), "Low");
