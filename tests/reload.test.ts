@@ -50,6 +50,7 @@ test("reload reexecs the exact session and picks up new files", async (t) => {
     tty.write("/reload\r");
     await expect("resumed session");
     await expect("AGENTS.md loaded");
+    assert.ok(data.includes("\x1b[2J\x1b[H\x1b[3J"));
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(tty.pid, pid);
     await expect("Hello");

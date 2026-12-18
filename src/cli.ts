@@ -275,6 +275,9 @@ async function main() {
       ];
       const execve = process.execve;
       if (typeof execve !== "function") throw Error("Reload is unavailable in this Node runtime.");
+      // The new process assumes a clean screen. Clear the old frame here so
+      // hosts that reflow or keep scrollback cannot mix two UIs together.
+      process.stdout.write("\x1b[2J\x1b[H\x1b[3J");
       execve.call(process, process.execPath, args, env);
       return;
     }

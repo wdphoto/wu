@@ -223,6 +223,38 @@ test("clearing a newer draft during preflight prevents restoration", async (t) =
   }
 });
 
+test("Escape during preflight cancels quietly and restores the draft", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, { PREFLIGHT_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("old prompt\r");
+    await expect("[authorizing]");
+    let output = "";
+    tty.onData((chunk) => {
+      output += chunk;
+    });
+    tty.write("\x1b");
+    await expect("old prompt");
+    assert.ok(!output.includes("Error: aborted"));
+    tty.write("\r");
+    await expect("Accepted.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+  const session = await fauxSession(cwd).open();
+  try {
+    assert.deepEqual(
+      session.watch.value.entries
+        .flatMap((e) => e.model ?? [])
+        .filter((m) => m.role === "user")
+        .map((m) => m.content),
+      ["old prompt"],
+    );
+  } finally {
+    await session.close();
+  }
+});
+
 test("queued prompts stay in Durable order across an interrupted turn", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(

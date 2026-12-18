@@ -26,6 +26,7 @@ import { supportedThinkingLevels } from "./thinking.js";
 import type { AuthInfo, ModelRef } from "./providers.js";
 import {
   type CodingSession,
+  Cancelled,
   hasQueuedWrite,
   live,
   thinkingText,
@@ -1021,7 +1022,9 @@ async function edit(
     const work = Promise.resolve()
       .then(action)
       .catch((err) => {
-        if (err instanceof WithdrawnPromptError) {
+        if (err instanceof Cancelled) {
+          // Escape cancelled pending admission; there is nothing to report.
+        } else if (err instanceof WithdrawnPromptError) {
           // The durable transcript row identifies the withdrawn prompt and
           // keeps the primary turn failure visible in the note.
           if (!note) note = err.message;

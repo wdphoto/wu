@@ -432,49 +432,38 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   // Pi draws on a later tick, after requestRender and the watch listener
   // return. Catch failures at that boundary, not at process level.
   class Screen extends TuiMainScreen {
-    private frameRows = 0;
+    private paintWidth = -1;
+    private paintColors: Theme = "terminal";
+    private paintCache = new Map<string, string>();
     private lastWidth = 0;
     private lastHeight = 0;
-    private previousColors: Theme = "terminal";
-    private raw: readonly string[] = [];
-    private painted: readonly string[] = [];
+    private frameRows = 0;
     private previousHistory: readonly string[] = [];
-    private previousNote: readonly string[] = [];
+    private previousNoteLines: readonly string[] = [];
     private noteLines: readonly string[] = [];
 
     override render(width: number): readonly string[] {
       const height = this.terminal.rows;
       intro.compact = width < 48 || height <= 10;
       const history = top.render(width);
-      const resized = width !== this.lastWidth || height !== this.lastHeight;
       const note = message.render(width);
-      const switched = colors !== this.previousColors;
-      // Widget rebuilds can restyle the same history. Compare actual text on a
-      // switch, allowing only the same-width prompt rail to change its glyph.
-      function unchanged(line: string, previous: string | undefined) {
-        if (line === previous) return true;
-        if (!switched || previous === undefined) return false;
-        const content = (value: string) => clean(value).replace(/^ ([│›]) /, " › ");
-        return content(line) === content(previous);
+      const resized = width !== this.lastWidth || height !== this.lastHeight;
+      const historyChanged =
+        history.length !== this.previousHistory.length ||
+        history.some((line, i) => line !== this.previousHistory[i]);
+      const noteChanged =
+        note.length !== this.previousNoteLines.length ||
+        note.some((line, i) => line !== this.previousNoteLines[i]);
+      // When a command result changes, keep its scrolled prefix in history
+      // and place the new result below the viewport. Rewriting the old rows
+      // would clear scrollback and move the caret; a resize or transcript
+      // change is allowed to redraw the whole frame instead.
+      if (resized || historyChanged) this.noteLines = note;
+      else if (noteChanged) {
+        const above = Math.max(0, this.frameRows - height - history.length);
+        const retained = above <= 1000 ? Math.min(above, this.previousNoteLines.length) : 0;
+        this.noteLines = [...this.previousNoteLines.slice(0, retained), ...note];
       }
-      const changed =
-        history !== this.previousHistory &&
-        (history.length !== this.previousHistory.length ||
-          !history.every((line, i) => unchanged(line, this.previousHistory[i])));
-      // Pi reuses unchanged Container and Text lines. When a command result
-      // changes, keep its scrolled prefix: rewriting it would clear scrollback
-      // and could put the new result above the viewport. Bound repeated commands
-      // without transcript progress rather than building a second history.
-      if (resized || changed) this.noteLines = note;
-      else if (note !== this.previousNote) {
-        const hidden = Math.max(0, this.frameRows - height - history.length);
-        // Folding output can leave padding in scrollback as well as text.
-        const retained = hidden <= 1000 ? hidden : 0;
-        const prefix = this.noteLines.slice(0, retained);
-        this.noteLines = [...prefix, ...Array<string>(retained - prefix.length).fill(""), ...note];
-      }
-      this.previousNote = note;
-      this.previousHistory = history;
       const input = editor.render(width);
       const compact = height <= 10 || input.length + 2 > height;
       const footer = status.render(width, compact);
@@ -497,51 +486,51 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         ...(height > 1 ? bottom : []),
       ];
       const rows = history.length + this.noteLines.length + controls.length;
-
-      // Pi keeps the viewport top on incremental shrink. Reuse those rows as
-      // space until new transcript lines fill them. Resize and deletions larger
-      // than a viewport cause Pi to repaint from scratch instead.
+      // Pad above the controls so the editor and footer stay on the bottom
+      // rows of the viewport. Reuse rows freed by a shrink until new transcript
+      // lines fill them: shrinking the frame moves Pi's viewport top, which
+      // would clear scrollback when the editor or a note changes. A resize or
+      // a shrink larger than one viewport starts a fresh frame instead.
       if (resized || this.frameRows - Math.max(height, rows) > height) this.frameRows = 0;
-      this.lastWidth = width;
-      this.lastHeight = height;
-      const priorRows = this.frameRows;
       this.frameRows = Math.max(this.frameRows, height, rows);
-      // Pi clears scrollback if the first changed row is above the viewport.
-      // Remember the exact run lengths already printed there, not their text.
-      if (changed || resized || priorRows !== this.frameRows) {
-        pinned.clear();
-        let hidden = this.frameRows - height;
-        if (hidden > 0) hidden -= intro.render(width).length;
-        for (const child of body.children) {
-          if (hidden <= 0) break;
-          const run = runs.get(child);
-          if (run) pinned.set(run.key, run.length);
-          hidden -= child.render(width).length;
-        }
-      }
       const frame = [
         ...history,
         ...this.noteLines,
         ...Array<string>(this.frameRows - rows).fill(""),
         ...controls,
       ];
-      // Never recolor scrollback: asking Pi to rewrite those rows clears it.
-      // Reuse identical cells on meter ticks, including the old offscreen theme.
-      const hidden = resized ? 0 : Math.max(0, priorRows - height);
-      const painted = frame.map((line, i) => {
-        const previous = this.painted[i];
-        if (
-          previous !== undefined &&
-          !resized &&
-          (!switched || i < hidden) &&
-          unchanged(line, this.raw[i])
-        )
-          return previous;
-        return paintLine(line, width, colors);
+      this.lastWidth = width;
+      this.lastHeight = height;
+      this.previousHistory = history;
+      this.previousNoteLines = this.noteLines;
+      // Keep read summaries above the viewport at their printed length so
+      // later reads append below instead of regrouping rows in scrollback.
+      pinned.clear();
+      let above = frame.length - height - intro.render(width).length;
+      if (above > 0) {
+        for (const child of body.children) {
+          if (above <= 0) break;
+          const run = runs.get(child);
+          if (run) pinned.set(run.key, run.length);
+          above -= child.render(width).length;
+        }
+      }
+      // A width or theme change repaints every row. Reusing a painted cell is
+      // only safe while both match; otherwise old padding and background
+      // survive around the new frame.
+      if (this.paintWidth !== width || this.paintColors !== colors) {
+        this.paintWidth = width;
+        this.paintColors = colors;
+        this.paintCache.clear();
+      }
+      const cache = new Map<string, string>();
+      const painted = frame.map((line) => {
+        let value = this.paintCache.get(line);
+        if (value === undefined) value = paintLine(line, width, colors);
+        cache.set(line, value);
+        return value;
       });
-      this.previousColors = colors;
-      this.raw = frame;
-      this.painted = painted;
+      this.paintCache = cache;
       return painted;
     }
 

@@ -177,6 +177,14 @@ export const withdrawn = (view: Pick<TranscriptView, "items">): WithdrawnPrompt[
   return prompts.sort((a, b) => a.seq - b.seq);
 };
 
+/** Pending admission was cancelled by Escape, not failed. */
+export class Cancelled extends Error {
+  constructor() {
+    super("aborted");
+    this.name = "Cancelled";
+  }
+}
+
 export class WithdrawnPromptError extends Error {
   readonly withdrawn = true;
   constructor(
@@ -2214,12 +2222,12 @@ async function openSessionAttempt(
       function admit<T>(action: (cancel: AdmissionCancel) => Promise<T>, continuing = false) {
         const ticket = generation;
         const cancelled = cancelGate.promise.then((): never => {
-          throw Error("aborted");
+          throw new Cancelled();
         });
         cancelled.catch(() => {});
         const cancel: AdmissionCancel = {
           check() {
-            if (ticket !== generation) throw Error("aborted");
+            if (ticket !== generation) throw new Cancelled();
           },
           race(promise) {
             return Promise.race([promise, cancelled]);

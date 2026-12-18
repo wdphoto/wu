@@ -26,7 +26,7 @@ test("truecolor survives resets and keeps the cursor and visible width", () => {
   assert.ok(result.endsWith("\x1b[0m"));
 });
 
-test("switching after a transcript scrolls does not clear terminal history", async (t) => {
+test("switching theme after a transcript scrolls repaints every row in the new theme", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, script, { TOOL_TEST: "normal" }, async (tty, expect) => {
     await expect("faux-1");
@@ -43,13 +43,16 @@ test("switching after a transcript scrolls does not clear terminal history", asy
     tty.write("/theme light\r");
     await expect("Theme: light");
     await expect("faux-1");
-    assert.ok(!output.includes("\x1b[3J"));
+    // A full redraw replaces the old terminal-theme rows instead of leaving
+    // them uncolored above or beside the new frame.
+    assert.ok(output.includes("\x1b[3J"));
+    assert.ok(output.includes("\x1b[48;2;255;241;171m"));
     tty.write("/quit\r");
     await expect("\x1b[?2004l");
   });
 });
 
-test("switching with old command output keeps the prefix, not a stale tool status", async (t) => {
+test("switching with old command output replaces the old frame, not just changed rows", async (t) => {
   const { open, fake } = await fixture(t);
   fake.setResponses([
     reply(call("read", { path: "missing" }), { stopReason: "toolUse" }),
@@ -77,13 +80,25 @@ test("switching with old command output keeps the prefix, not a stale tool statu
     };
     const long = "model\n".repeat(16);
     panel.render(pending, long, false, new Set(), new Map(), "terminal");
-    const first = panel.ui.render(40);
+    panel.ui.render(40);
     panel.render(pending, "Theme: light", false, new Set(), new Map(), "light");
     const second = panel.ui.render(40);
-    assert.deepEqual(second.slice(0, first.length - 12), first.slice(0, first.length - 12));
+    const secondText = second.join("\n");
+    assert.ok(second.every((line) => line.includes("\x1b[48;2;255;241;171m")));
+    assert.match(secondText, /Theme: light/);
+    assert.doesNotMatch(secondText, /model/);
     panel.render(view, long, false, new Set(), new Map(), "dark");
+    const dark = panel.ui.render(40);
+    assert.ok(dark.every((line) => line.includes("\x1b[48;2;21;19;18m")));
+    assert.match(dark.join("\n"), /failed/);
     assert.match(panel.ui.render(40).join("\n"), /failed/);
-    assert.match(panel.ui.render(40).join("\n"), /failed/);
+    panel.render(view, long, false, new Set(), new Map(), "dark");
+    const narrow = panel.ui.render(30);
+    assert.ok(narrow.every((line) => visibleWidth(line) === 30));
+    assert.ok(narrow.every((line) => line.includes("\x1b[48;2;21;19;18m")));
+    const wide = panel.ui.render(40);
+    assert.ok(wide.every((line) => visibleWidth(line) === 40));
+    assert.ok(wide.every((line) => line.includes("\x1b[48;2;21;19;18m")));
   } finally {
     panel.dispose();
     await session.close();
