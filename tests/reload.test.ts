@@ -136,11 +136,11 @@ test("reload refuses an active turn", async (t) => {
   await runTerminal(cwd, cli, { ...responsesEnv, HOLD_STREAM: "1" }, async (tty, expect) => {
     await expect(banner);
     tty.write("start\r");
-    await expect("Working");
+    await expect("\x1b[34m■");
     tty.write("/reload\r");
     await expect("Esc to stop work first");
     tty.write("\x1b");
-    await expect("aborted");
+    await expect("\x1b[93m■");
     tty.write("/quit\r");
   });
 });
@@ -427,7 +427,7 @@ async function crashStreamingCli(cwd: string) {
   };
   await waitFor(banner);
   pty.write("interrupted\r");
-  await waitFor("Working");
+  await waitFor("Hello");
   process.kill(pty.pid, "SIGKILL");
   await exit;
 }
@@ -447,7 +447,7 @@ test("reload preserves paused recovery", async (t) => {
       await expect("interrupted session");
       await new Promise((resolve) => setTimeout(resolve, 200));
       tty.write("\x1b");
-      await expect("aborted");
+      await expect("\x1b[93m■");
       tty.write("/quit\r");
     },
     ["-c"],

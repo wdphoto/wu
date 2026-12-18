@@ -201,8 +201,8 @@ native("read-only print and terminal preserve mode and still save sessions", asy
     cli,
     { WU_HOME: home },
     async (tty, expect) => {
-      await expect("Hello");
       await expect("read-only");
+      await expect("Hello");
       tty.write("/new\r");
       await expect("read-only");
       tty.write("/quit\r");

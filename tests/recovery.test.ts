@@ -233,7 +233,7 @@ test("offline review precedes login; failed continuation leaves Escape available
       tty.write("/continue\r");
       await expect("Model unavailable: faux/faux-1. Use /model to choose another model.");
       tty.write("\x1b");
-      await expect("aborted");
+      await expect("\x1b[93m■");
       tty.write("new request\r");
       await expect("Model unavailable: faux/faux-1. Use /model to choose another model.");
       tty.write(" again");

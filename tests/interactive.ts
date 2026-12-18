@@ -126,6 +126,14 @@ if (process.env.FOLD_TEST === "reopen") {
   };
 }
 if (process.env.PREFLIGHT_TEST) fake.setResponses([reply("Accepted.")]);
+if (process.env.LIGHT_TEST)
+  fake.setResponses([
+    reply("First done."),
+    async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return reply("Second done.");
+    },
+  ]);
 if (process.env.FAIL_WATCH) {
   const start = session.watch.start.bind(session.watch);
   session.watch.start = () =>

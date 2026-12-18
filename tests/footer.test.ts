@@ -164,7 +164,7 @@ test("retry and tool handoffs reset cumulative counts; settled usage is not a sp
   meter.observe(undefined, 0, 1000, 5000);
   assert.equal(meter.read(1000).peak, 20);
 });
-test("Tokometer measures growth, weights delayed flushes and dims without idle ticks", () => {
+test("Tokometer measures growth, weights delayed flushes and schedules sample expiry", () => {
   const meter = new Tokometer();
   assert.equal(meter.read(0).delay, undefined);
   meter.observe("first", 0, 0);
@@ -172,18 +172,21 @@ test("Tokometer measures growth, weights delayed flushes and dims without idle t
   meter.observe("first", 404, 2100);
   meter.observe("first", 404, 2200);
   assert.equal(meter.read(2200).speed, 51);
-  assert.equal(meter.read(2700).lit, false);
+  assert.equal(meter.read(2200).delay, 800);
+  assert.equal(meter.read(2700).speed, 51);
   assert.equal(meter.read(3100).speed, 0);
+  assert.equal(meter.read(3100).delay, undefined);
   meter.observe(undefined, 0, 3200, 640);
   assert.equal(meter.read(3200).speed, 0);
   assert.equal(meter.read(3200).peak, 51);
-  assert.equal(meter.read(3200).color, "166;227;161");
+  assert.equal(meter.read(3200).delay, undefined);
   assert.equal(meter.read(6200).delay, undefined);
   meter.observe("second", 0, 6500);
   assert.equal(meter.read(6600).peak, 51);
   meter.observe("second", 8, 6700);
   assert.equal(meter.read(6700).peak, 2);
-  assert.notEqual(meter.read(6700).lit, meter.read(6900).lit);
+  assert.equal(meter.read(6700).speed, 2);
+  assert.equal(meter.read(7700).speed, 0);
 });
 for (const width of [40, 60, 100])
   test("footer at " + width + " columns", () => {

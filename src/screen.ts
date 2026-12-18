@@ -26,6 +26,7 @@ import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { paintLine, type Theme } from "./theme.js";
+import { lightSample, reducedMotion, type LightPhase } from "./status-light.js";
 import { rows, clean } from "./transcript.js";
 
 // /earlier can attach a previously orphaned result to its call. Move the
@@ -376,7 +377,22 @@ export class Footer extends Text {
   details: string[] = [];
   location = "";
   radius = "";
+  phase: LightPhase = "idle";
+  theme: Theme = "terminal";
+  still = false;
   meter = new Tokometer();
+
+  nextDelay(now = performance.now()) {
+    const meter = this.meter.read(now);
+    const light = lightSample(this.phase, meter.speed, now, {
+      theme: this.theme,
+      reduced: this.still,
+    });
+    const delays = [light.delay, meter.delay].filter(
+      (delay): delay is number => delay !== undefined,
+    );
+    return delays.length ? Math.min(...delays) : undefined;
+  }
 
   override render(width: number, compact = false) {
     const space = Math.max(1, width - 2);
@@ -389,8 +405,12 @@ export class Footer extends Text {
         : space < 8
           ? ""
           : "…" + sliceByColumn(path, length - space + 1, space - 1, true);
-    const { lit, color, speed, peak } = this.meter.read(performance.now());
-    const light = lit ? "\x1b[38;2;" + color + "m■\x1b[0m" : dim("■");
+    const now = performance.now();
+    const { speed, peak } = this.meter.read(now);
+    const light = lightSample(this.phase, speed, now, {
+      theme: this.theme,
+      reduced: this.still,
+    }).text;
     const meter = light + dim(" " + speed + "/" + peak + "↑ t/s");
     const prefix = meter + (this.radius ? "  " + this.radius : "");
     const details = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
@@ -622,12 +642,11 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     );
     git = child;
   }
-  // Blink by scheduling Pi frames, never a transcript rebuild. At idle the
-  // meter returns no deadline, so there is no background polling.
+  // Animate only while the light or meter has a deadline; settled lights stop.
   let timer: NodeJS.Timeout | undefined;
   function tick() {
     clearTimeout(timer);
-    const { delay } = status.meter.read(performance.now());
+    const delay = status.nextDelay(performance.now());
     if (delay !== undefined) timer = setTimeout(tick, Math.ceil(delay));
     ui.requestRender();
   }
@@ -656,6 +675,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   ui.setFocus(editor);
 
   let sessionState: string | undefined;
+  let sawWork = false;
+  let finished = false;
   function render(
     view: TranscriptView,
     note: string | { kind: "context" },
@@ -785,15 +806,28 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const model = ref && models.getModel(ref.provider, ref.modelId);
     const state = live(view);
     const queued = pending.length;
-    const activity =
-      session.recovery ??
-      (state.generation?.retry
-        ? "Retrying…"
-        : state.run
-          ? "Working"
-          : state.compactions?.length
-            ? "Compacting…"
-            : state.runFailure?.reason);
+    if (state.run || state.compactions?.length) sawWork = true;
+    if (state.run || state.runFailure || session.recovery) finished = false;
+    else if (sawWork && !state.compactions?.length) finished = true;
+    const workingTool = [...(state.tools ?? []), ...(state.nestedTools ?? [])].some(
+      (slot) => slot.status !== "done",
+    );
+    let phase: LightPhase;
+    if (session.recovery) phase = "paused";
+    else if (state.generation?.retry) phase = "retry";
+    else if (state.compactions?.length) phase = "compact";
+    else if (state.run) {
+      if (workingTool) phase = "tool";
+      else if (state.generation?.message) phase = "stream";
+      else phase = "thinking";
+    } else if (state.runFailure) {
+      phase = state.runFailure.reason === "aborted" ? "stopped" : "failed";
+    } else if (state.compactionFailure) phase = "failed";
+    else if (finished) phase = "finished";
+    else phase = "idle";
+    status.phase = phase;
+    status.theme = colors;
+    status.still = reducedMotion();
     const tokens =
       measured && measured.model === ref?.modelId && measured.provider === ref.provider
         ? measured.tokens
@@ -827,11 +861,15 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
             compaction,
           ].join("\n");
     message.setText(messageText ? dim(clean(messageText)) : "");
+    const failureReason =
+      !session.recovery && state.runFailure && state.runFailure.reason !== "aborted"
+        ? state.runFailure.reason
+        : "";
     status.important = [
-      activity,
+      failureReason,
       queued && !session.recovery && queued + " queued",
       hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
-      session.readOnly && "read-only",
+      session.recovery,
       state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
       !model && (ref ? clean(modelRefText(ref)) : "Model") + " unavailable · choose /model",
       session.warning,
@@ -843,6 +881,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       pressure,
     ];
     ui.requestRender();
+    tick();
     return tools.map((row) => ({ key: row.key, count: row.pages?.length ?? 0 }));
   }
 
