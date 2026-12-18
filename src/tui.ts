@@ -20,6 +20,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import manifest from "../package.json" with { type: "json" };
 import { modelRefText, refOf, resolveModel, shortName } from "./names.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { supportedThinkingLevels } from "./thinking.js";
@@ -70,6 +71,7 @@ const exitCommands = new Map<string, Exit>([
 
 export type InteractiveOptions = {
   clipboard?: (text: string) => Promise<void>;
+  reloaded?: boolean;
 };
 
 export async function interactive(
@@ -250,8 +252,10 @@ async function edit(
     root.entries(query, limit, undefined, context),
   );
   let view = transcript.merge(watch.value);
-  let note: string | { kind: "context" } = session.notice ?? "",
-    expandAll = false;
+  let note: string | { kind: "context" } = session.notice ?? "";
+  if (options.reloaded)
+    note = [note, "Wu reloaded · " + manifest.version].filter(Boolean).join("\n");
+  let expandAll = false;
   let showThinking = false;
   let colors = loadTheme();
   const toggled = new Set<string>();

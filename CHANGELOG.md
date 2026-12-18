@@ -9,13 +9,14 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Added
 
-- `/reload` stops the TUI, closes the session, re-execs the current Wu command, and reopens the same session so rebuilt code, preferences, models and project context load without quitting to the shell. Active work must finish first; paused recovery reopens paused.
+- `/reload` stops the TUI, closes the session, re-execs the current Wu command, and reopens the same session so rebuilt code, preferences, models and project context load without quitting to the shell. A `Wu reloaded · <version>` note confirms the new process is running. Active work must finish first; paused recovery reopens paused.
 
 - When the active model uses Radius, the footer shows the monthly allowance chip (`[RAD] 42% ↻12d`) and `/usage` adds the used/limit allowance, reset date and separate organization prepaid credit. Usage is read-only from `https://radius.pi.dev` with no redirects and a 15-second deadline; loading, no plan and unavailable states do not retain stale figures. The footer uses a shorter model label and labels context pressure (`ctx`).
 - Wu-owned `$WU_HOME/preferences.json` accepts Pi-style `defaultTools`; `["+codemode"]` adds Durable's codemode tool alongside `read`, `write`, `edit` and `bash`. Scripts run in a QuickJS sandbox and call enabled tools as nested calls through Wu's existing guard and checkout identity. Codemode rows preview the script, count and list nested calls in folded pages, and keep truncated full-output paths visible; read-only sessions ignore `defaultTools` and never register codemode.
 
 ### Fixed
 
+- Width and theme changes repaint the whole frame instead of reusing painted rows from an earlier geometry; canceling a pending prompt with Escape no longer shows `Error: aborted`.
 - Withdrawn queued prompts now render as compact one-line notes with line counts, and can be cleared with `/dismiss N` or `/dismiss` for all without rewriting durable history; `/restore N` still restores the full original prompt to the editor.
 
 ## [0.0.40] - 2026-12-17

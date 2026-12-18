@@ -63,6 +63,7 @@ async function main() {
     reloadIno >= 0
       ? { dev: reloadDev, ino: reloadIno }
       : undefined;
+  let reloaded = Boolean(reloadTarget || reloadFresh);
   delete process.env.WU_RELOAD_SESSION;
   delete process.env.WU_RELOAD_FRESH;
   delete process.env.WU_RELOAD_FRESH_TARGET;
@@ -249,7 +250,8 @@ async function main() {
       }
       return;
     }
-    const next = await interactive(session, (ref) => providers.authInfo(ref));
+    const next = await interactive(session, (ref) => providers.authInfo(ref), { reloaded });
+    reloaded = false;
     if (next === "reload") {
       const env = { ...process.env };
       delete env.WU_RELOAD_SESSION;
