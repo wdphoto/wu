@@ -120,6 +120,7 @@ type PendingPrompts = {
   nextSeq: number;
   prompts: PendingPrompt[];
   withdrawn: SubmissionId[];
+  dismissed: SubmissionId[];
 };
 const PendingPromptsDoc = defineDoc({
   kind: "wu.pending",
@@ -127,7 +128,7 @@ const PendingPromptsDoc = defineDoc({
   scope: "conversation",
   history: "latest",
   fork: "initial",
-  initial: (): PendingPrompts => ({ nextSeq: 1, prompts: [], withdrawn: [] }),
+  initial: (): PendingPrompts => ({ nextSeq: 1, prompts: [], withdrawn: [], dismissed: [] }),
   checkpointWhen: () => true,
 });
 
@@ -1778,11 +1779,12 @@ async function openSessionAttempt(
       }
 
       async function pendingPrompts() {
-        return (
-          ((await harness.snapshot(PendingPromptsDoc, root.id, ctx)) as unknown as
-            | PendingPrompts
-            | undefined) ?? { nextSeq: 1, prompts: [], withdrawn: [] }
-        );
+        const pending = ((await harness.snapshot(PendingPromptsDoc, root.id, ctx)) as unknown as
+          | PendingPrompts
+          | undefined) ?? { nextSeq: 1, prompts: [], withdrawn: [], dismissed: [] };
+        pending.withdrawn ??= [];
+        pending.dismissed ??= [];
+        return pending;
       }
 
       async function removePendingPrompt(id: SubmissionId) {
@@ -2228,17 +2230,26 @@ async function openSessionAttempt(
         dismiss: (ids?: readonly SubmissionId[]) =>
           ordered(async () => {
             assertInspectable();
-            const targetIds =
-              ids === undefined
-                ? Array.from(
-                    new Set(((await pendingPrompts()).withdrawn ?? []).map((id) => Number(id))),
-                  )
-                : Array.from(new Set(ids.map((id) => Number(id))));
-            if (!targetIds.length) return 0;
+            const pending = await pendingPrompts();
+            const already = new Set(pending.dismissed.map((id) => Number(id)));
+            const requested =
+              ids === undefined ? pending.withdrawn : (ids as readonly SubmissionId[]);
+            const candidates = Array.from(new Set(requested.map((id) => Number(id)))).filter(
+              (id) => !already.has(id),
+            );
+            if (!candidates.length) return 0;
+            let cleared = 0;
             await root.commit(async (tx) => {
-              await tx.appendEntry(DismissedEntry, root.id, { data: { ids: targetIds } });
+              const doc = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
+              doc.dismissed ??= [];
+              const ledger = new Set(doc.dismissed.map((id) => Number(id)));
+              const fresh = candidates.filter((id) => !ledger.has(id));
+              if (!fresh.length) return;
+              cleared = fresh.length;
+              doc.dismissed.push(...fresh.map((id) => id as SubmissionId));
+              await tx.appendEntry(DismissedEntry, root.id, { data: { ids: fresh } });
             }, ctx);
-            return targetIds.length;
+            return cleared;
           }),
         resume: () =>
           admit(async (cancel) => {

@@ -390,12 +390,22 @@ test("dismiss-all clears withdrawn notes outside the loaded transcript window", 
     }
     assert.equal(await reopened.dismiss(), 2);
     assert.deepEqual(withdrawn(await viewOf(reopened)), []);
+    assert.equal(await reopened.dismiss(), 0);
+    const entries = async (session: CodingSession) =>
+      (await session.root.entries({}, 200, undefined, ctx)).items;
+    assert.equal(
+      (await entries(reopened)).filter((entry) => entry.kind === "wu.dismissed").length,
+      1,
+    );
   } finally {
     await reopened.close();
   }
   const again = await open();
   try {
     assert.deepEqual(withdrawn(await viewOf(again)), []);
+    assert.equal(await again.dismiss(), 0);
+    const entries = (await again.root.entries({}, 200, undefined, ctx)).items;
+    assert.equal(entries.filter((entry) => entry.kind === "wu.dismissed").length, 1);
   } finally {
     await again.close();
   }
