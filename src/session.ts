@@ -1295,6 +1295,8 @@ export interface OpenSessionOptions {
   cleanupIfUntouched?: boolean;
   /** Whether CLI launch model came from --model/WU_MODEL rather than preferences. */
   userSelectedModel?: boolean;
+  /** Exact session file identity captured before a reload re-exec. */
+  expectedFile?: { dev: number; ino: number };
 }
 
 class RestartInspectOnly extends Error {
@@ -1398,7 +1400,7 @@ export async function openSession(
       restarted = true;
       nextTarget = err.file;
       nextModel = undefined;
-      nextOptions = {};
+      nextOptions = nextOptions.expectedFile ? { expectedFile: nextOptions.expectedFile } : {};
     }
   }
 }
@@ -1414,6 +1416,14 @@ async function openSessionAttempt(
 ) {
   const readOnly = reader !== undefined;
   const file = typeof target === "string" ? target : target.file;
+  async function checkExpectedFile() {
+    const expected = options.expectedFile;
+    if (!expected) return;
+    const stat = await lstat(file).catch(() => undefined);
+    if (!stat?.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino)
+      throw Error("Session unavailable or changed. Choose again with wu -r.");
+  }
+  await checkExpectedFile();
   if (typeof target !== "string") await verifySelection(target);
   const openedIdentity = await projectIdentity(cwd);
   const initialAccess = classifySession(file, openedIdentity);
@@ -1557,6 +1567,7 @@ async function openSessionAttempt(
     unlock = lockSession(file);
     try {
       if (typeof target !== "string") await verifySelection(target);
+      await checkExpectedFile();
       const lockedIdentity = await projectIdentity(cwd);
       if (!openedIdentity || lockedIdentity !== openedIdentity) throw Error(CHANGED_OPENING);
       const lockedModeError = modeError(sessionReadOnly(file));

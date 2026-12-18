@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Start here. Select a project and session, give it to one frontend, then
  * release its database before switching sessions or returning to the shell. */
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -51,7 +51,26 @@ async function main() {
     throw Error('Use wu -p "question" without a terminal.');
   let reloadTarget = process.env.WU_RELOAD_SESSION;
   if (reloadTarget === "") reloadTarget = undefined;
+  let reloadFresh = !reloadTarget && process.env.WU_RELOAD_FRESH === "1";
+  const reloadFreshTarget =
+    reloadTarget !== undefined && process.env.WU_RELOAD_FRESH_TARGET === "1";
+  const reloadDev = Number(process.env.WU_RELOAD_DEV);
+  const reloadIno = Number(process.env.WU_RELOAD_INO);
+  let reloadExpectedFile =
+    reloadTarget &&
+    Number.isSafeInteger(reloadDev) &&
+    reloadDev >= 0 &&
+    Number.isSafeInteger(reloadIno) &&
+    reloadIno >= 0
+      ? { dev: reloadDev, ino: reloadIno }
+      : undefined;
   delete process.env.WU_RELOAD_SESSION;
+  delete process.env.WU_RELOAD_FRESH;
+  delete process.env.WU_RELOAD_FRESH_TARGET;
+  delete process.env.WU_RELOAD_DEV;
+  delete process.env.WU_RELOAD_INO;
+  if (reloadTarget && !reloadExpectedFile)
+    throw Error("Reload target unavailable. Choose again with wu -r.");
   const cwd = process.cwd();
   const readOnly = values["read-only"];
   const reader = readOnly ? projectReader(cwd) : undefined;
@@ -82,9 +101,15 @@ async function main() {
       throw error;
     }
   }
-  let mode: Exit | "continue" = values.resume ? "resume" : values.continue ? "continue" : "new";
+  let mode: Exit | "continue" = reloadFresh
+    ? "new"
+    : values.resume
+      ? "resume"
+      : values.continue
+        ? "continue"
+        : "new";
   let pendingStartupOverride =
-    !reloadTarget && mode !== "new" && values.model !== undefined
+    !reloadTarget && !reloadFresh && mode !== "new" && values.model !== undefined
       ? resolveInput(values.model)
       : undefined;
 
@@ -92,17 +117,27 @@ async function main() {
     const history = await project(cwd, readOnly);
     let target: string | SessionSummary;
     let targetFile: string;
+    let targetFresh = false;
+    let expectedFileForOpen: { dev: number; ino: number } | undefined;
     if (reloadTarget) {
-      target = reloadTarget;
+      const selected = history.inspectable.find((session) => session.file === reloadTarget);
+      if (!selected && !reloadFreshTarget)
+        throw Error("Reload target unavailable. Choose again with wu -r.");
+      target = selected ?? reloadTarget;
       targetFile = reloadTarget;
+      expectedFileForOpen = reloadExpectedFile;
+      reloadExpectedFile = undefined;
       reloadTarget = undefined;
       mode = "continue";
     } else if (mode === "new") {
       target = history.fresh();
       targetFile = target;
+      targetFresh = true;
+      reloadFresh = false;
     } else if (mode === "continue") {
       target = latest(history.sessions);
       targetFile = target.file;
+      reloadFresh = false;
     } else {
       const sessions = history.inspectable;
       if (!sessions.length) throw Error("No sessions here yet. Start with wu.");
@@ -146,6 +181,7 @@ async function main() {
           if (!selected) throw Error("No such session");
           target = selected.session;
           targetFile = selected.session.file;
+          reloadFresh = false;
           break;
         }
       } finally {
@@ -197,6 +233,7 @@ async function main() {
         : {}),
       ...(preferredThinking ? { preferredThinking } : {}),
       ...(override ? { override } : {}),
+      ...(expectedFileForOpen ? { expectedFile: expectedFileForOpen } : {}),
     };
     const session = await openSession(target, cwd, models, model, authorize, reader, openOptions);
     if (values.print) {
@@ -215,8 +252,24 @@ async function main() {
     const next = await interactive(session, (ref) => providers.authInfo(ref));
     if (next === "reload") {
       const env = { ...process.env };
-      if (existsSync(targetFile)) env.WU_RELOAD_SESSION = targetFile;
-      else delete env.WU_RELOAD_SESSION;
+      delete env.WU_RELOAD_SESSION;
+      delete env.WU_RELOAD_FRESH;
+      delete env.WU_RELOAD_FRESH_TARGET;
+      delete env.WU_RELOAD_DEV;
+      delete env.WU_RELOAD_INO;
+      const stat = existsSync(targetFile)
+        ? lstatSync(targetFile, { throwIfNoEntry: false })
+        : undefined;
+      if (stat?.isFile()) {
+        env.WU_RELOAD_SESSION = targetFile;
+        env.WU_RELOAD_DEV = String(stat.dev);
+        env.WU_RELOAD_INO = String(stat.ino);
+        if (targetFresh) env.WU_RELOAD_FRESH_TARGET = "1";
+      } else if (targetFresh) {
+        env.WU_RELOAD_FRESH = "1";
+      } else {
+        throw Error("Session unavailable or changed. Choose again with wu -r.");
+      }
       const args = [
         process.execPath,
         ...process.execArgv,

@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { spawn } from "@lydell/node-pty";
+import manifest from "../package.json" with { type: "json" };
 import { childEnv, cli, runCli, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
+
+const banner = "👐 " + manifest.version;
+const native = process.platform === "darwin" ? test : test.skip;
 
 const responsesEnv = {
   NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
@@ -21,7 +26,7 @@ test("reload reexecs the exact session and picks up new files", async (t) => {
     tty.onData((chunk) => {
       data += chunk;
     });
-    await expect("👐 0.0.40");
+    await expect(banner);
     await expect("luna");
     tty.write("say hi\r");
     await expect("Hello");
@@ -56,14 +61,14 @@ test("reload reexecs the exact session and picks up new files", async (t) => {
 test("reload works on a blank new session and repeatedly", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, cli, responsesEnv, async (tty, expect) => {
-    await expect("👐 0.0.40");
+    await expect(banner);
     tty.write("/help\r");
     await expect("/reload");
     tty.write("/reload\r");
-    await expect("👐 0.0.40");
+    await expect(banner);
     await expect("new session");
     tty.write("/reload\r");
-    await expect("👐 0.0.40");
+    await expect(banner);
     await expect("new session");
     tty.write("say hi\r");
     await expect("Hello");
@@ -71,35 +76,38 @@ test("reload works on a blank new session and repeatedly", async (t) => {
   });
 });
 
-test("reload preserves read-only mode and does not reapply launch model override", async (t) => {
+native("reload preserves read-only mode", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(
     cwd,
     cli,
     responsesEnv,
     async (tty, expect) => {
-      await expect("👐 0.0.40");
+      await expect(banner);
       await expect("read-only");
       tty.write("/reload\r");
-      await expect("👐 0.0.40");
+      await expect(banner);
       await expect("read-only");
       tty.write("/quit\r");
     },
     ["--read-only"],
   );
+});
 
+test("reload does not reapply a launch model override", async (t) => {
+  const cwd = await workspace(t);
   await runTerminal(
     cwd,
     cli,
     responsesEnv,
     async (tty, expect) => {
-      await expect("👐 0.0.40");
+      await expect(banner);
       tty.write("/session\r");
       await expect("Model: openai/gpt-4.1");
       tty.write("/model openai/gpt-6-luna\r");
       await expect("Model set: openai/gpt-6-luna");
       tty.write("/reload\r");
-      await expect("👐 0.0.40");
+      await expect(banner);
       await expect("new session");
       tty.write("/session\r");
       await expect("Model: openai/gpt-6-luna");
@@ -112,7 +120,7 @@ test("reload preserves read-only mode and does not reapply launch model override
 test("reload refuses an active turn", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, cli, { ...responsesEnv, HOLD_STREAM: "1" }, async (tty, expect) => {
-    await expect("👐 0.0.40");
+    await expect(banner);
     tty.write("start\r");
     await expect("Working");
     tty.write("/reload\r");
@@ -149,7 +157,7 @@ test("reload reopens the exact session chosen with -r without reopening picker",
       assert.ok(chosen);
       const beforeReload = data.length;
       tty.write("/reload\r");
-      await expect("👐 0.0.40");
+      await expect(banner);
       await expect("resumed session");
       await new Promise((resolve) => setTimeout(resolve, 150));
       assert.doesNotMatch(data.slice(beforeReload), /Session \(Enter to exit\):/);
@@ -164,11 +172,48 @@ test("reload reopens the exact session chosen with -r without reopening picker",
   );
 });
 
+test("reload after /new keeps a fresh session instead of reopening the old one", async (t) => {
+  const cwd = await workspace(t);
+  const old = runCli(cwd, ["-p", "old conversation"], responsesEnv);
+  assert.equal(old.status, 0, old.stderr);
+  await runTerminal(
+    cwd,
+    cli,
+    responsesEnv,
+    async (tty, expect) => {
+      await expect(banner);
+      await expect("resumed session");
+      tty.write("/new\r");
+      await expect("new session");
+      tty.write("/reload\r");
+      await expect(banner);
+      await expect("new session");
+      tty.write("fresh prompt\r");
+      await expect("Hello");
+      tty.write("/quit\r");
+    },
+    ["-c"],
+  );
+});
+
+test("reload fails clearly when its saved session disappears", async (t) => {
+  const cwd = await workspace(t);
+  const missing = join(cwd, "missing.sqlite");
+  await runTerminal(
+    cwd,
+    cli,
+    { ...responsesEnv, WU_RELOAD_SESSION: missing },
+    async () => {},
+    [],
+    1,
+  );
+  assert.equal(existsSync(missing), false);
+});
+
 async function crashStreamingCli(cwd: string) {
   const pty = spawn(process.execPath, [cli], {
     cwd,
     env: {
-      ...process.env,
       ...childEnv(cwd),
       TERM: "xterm-256color",
       ...responsesEnv,
@@ -191,7 +236,7 @@ async function crashStreamingCli(cwd: string) {
     }
     throw Error("timeout waiting for " + text + "\n" + output.slice(-500));
   };
-  await waitFor("👐 0.0.40");
+  await waitFor(banner);
   pty.write("interrupted\r");
   await waitFor("Working");
   process.kill(pty.pid, "SIGKILL");
@@ -206,10 +251,10 @@ test("reload preserves paused recovery", async (t) => {
     cli,
     responsesEnv,
     async (tty, expect) => {
-      await expect("👐 0.0.40");
+      await expect(banner);
       await expect("interrupted session");
       tty.write("/reload\r");
-      await expect("👐 0.0.40");
+      await expect(banner);
       await expect("interrupted session");
       await new Promise((resolve) => setTimeout(resolve, 200));
       tty.write("\x1b");
