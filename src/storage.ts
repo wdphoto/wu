@@ -112,6 +112,23 @@ function nodeExecutor(database: DatabaseSync): SqliteExecutor {
 /** Open SQLite with a guard checked synchronously immediately before every
  * write statement and immediately before the transaction COMMIT runs. */
 
+/** Run a non-blocking WAL checkpoint on a production connection, then restore its timeout. */
+export async function checkpointTruncate(database: SqliteExecutor) {
+  await database.exec("PRAGMA busy_timeout = 0");
+  try {
+    const row = await database.get<{ busy?: unknown; log?: unknown; checkpointed?: unknown }>(
+      "PRAGMA wal_checkpoint(TRUNCATE)",
+    );
+    return {
+      busy: typeof row?.busy === "number" ? row.busy : 1,
+      log: typeof row?.log === "number" ? row.log : 0,
+      checkpointed: typeof row?.checkpointed === "number" ? row.checkpointed : -1,
+    };
+  } finally {
+    await database.exec("PRAGMA busy_timeout = 5000").catch(() => {});
+  }
+}
+
 /** Checkpoint a fresh session before it goes idle; fail rather than leave WAL frames. */
 export async function checkpointIdle(
   checkpoint: () => Promise<{ busy: number; log: number; checkpointed: number }>,
@@ -238,6 +255,7 @@ export async function openGuardedSqliteStorage(
     close() {
       return serial(() => {
         try {
+          database.exec("PRAGMA busy_timeout = 0");
           database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         } finally {
           database.close();

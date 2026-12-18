@@ -8,6 +8,7 @@ import { basename, join } from "node:path";
 import { inspectRecovery } from "./recovery.js";
 import {
   checkpointIdle,
+  checkpointTruncate,
   classifySession,
   lockSession,
   openGuardedSqliteStorage,
@@ -1726,18 +1727,7 @@ async function openSessionAttempt(
             if (guardOpenCommits) openWrites++;
           },
           (database) => {
-            checkpointDatabase = async () => {
-              const row = await database.get<{
-                busy?: unknown;
-                log?: unknown;
-                checkpointed?: unknown;
-              }>("PRAGMA wal_checkpoint(TRUNCATE)");
-              return {
-                busy: typeof row?.busy === "number" ? row.busy : 1,
-                log: typeof row?.log === "number" ? row.log : 0,
-                checkpointed: typeof row?.checkpointed === "number" ? row.checkpointed : -1,
-              };
-            };
+            checkpointDatabase = () => checkpointTruncate(database);
           },
         );
     let harness: Awaited<ReturnType<typeof Harness.open>>;

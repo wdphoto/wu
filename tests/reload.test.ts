@@ -5,9 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import { spawn } from "@lydell/node-pty";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import manifest from "../package.json" with { type: "json" };
-import { checkpointIdle } from "../dist/storage.js";
+import { checkpointIdle, checkpointTruncate, openGuardedSqliteStorage } from "../dist/storage.js";
 import { childEnv, cli, runCli, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
@@ -448,26 +450,36 @@ test("reload preserves paused recovery", async (t) => {
   );
 });
 
-test("idle checkpoint fails clearly while a reader holds WAL frames", async (t) => {
+test("idle checkpoint fails quickly while a reader holds WAL frames", async (t) => {
   const cwd = await workspace(t);
   const file = join(cwd, "wal.sqlite");
-  const db = new DatabaseSync(file);
+  let db: SqliteDatabase | undefined;
+  const storage = await openGuardedSqliteStorage(
+    file,
+    () => undefined,
+    undefined,
+    (database) => {
+      db = database;
+    },
+  );
+  if (!db) throw Error("missing database");
+  const database = db;
+  await database.exec("PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)");
   const reader = new DatabaseSync(file, { readOnly: true });
+  reader.exec("BEGIN");
+  reader.prepare("SELECT * FROM t").get();
   try {
-    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)");
-    reader.exec("BEGIN");
-    reader.prepare("SELECT * FROM t").get();
-    const checkpoint = async () =>
-      (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() ?? {
-        busy: 1,
-        log: 0,
-        checkpointed: -1,
-      }) as { busy: number; log: number; checkpointed: number };
-    await assert.rejects(checkpointIdle(checkpoint, 2, 10), /another reader/);
-    reader.exec("COMMIT");
-    await checkpointIdle(checkpoint, 2, 10);
+    const started = Date.now();
+    await assert.rejects(
+      checkpointIdle(() => checkpointTruncate(database)),
+      /another reader/,
+    );
+    assert.ok(Date.now() - started < 2500);
   } finally {
+    const closeStarted = Date.now();
+    await storage.close(ctx);
+    assert.ok(Date.now() - closeStarted < 1000);
+    reader.exec("COMMIT");
     reader.close();
-    db.close();
   }
 });
