@@ -16,6 +16,7 @@ test("completion stays bounded to the checkout and disabled for files in read-on
   const cwd = join(home, "project");
   await mkdir(join(cwd, "src"), { recursive: true });
   await writeFile(join(cwd, "sample.txt"), "hello");
+  await writeFile(join(cwd, ".gitignore"), "node_modules\n");
   await writeFile(join(cwd, "src", "greeting.js"), "export const greeting = 1;\n");
   await writeFile(join(home, "outside.txt"), "outside");
   await symlink(join(home, "outside.txt"), join(cwd, "outside-link.txt"));
@@ -44,6 +45,17 @@ test("completion stays bounded to the checkout and disabled for files in read-on
     const path = await provider.getSuggestions(["Read src/gr"], 0, 11, { signal, force: true });
     assert.ok(path);
     assert.equal(path.items[0]?.label, "src/greeting.js");
+
+    // Prose dotted tokens stay quiet until an explicit Tab.
+    for (const force of [false, true]) {
+      const dotted = await provider.getSuggestions(["for .git"], 0, 8, { signal, force });
+      if (force) assert.equal(dotted?.items[0]?.label, ".gitignore");
+      else assert.equal(dotted, null);
+    }
+    assert.equal(
+      await provider.getSuggestions(["for .gitignore"], 0, 14, { signal, force: false }),
+      null,
+    );
 
     for (const text of [
       "Read @../outside",

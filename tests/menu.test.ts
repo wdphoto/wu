@@ -1,5 +1,9 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import test from "node:test";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
@@ -50,6 +54,27 @@ test("Escape dismisses the menu before cancelling work", async (t) => {
     tty.write("\x05\x15/qu\r");
     await expect("/quit");
     tty.write("\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("prose dotted tokens do not open completion until an explicit Tab", {
+  skip: !existsSync(join(import.meta.dirname, "../dist/wu-entries")),
+}, async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(join(cwd, ".gitignore"), "node_modules\n");
+  await runTerminal(cwd, script, {}, async (tty, expect) => {
+    await expect("faux-1");
+    let data = "";
+    tty.onData((chunk) => {
+      data += chunk;
+    });
+    tty.write("for .git");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.doesNotMatch(stripVTControlCharacters(data), /\.gitignore/);
+    tty.write("\t");
+    await expect(".gitignore");
+    tty.write("\x15/quit\r");
     await expect("\x1b[?2004l");
   });
 });

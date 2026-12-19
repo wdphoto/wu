@@ -236,7 +236,7 @@ async function fileMatches(
     }
     return searchFiles(root, raw, available, helperPath, signal);
   }
-  if (!force && !raw.includes("/") && !raw.startsWith(".")) return undefined;
+  if (!force && !raw.includes("/")) return undefined;
   const slash = raw.lastIndexOf("/");
   const dirDisplay = slash >= 0 ? raw.slice(0, slash + 1) : "";
   const prefix = slash >= 0 ? raw.slice(slash + 1) : raw;
@@ -276,8 +276,7 @@ export function createCompletionProvider(
       if (readOnly) return null;
       const token = tokenBeforeCursor(before);
       if (!token) return null;
-      if (!token.at && !options.force && !token.raw.includes("/") && !token.raw.startsWith("."))
-        return null;
+      if (!token.at && !options.force && !token.raw.includes("/")) return null;
       const root = safeRoot(cwd, available);
       if (!root) return null;
       const entries = await fileMatches(

@@ -26,6 +26,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Fixed
 
+- The file completion menu no longer opens for ordinary prose ending in a dotted token such as `.gitignore`; bare and dotted paths complete on an explicit Tab, while `@` paths and tokens containing `/` still open automatically.
+
 - Width and theme changes repaint the whole frame instead of reusing painted rows from an earlier geometry; canceling a pending prompt with Escape no longer shows `Error: aborted`.
 - Withdrawn queued prompts now render as compact one-line notes with line counts, and can be cleared with `/dismiss N` or `/dismiss` for all without rewriting durable history; `/restore N` still restores the full original prompt to the editor.
 
