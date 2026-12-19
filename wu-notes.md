@@ -1,6 +1,6 @@
 # Wu startup — design notes
 
-**Status: discussion draft, not an implementation spec.** Explore the startup experience together before choosing a direction. No visual or interaction choices below are approved yet.
+**Status: historical design notes.** The startup intro, `/reload`, status light and three-row footer described here shipped in Wu 0.0.40–0.0.41; see `CHANGELOG.md`. Visual choices recorded below remain background, not pending approval.
 
 ## Goal
 
@@ -29,9 +29,10 @@ Use Wu's version from `package.json` as the source of truth, not the Pi dependen
 - Design interaction with Will: first present contrasting, interactive options in Safari using realistic examples; ask what to keep/change/combine and get confirmation before implementing.
 - Keep this as a discussion note. It is not authorization to implement, change the executable Kaiju milestone, or add a ticket.
 
-## Current observed behavior (to validate)
+## Current observed behavior (2026-12-18)
 
 - `wu` starts a session; `wu -c` continues the latest and `wu -r` picks a saved session.
-- In the TUI, `/session` shows session details and `/help` lists commands; `/quit` exits.
-- There is no `/reload` command. Quit and relaunch, then resume, is the current practical restart path.
-- `--read-only` is a distinct constrained mode on supported macOS systems; ordinary mode’s permissions should be described from its actual tools, not inferred from the launch directory.
+- The TUI shows the `👐 <version>` intro with compact keys and context; `/session` shows details, `/help` lists commands, `/hotkeys` lists controls and `/quit` exits.
+- `/reload` re-execs Wu and reopens the same idle session without quitting to the shell.
+- The footer shows path/branch, a single activity light with elapsed turn time, and model | thinking | context; `/theme dark|light|terminal` switches palettes and `WU_REDUCED_MOTION=1` keeps the light steady.
+- `--read-only` is a distinct constrained mode on supported macOS systems; ordinary mode’s permissions are described by its actual tools, not inferred from the launch directory.

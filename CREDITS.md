@@ -1,6 +1,6 @@
 # Credits
 
-- [Pi](https://github.com/earendil-works/pi) provides Wu’s runtime through four MIT-licensed packages: `@earendil-works/pi-durable`, `@earendil-works/chord`, `@earendil-works/pi-ai` and `@earendil-works/pi-tui`.
+- [Pi](https://github.com/earendil-works/pi) provides Wu’s runtime through five MIT-licensed packages: `@earendil-works/pi-durable`, `@earendil-works/chord`, `@earendil-works/pi-ai`, `@earendil-works/pi-tui` and `@earendil-works/pi-codemode`.
 - [Hugging Face’s Tau](https://github.com/huggingface/tau) inspired the idea of a coding agent small enough to read and learn from.
 - [The Harness Playbook](https://stencil.so/blog/harness-playbook) is a valuable reference for agent harness design, especially durable session state, bounded tool execution and treating interfaces as views of a shared session.
 - Fragmented’s [Understanding Pi Durable with Mario & Armin of Earendil](https://www.youtube.com/watch?v=7mBQknCnovM) was an inspiring conversation about explicit tasks, recovery and the primitives behind durable agents. It took me three watches to understand it.

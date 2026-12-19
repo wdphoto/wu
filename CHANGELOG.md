@@ -7,29 +7,30 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+## [0.0.41] - 2026-12-18
+
 ### Added
 
-- Running turns show elapsed time beside the footer meter, running tools show a live row with the status light and their elapsed time, and committed tool rows keep their recorded duration when it reaches one second. Pending call rows move to the live row and reappear once as committed rows when their results land; the finished, stopped or failed light holds the last turn's duration until the next prompt. Streamed assistant text finalizes into one committed answer without a duplicate prose block.
-
+- Codemode is opt-in through `$WU_HOME/preferences.json` `defaultTools`; `["+codemode"]` adds Durable's QuickJS-sandboxed `codemode` tool alongside `read`, `write`, `edit` and `bash`. Scripts call enabled tools as nested `tools.<name>()` calls through Wu's guard and checkout identity; malformed, mixed or unknown tool lists warn, and read-only sessions ignore the field and never register codemode.
+- Codemode rows preview the first meaningful script line (skipping `// @options`), summarize nested outcomes and write/edit mutations with changed paths, and show wall time; expanded pages include script source, nested calls and errors, output/console, and full-output spill paths. Running scripts show live nested calls, errors and timers.
+- When the active model uses Radius, the footer shows the monthly allowance chip (`[RAD] 42% ↻12d`) and `/usage` adds the used/limit allowance, reset date and separate organization prepaid credit. Usage is read-only from `https://radius.pi.dev` with no redirects and a 15-second deadline; loading, no plan and unavailable states do not retain stale figures. Radius sessions poll about every five minutes; `/usage` refreshes it; no print-mode polling.
 - `/reload` stops the TUI, closes the session, re-execs the current Wu command, and reopens the same session so rebuilt code, preferences, models and project context load without quitting to the shell. A `Wu reloaded · <version>` note confirms the new process is running. Active work must finish first; paused recovery reopens paused.
-
-- When the active model uses Radius, the footer shows the monthly allowance chip (`[RAD] 42% ↻12d`) and `/usage` adds the used/limit allowance, reset date and separate organization prepaid credit. Usage is read-only from `https://radius.pi.dev` with no redirects and a 15-second deadline; loading, no plan and unavailable states do not retain stale figures.
-- The footer is a three-row layout: project path and branch first; status/meter left-aligned with Radius chip and alerts next; abbreviated model, capitalized thinking level and context percentage last (for example `ds4.1f(1214) | High | 7%`). Rows stay bounded during ordinary activity updates; long model IDs abbreviate by family while saved/exact refs stay unchanged. Short panes show an alert or keep the model/thinking line instead of spending the row on the idle meter and Radius chip.
 - The footer's single status light replaces the `Working`, `Retrying…` and `Compacting…` words: one working blue blinks according to token speed (bounded to ≤3 flashes/sec, with slow fades for slow/crawling output), violet triple-pulse for compaction, amber double-pulse for retries, amber pulse when paused, and solid green/amber-orange/red when finished/stopped/failed. A finished turn stays solid until the next prompt. Light theme inks are contrast-checked (≥5:1) and dark theme keeps the pastels; `WU_REDUCED_MOTION=1` keeps the light steady.
-- Wu-owned `$WU_HOME/preferences.json` accepts Pi-style `defaultTools`; `["+codemode"]` adds Durable's codemode tool alongside `read`, `write`, `edit` and `bash`. Scripts run in a QuickJS sandbox and call enabled tools as nested calls through Wu's existing guard and checkout identity. Codemode rows preview the script, count and list nested calls in folded pages, and keep truncated full-output paths visible; read-only sessions ignore `defaultTools` and never register codemode.
+- Running turns show elapsed time beside the footer meter, running tools show a live row with the status light and elapsed time, and committed tool rows keep their recorded duration when it reaches one second (codemode always). Pending call rows move to the live row and reappear once as committed rows when their results land; the finished, stopped or failed light holds the last turn's duration until the next prompt. Streamed assistant text finalizes into one committed answer without duplicate prose.
 
 ### Changed
-- Codemode folded rows preview the first meaningful script line (skipping `// @options`), summarize nested call outcomes and write/edit mutations with changed paths, and show live nested calls with elapsed timers while a script runs. Expanded pages include the script source, nested calls and errors, retained output and full-output spill paths.
 
-
+- The TUI uses Pi's alternate-screen viewport for mouse and keyboard scrolling, text selection/copy/search, and truly clickable tool rows, restoring the final transcript to normal scrollback on quit. Fold state is remembered by tool type for the TUI run: clicking any row toggles every row of that type (future calls inherit it); `/fold N` toggles its type, `/more N` pages, and Ctrl+O toggles all types. Decorative `›`/`⌄` row chevrons are removed; hover underlines the heading.
+- Tool bodies use the quiet type tree with compact inline labels: read line numbers and ranges, `patch:`, bash `$ command` / `output:`, and codemode `calls:` / `script:` / `output:` / `console:`. Folded rows keep previews only for failures and codemode; failures always show action, status and reason.
 - Tool headings stay bounded to one line: long commands preview with an ellipsis, multiline and heredoc commands show the first line plus a line summary, and the exact command is available when opened. Exit codes, failure reasons, truncation, durations and paging hints stay visible at narrow widths, while read/edit/write paths keep their identity and paging hints wrap.
+- The footer is a three-row layout: project path and branch first; status/meter left-aligned with Radius chip and alerts next; abbreviated model, capitalized thinking level and context percentage last (for example `ds4.1f(1214) | High | 7%`). Rows stay bounded during ordinary activity updates; long model IDs abbreviate by family while saved/exact refs stay unchanged. Short panes show an alert or keep the model/thinking line instead of spending the row on the idle meter and Radius chip.
+- Withdrawn queued prompts render as compact one-line notes with line counts; `/dismiss N` clears one and `/dismiss` clears all without rewriting durable history, while `/restore N` restores the full original prompt to the editor without sending or overwriting a non-empty draft.
 
 ### Fixed
 
 - The file completion menu no longer opens for ordinary prose ending in a dotted token such as `.gitignore`; bare and dotted paths complete on an explicit Tab, while `@` paths and tokens containing `/` still open automatically.
-
 - Width and theme changes repaint the whole frame instead of reusing painted rows from an earlier geometry; canceling a pending prompt with Escape no longer shows `Error: aborted`.
-- Withdrawn queued prompts now render as compact one-line notes with line counts, and can be cleared with `/dismiss N` or `/dismiss` for all without rewriting durable history; `/restore N` still restores the full original prompt to the editor.
+- Idle session close checkpoints with bounded waits, checks the checkpoint result, and fails safely on busy readers; fresh untouched sessions remove their SQLite database under the writer lock, and `/reload` carries the opened session identity through re-exec.
 
 ## [0.0.40] - 2026-12-17
 
@@ -42,8 +43,6 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
-- The TUI uses Pi's alternate-screen viewport for mouse and keyboard scrolling, text selection/search and true clickable tool rows, restoring the final transcript to normal scrollback on quit. Fold state is remembered by tool type for the TUI run: clicking any row opens or closes every row of that type (and future calls inherit it); `/fold N` toggles its type, `/more N` pages, and Ctrl+O toggles all types. Decorative `›`/`⌄` row chevrons are gone; hover underlines the heading instead.
-- Tool bodies use the quiet type tree: compact inline labels for read line numbers, `patch:`, bash `$ command` / `output:`, and codemode `calls:` / `script:` / `output:` / `console:`. Folded rows keep previews only for failures and codemode, and failures always show their action, status and reason.
 - Guardrails follow Pi’s stock baseline: no per-tool approval prompt and no built-in sandbox claim. Wu preserves `--read-only`, checkout identity, and Bash environment restrictions, while the tool guard enforces the allowlist through wrapped execution and read-only sessions cannot be reopened as write sessions (or vice versa).
 - Sessions created by Wu 0.0.39 or earlier lack checkout identity tracking: `wu -c` skips them and `wu -r` shows them as inspect-only history. Editing, prompting, discarding and `/continue` are refused; start a new session to work in that directory.
 
@@ -294,7 +293,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.40...HEAD
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.41...HEAD
+[0.0.41]: https://github.com/wdphoto/wu/compare/v0.0.40...v0.0.41
 [0.0.40]: https://github.com/wdphoto/wu/compare/v0.0.39..v0.0.40
 [0.0.39]: https://github.com/wdphoto/wu/compare/v0.0.38...v0.0.39
 [0.0.38]: https://github.com/wdphoto/wu/compare/v0.0.37...v0.0.38
