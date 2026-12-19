@@ -29,8 +29,8 @@ test("empty sessions anchor the editor and footer on first paint and resize", as
         const lines = stripVTControlCharacters(beforeFooter).split("\n");
         assert.equal(lines.length, height);
         assert.match(lines.at(-4) ?? "", /──/);
-        assert.match(lines.at(-3) ?? "", /■ 0\/0↑ t\/s/);
-        assert.match(lines.at(-2) ?? "", /\//);
+        assert.match(lines.at(-3) ?? "", /\//);
+        assert.match(lines.at(-2) ?? "", /■ 0\/0↑ t\/s/);
         return lines;
       }
       await frame(30);

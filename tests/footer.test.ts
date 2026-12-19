@@ -63,7 +63,7 @@ test("footer model abbreviations and thinking labels are compact and general", (
   assert.equal(footerThinkingLabel("max"), "Max");
 });
 
-test("compact rows keep the caret budget and normal rows show activity, path, and details", () => {
+test("compact rows keep the caret budget and normal rows show path, activity, and details", () => {
   const footer = new Footer();
   footer.location = "~/Code/wu/ (main)";
   footer.details = ["luna", "Low"];
@@ -71,8 +71,8 @@ test("compact rows keep the caret budget and normal rows show activity, path, an
   const lines = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
   assert.deepEqual(lines, ["■ Working · 1 queued"]);
   const normal = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
-  assert.match(normal[0] ?? "", /^■ 0\/0↑ t\/s .*Working · 1 queued$/);
-  assert.equal(normal[1], "~/Code/wu/ (main)");
+  assert.equal(normal[0], "~/Code/wu/ (main)");
+  assert.match(normal[1] ?? "", /^■ 0\/0↑ t\/s .*Working · 1 queued$/);
   assert.equal(normal[2], "luna | Low");
 });
 test("footer stays three rows during ordinary streaming and compact keeps model details", () => {
@@ -91,7 +91,8 @@ test("footer stays three rows during ordinary streaming and compact keeps model 
   const busy = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(idle.length, 3);
   assert.equal(busy.length, 3);
-  assert.match(busy[0] ?? "", /Working/);
+  assert.equal(busy[0], "~/Code/wu/ (main)");
+  assert.match(busy[1] ?? "", /Working/);
   assert.ok(busy.every((line) => visibleWidth(line) <= 38));
 
   const compact = new Footer();
@@ -208,15 +209,15 @@ for (const width of [40, 60, 100])
         assert.ok(visibleWidth(line) <= width);
         return stripVTControlCharacters(line).trim();
       });
-    const [activity, location, info] = render();
-    assert.match(activity ?? "", /^■ 0\/0↑ t\/s$/);
+    const [location, activity, info] = render();
     assert.equal(location, status.location);
+    assert.match(activity ?? "", /^■ 0\/0↑ t\/s$/);
     assert.match(info ?? "", /^luna \| Low \| 36%$/);
     status.radius = "[RAD] 40% ↻15d";
-    assert.match(render()[0] ?? "", /^■ 0\/0↑ t\/s +\[RAD\] 40% ↻15d$/);
+    assert.match(render()[1] ?? "", /^■ 0\/0↑ t\/s +\[RAD\] 40% ↻15d$/);
     status.location = "~/a\n" + "界".repeat(100) + "/ (main)";
     assert.equal(render().length, 3);
-    assert.match(render()[1] ?? "", /\(main\)$/);
+    assert.match(render()[0] ?? "", /\(main\)$/);
     status.details = ["luna", "", ""];
     assert.match(render()[2] ?? "", /^luna$/);
     status.important = ["1 queued", "read-only"];

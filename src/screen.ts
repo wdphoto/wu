@@ -441,7 +441,7 @@ export class Footer extends Text {
         activity = light + " " + alerts;
       }
     }
-    this.setText([activity, location ? dim(location) : "", details].filter(Boolean).join("\n"));
+    this.setText([location ? dim(location) : "", activity, details].filter(Boolean).join("\n"));
     return super.render(width);
   }
 }
