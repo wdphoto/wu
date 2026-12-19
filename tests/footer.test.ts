@@ -6,7 +6,7 @@ import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { fixture } from "./fixtures.ts";
 import { observeMeter } from "../dist/tui.js";
-import { Footer, footerThinkingLabel } from "../dist/screen.js";
+import { contextWindowLabel, Footer, footerThinkingLabel } from "../dist/screen.js";
 import { modelAbbreviation, modelChoices, shortName } from "../dist/names.js";
 import { Tokometer } from "../dist/tokometer.js";
 
@@ -61,53 +61,64 @@ test("footer model abbreviations and thinking labels are compact and general", (
   assert.equal(footerThinkingLabel("high"), "High");
   assert.equal(footerThinkingLabel("xhigh"), "XHigh");
   assert.equal(footerThinkingLabel("max"), "Max");
+  assert.equal(contextWindowLabel(128000), "128k");
+  assert.equal(contextWindowLabel(131072), "131k");
+  assert.equal(contextWindowLabel(1000000), "1M");
+  assert.equal(contextWindowLabel(1200000), "1.2M");
+  assert.equal(contextWindowLabel(512), "512");
 });
 
-test("compact rows keep the caret budget and normal rows show path, activity, and details", () => {
+test("top line puts path left and provider · model · thinking right; dash puts stats and tool left with quota right", () => {
   const footer = new Footer();
   footer.location = "~/Code/wu/ (main)";
-  footer.details = ["luna", "Low"];
-  footer.important = ["Working", "1 queued"];
-  const lines = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.deepEqual(lines, ["■ Working · 1 queued"]);
-  const normal = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(normal[0], "~/Code/wu/ (main)");
-  assert.match(normal[1] ?? "", /^■ 0\/0↑ t\/s .*Working · 1 queued$/);
-  assert.equal(normal[2], "luna | Low");
-});
-test("footer stays three rows during ordinary streaming and compact keeps model details", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["ds4.1f(1214)", "High", "7%"];
-  footer.radius = "[RAD] 40% ↻15d";
-  footer.important = ["Working"];
-  const meterAt = (speed: number) =>
-    ({
-      read: () => ({ lit: true, color: "137;180;250", speed, peak: speed, delay: undefined }),
-    }) as unknown as Tokometer;
-  footer.meter = meterAt(0);
-  const idle = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
-  footer.meter = meterAt(500);
-  const busy = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(idle.length, 3);
-  assert.equal(busy.length, 3);
-  assert.equal(busy[0], "~/Code/wu/ (main)");
-  assert.match(busy[1] ?? "", /Working/);
-  assert.ok(busy.every((line) => visibleWidth(line) <= 38));
+  footer.details = ["openai", "luna", "Low"];
+  footer.usage = "7%";
+  footer.size = "128k";
+  footer.important = ["1 queued"];
+  const compact = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
+  assert.deepEqual(compact, ["■ 1 queued"]);
 
-  const compact = new Footer();
-  compact.location = "~/Code/wu/ (main)";
-  compact.details = ["ds4.1f(1214)", "High", "7%"];
-  compact.radius = "[RAD] 40% ↻15d";
-  for (const width of [40, 32]) {
-    const line = stripVTControlCharacters(compact.render(width, true)[0] ?? "").trim();
-    assert.ok(visibleWidth(line) <= width - 2);
-    assert.match(line, /ds4\.1f\(1214\).*High/);
-  }
-  compact.details = ["eu4.5.20251101.1anclo(0)", "High", "7%"];
-  const dotted = stripVTControlCharacters(compact.render(40, true)[0] ?? "").trim();
-  assert.ok(visibleWidth(dotted) <= 38);
-  assert.match(dotted, /anclo\(0\).*High \| 7%/);
+  footer.important = [];
+  const top = footer.renderTop(60).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(top.length, 1);
+  assert.match(top[0] ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · Low$/);
+  const dash = footer.render(60).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(dash.length, 1);
+  assert.match(dash[0] ?? "", /^■ · 0\/0 {2}7% · 128k$/);
+  assert.doesNotMatch(dash.join(" "), /↓|↑|t\/s/);
+
+  footer.theme = "dark";
+  footer.still = true;
+  footer.phase = "tool";
+  footer.tool = "bash npm test";
+  footer.radius = "Used 40% ↻15d";
+  const raw = footer.render(60);
+  const plain = stripVTControlCharacters(raw[0] ?? "").trim();
+  assert.match(plain, /^■ · 0\/0 {2}7% · 128k · bash npm test\s+Used 40% ↻15d$/);
+  assert.ok(raw[0]?.includes("38;2;137;180;250m"), "tool call is not colored as the light");
+  assert.doesNotMatch(plain, /\d\.\ds/);
+});
+
+test("alerts stay visible and the quota label drops first at narrow widths", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (main)";
+  footer.details = ["openai", "luna", "Low"];
+  footer.usage = "7%";
+  footer.size = "128k";
+  footer.phase = "tool";
+  footer.tool = "bash npm test";
+  footer.radius = "Used 40% ↻15d";
+  footer.important = ["1 queued", "read-only"];
+  const narrow = stripVTControlCharacters(footer.render(47)[0] ?? "").trim();
+  assert.match(narrow, /■/);
+  assert.match(narrow, /1 queued · read-only/);
+  assert.match(narrow, /40% ↻15d/);
+  assert.doesNotMatch(narrow, /Used 40%/);
+  const wide = stripVTControlCharacters(footer.render(80)[0] ?? "").trim();
+  assert.match(
+    wide,
+    /^■ · 0\/0 {2}7% · 128k · bash npm test · 1 queued · read-only\s+Used 40% ↻15d$/,
+  );
 });
 
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {
@@ -203,26 +214,40 @@ for (const width of [40, 60, 100])
   test("footer at " + width + " columns", () => {
     const status = new Footer();
     status.location = "~/Code/wu/ (main)";
-    status.details = ["luna", "Low", "36%"];
-    const render = () =>
+    status.details = ["openai", "luna", "Low"];
+    status.usage = "36%";
+    status.size = "128k";
+    const top = () =>
+      status.renderTop(width).map((line) => {
+        assert.ok(visibleWidth(line) <= width);
+        return stripVTControlCharacters(line).trim();
+      });
+    const dash = () =>
       status.render(width).map((line) => {
         assert.ok(visibleWidth(line) <= width);
         return stripVTControlCharacters(line).trim();
       });
-    const [location, activity, info] = render();
-    assert.equal(location, status.location);
-    assert.match(activity ?? "", /^■ 0\/0↑ t\/s$/);
-    assert.match(info ?? "", /^luna \| Low \| 36%$/);
-    status.radius = "[RAD] 40% ↻15d";
-    assert.match(render()[1] ?? "", /^■ 0\/0↑ t\/s +\[RAD\] 40% ↻15d$/);
+    const [path] = top();
+    assert.match(path ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · Low$/);
+    const [activity] = dash();
+    assert.match(activity ?? "", /^■ · 0\/0 {2}36% · 128k$/);
+    const lines = [...top(), ...dash()];
+    assert.equal(lines.length, 2);
+    status.radius = "Used 40% ↻15d";
+    assert.match(dash()[0] ?? "", /40% ↻15d$/);
     status.location = "~/a\n" + "界".repeat(100) + "/ (main)";
-    assert.equal(render().length, 3);
-    assert.match(render()[0] ?? "", /\(main\)$/);
-    status.details = ["luna", "", ""];
-    assert.match(render()[2] ?? "", /^luna$/);
+    assert.equal(top().length, 1);
+    assert.match(top()[0] ?? "", /\(main\)\s+openai · luna · Low$/);
+    status.details = ["luna"];
+    status.usage = "";
+    status.size = "";
+    status.radius = "";
+    assert.match(top()[0] ?? "", /luna$/);
+    assert.match(dash()[0] ?? "", /^■ · 0\/0$/);
     status.important = ["1 queued", "read-only"];
-    assert.match(render().join(" "), /1 queued · read-only/);
+    assert.match(dash()[0] ?? "", /1 queued · read-only/);
     const error = "Unable to continue: " + "x".repeat(100);
     status.important = [error];
-    assert.ok(render().join("").replaceAll(" ", "").includes(error.replaceAll(" ", "")));
+    assert.match(dash().join(""), /Unable to continue:/);
+    assert.match(dash().join(""), /■/);
   });

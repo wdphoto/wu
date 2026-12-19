@@ -35,7 +35,7 @@ test("switching theme after a transcript scrolls repaints every row in the new t
     await expect("faux-1");
     tty.write("a".repeat(380) + "\r");
     await expect("Tool done.");
-    await expect("faux-1");
+    await expect("0/0");
     let output = "";
     tty.onData((chunk) => {
       output += chunk;

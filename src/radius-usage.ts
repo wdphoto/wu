@@ -340,7 +340,7 @@ export function formatRadiusFooter(result: RadiusUsageResult, now = Date.now()):
   const stale = now - result.observedAt > RADIUS_USAGE_STALE_MS ? "~" : "";
   const percent = String(Math.round(allowance.percent)).padStart(2, "0");
   const days = Math.max(1, Math.ceil((allowance.resetAt - now) / 86_400_000));
-  return `[RAD] ${stale}${percent}% ↻${String(days).padStart(2, "0")}d`;
+  return `Used ${stale}${percent}% ↻${String(days).padStart(2, "0")}d`;
 }
 
 export function radiusUsageDetails(result: RadiusUsageResult, now = Date.now()): string {

@@ -331,8 +331,8 @@ test("Radius footer and details formats distinguish loading, no plan, stale and 
     identity: "x".repeat(64),
     observedAt: NOW,
   };
-  assert.equal(formatRadiusFooter(result, NOW), "[RAD] 40% ↻15d");
-  assert.equal(formatRadiusFooter(result, NOW + 31 * 60_000), "[RAD] ~40% ↻15d");
+  assert.equal(formatRadiusFooter(result, NOW), "Used 40% ↻15d");
+  assert.equal(formatRadiusFooter(result, NOW + 31 * 60_000), "Used ~40% ↻15d");
   assert.equal(formatRadiusFooter(result, Date.parse(END)), "[RAD] expired");
   assert.equal(
     formatRadiusFooter({ ...result, plan: "none", allowance: undefined }, NOW),
@@ -377,8 +377,8 @@ test("interactive Radius model shows footer allowance and /usage plan details", 
       await expect("luna");
       tty.write("/model radius/deepseek-v4.1-flash:1214\r");
       await expect("Model set: radius/deepseek-v4.1-flash:1214");
-      await expect("[RAD] 40%");
       await expect("ds4.1f(1214)");
+      await expect("Used 40%");
       tty.write("/usage\r");
       await expect("Radius plan: 40.0% used (12 / 30)");
       await expect("Radius prepaid credit: $4.25 (separate from plan)");
@@ -411,12 +411,12 @@ test("interactive /usage refresh does not block exit or overwrite newer output",
       });
       await expect("luna");
       tty.write("/model radius/deepseek-v4.1-flash:1214\r");
-      await expect("[RAD] 40%");
+      await expect("Used 40%");
       tty.write("/usage\r");
       await expect("Radius usage: loading…");
       tty.write("/context\r");
       await expect("Context estimate unavailable");
-      await expect("[RAD] 40%");
+      await expect("Used 40%");
       assert.doesNotMatch(stripVTControlCharacters(all), /Radius plan:/);
       tty.write("/quit\r");
       await expect(leave);
@@ -440,7 +440,7 @@ test("interactive /usage refresh does not block exit or overwrite newer output",
     async (tty, expect) => {
       await expect("luna");
       tty.write("/model radius/deepseek-v4.1-flash:1214\r");
-      await expect("[RAD] 40%");
+      await expect("Used 40%");
       tty.write("/usage\r");
       await expect("Radius usage: loading…");
       tty.write("/quit\r");
@@ -467,7 +467,7 @@ test("re-entering Radius after a credential change does not reuse the old snapsh
     async (tty, expect) => {
       await expect("luna");
       tty.write("/model radius/deepseek-v4.1-flash:1214\r");
-      await expect("[RAD] 40%");
+      await expect("Used 40%");
       tty.write("/model openai/gpt-6-luna\r");
       await expect("Model set: openai/gpt-6-luna");
       await writeFile(

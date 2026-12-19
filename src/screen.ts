@@ -549,12 +549,32 @@ export function footerThinkingLabel(level: string | null | undefined) {
   return labels[level] ?? level;
 }
 
-export class Footer extends Text {
-  constructor() {
-    super("", 1, 0);
+export function contextWindowLabel(tokens: number) {
+  if (tokens >= 1_000_000) {
+    const value = Math.round((tokens / 1_000_000) * 10) / 10;
+    return String(value).replace(/\.0$/, "") + "M";
   }
+  if (tokens >= 1000) return Math.round(tokens / 1000) + "k";
+  return String(tokens);
+}
+
+function truncateLocation(path: string, space: number) {
+  const length = visibleWidth(path);
+  if (length <= space) return path;
+  if (space < 8) return "";
+  return "…" + sliceByColumn(path, length - space + 1, space - 1, true);
+}
+
+function padLine(content: string, width: number) {
+  return " " + content + " ".repeat(Math.max(0, width - 1 - visibleWidth(content)));
+}
+
+export class Footer {
   important: string[] = [];
   details: string[] = [];
+  usage = "";
+  size = "";
+  tool = "";
   location = "";
   radius = "";
   phase: LightPhase = "idle";
@@ -562,8 +582,9 @@ export class Footer extends Text {
   still = false;
   meter = new Tokometer();
   light = new StatusLight();
-  elapsed?: string;
   ticking = false;
+
+  invalidate() {}
 
   nextDelay(now = performance.now()) {
     const meter = this.meter.read(now);
@@ -577,57 +598,126 @@ export class Footer extends Text {
     return delays.length ? Math.min(...delays) : undefined;
   }
 
-  override render(width: number, compact = false) {
+  /** Above the input: path/branch left, provider · model · thinking right. */
+  renderTop(width: number) {
     const space = Math.max(1, width - 2);
-    const alerts = this.important.join(" · ");
     const path = clean(this.location).replace(/\s+/g, " ");
-    const length = visibleWidth(path);
-    const location =
-      length <= space
-        ? path
-        : space < 8
-          ? ""
-          : "…" + sliceByColumn(path, length - space + 1, space - 1, true);
+    const rightParts = this.details.filter(Boolean).map((part) => clean(part));
+    const rightPlain = rightParts.join(" · ");
+    const rightStyled = rightParts.join(dim(" · "));
+    if (!rightPlain) return [padLine(dim(truncateLocation(path, space)), width)];
+    if (!path)
+      return [
+        padLine(
+          " ".repeat(Math.max(0, space - visibleWidth(rightPlain))) +
+            truncateToWidth(rightStyled, space, "…"),
+          width,
+        ),
+      ];
+    const pathWidth = visibleWidth(path);
+    const rightWidth = visibleWidth(rightPlain);
+    if (pathWidth + rightWidth + 1 <= space)
+      return [padLine(dim(path) + " ".repeat(space - pathWidth - rightWidth) + rightStyled, width)];
+    const leftRoom = space - rightWidth - 1;
+    if (leftRoom >= 4) {
+      const shown = truncateLocation(path, leftRoom);
+      return [
+        padLine(
+          dim(shown) +
+            " ".repeat(Math.max(1, space - visibleWidth(shown) - rightWidth)) +
+            rightStyled,
+          width,
+        ),
+      ];
+    }
+    return [padLine(truncateToWidth(rightStyled, space, "…"), width)];
+  }
+
+  /** Below the input: the car dash. Light · toks · context/size · status, quota right. */
+  render(width: number, compact = false) {
+    const space = Math.max(1, width - 2);
+    const alerts = this.important
+      .map((part) => clean(part))
+      .join(" · ")
+      .replace(/\s+/g, " ")
+      .trim();
     const now = performance.now();
     const { speed, peak } = this.meter.read(now);
-    const light = this.light.sample(this.phase, speed, now, {
+    const sampled = this.light.sample(this.phase, speed, now, {
       theme: this.theme,
       reduced: this.still,
-    }).text;
-    const meter =
-      light +
-      dim(" " + speed + "/" + peak + "↑ t/s") +
-      (this.elapsed ? dim(" " + this.elapsed) : "");
-    const prefix = meter + (this.radius ? "  " + this.radius : "");
-    const details = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
-    if (compact) {
-      if (alerts) {
-        // Keep the activity light visible even when alerts take the row.
-        this.setText(light + " " + dim(alerts));
-      } else {
-        const gap = space - visibleWidth(details);
-        const left = visibleWidth(meter) < gap ? meter : gap > 1 ? light : "";
-        this.setText(left + " ".repeat(Math.max(0, gap - visibleWidth(left))) + details);
-      }
-      return super.render(width);
-    }
-    let activity = truncateToWidth(prefix, space);
+    });
+    const light = sampled.text;
+    const numbers = speed + "/" + peak;
+    if (compact && alerts)
+      return [padLine(truncateToWidth(light + " " + alerts, space, "…"), width)];
+
+    const contextPlain =
+      this.usage && this.size ? this.usage + " · " + this.size : this.usage || this.size;
+    const contextStyled =
+      this.usage && this.size
+        ? this.usage + dim(" · ") + dim(this.size)
+        : this.usage
+          ? this.usage
+          : dim(this.size);
+    const baseWidth =
+      1 + 3 + visibleWidth(numbers) + (contextPlain ? 2 + visibleWidth(contextPlain) : 0);
+    const base = light + dim(" · ") + dim(numbers) + (contextPlain ? "  " + contextStyled : "");
+    const toolPlain = clean(this.tool).replace(/\s+/g, " ").trim();
+    const toolWidth = visibleWidth(toolPlain);
+    const paintTool = (plain: string) =>
+      this.light.paint(plain, this.phase, Math.max(0.55, sampled.level), {
+        theme: this.theme,
+        reduced: this.still,
+      });
+    const alertWidth = visibleWidth(alerts);
+    const wantedWidth = baseWidth + (toolPlain ? 3 + toolWidth : 0) + (alerts ? 3 + alertWidth : 0);
+    const quotaFull = clean(this.radius).replace(/\s+/g, " ").trim();
+    const quotaShort = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
+    let quota = quotaFull;
+    if (quotaFull && wantedWidth + 1 + visibleWidth(quotaFull) > space && quotaShort !== quotaFull)
+      quota = quotaShort;
+    const quotaWidth = visibleWidth(quota);
+    const leftMax = Math.max(0, space - (quota ? quotaWidth + 1 : 0));
+    let left: string;
     if (alerts) {
-      const separator = " · ";
-      const alertWidth = visibleWidth(alerts);
-      const separatorWidth = visibleWidth(separator);
-      const room = space - alertWidth - separatorWidth;
-      if (alertWidth <= space && room >= visibleWidth(light)) {
-        const fitted = truncateToWidth(prefix, room);
-        activity = fitted ? fitted + separator + alerts : alerts;
+      if (toolPlain) {
+        const bothWidth = baseWidth + 3 + toolWidth + 3 + alertWidth;
+        const alertPartWidth = 3 + alertWidth;
+        if (bothWidth <= leftMax) {
+          left = base + dim(" · ") + paintTool(toolPlain) + dim(" · ") + alerts;
+        } else {
+          const roomForTool = leftMax - baseWidth - 3 - alertPartWidth;
+          if (roomForTool >= 4) {
+            const shown = truncateToWidth(toolPlain, roomForTool, "…");
+            left = base + dim(" · ") + paintTool(shown) + dim(" · ") + alerts;
+          } else if (baseWidth + alertPartWidth <= leftMax) {
+            left = base + dim(" · ") + alerts;
+          } else {
+            left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
+          }
+        }
+      } else if (baseWidth + 3 + alertWidth <= leftMax) {
+        left = base + dim(" · ") + alerts;
       } else {
-        // The alert does not fit beside the meter: keep the light and let
-        // Text wrap the intact alert instead of hiding the only activity cue.
-        activity = light + " " + alerts;
+        left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
       }
+    } else if (toolPlain) {
+      const room = leftMax - baseWidth - 3;
+      if (room >= 4) {
+        const shown = truncateToWidth(toolPlain, room, "…");
+        left = base + dim(" · ") + paintTool(shown);
+      } else {
+        left = leftMax > 0 ? truncateToWidth(base, leftMax, "…") : "";
+      }
+    } else {
+      left = leftMax > 0 ? truncateToWidth(base, leftMax, "…") : "";
     }
-    this.setText([location ? dim(location) : "", activity, details].filter(Boolean).join("\n"));
-    return super.render(width);
+    const leftWidth = visibleWidth(left);
+    const gap = quota
+      ? Math.max(1, space - leftWidth - quotaWidth)
+      : Math.max(0, space - leftWidth);
+    return [padLine(left + " ".repeat(gap) + quota, width)];
   }
 }
 
@@ -689,7 +779,7 @@ class BottomDock implements Component {
     private readonly editor: CommandEditor,
     private readonly status: Footer,
     private readonly terminal: ProcessTerminal,
-    private readonly sync: (now: number) => void,
+    private readonly sync: () => void,
   ) {}
   invalidate() {
     this.editor.invalidate();
@@ -697,26 +787,25 @@ class BottomDock implements Component {
   }
   render(width: number) {
     const height = Math.max(1, this.terminal.rows);
-    this.sync(performance.now());
+    this.sync();
     const input = this.editor.render(width);
     const pickerOpen = this.editor.pickerOpen?.() ?? false;
-    const compact = height <= 10 || input.length + 2 > height;
-    const footer = this.status.render(width, compact);
-    const overflow = footer.length + input.length > height && footer.length > 1;
-    const bottom = overflow
-      ? [
-          dim(
-            truncateToWidth(" ↑ " + this.status.important.join(" · ").replaceAll("\n", " "), width),
-          ),
-        ]
-      : footer;
-    const budget = Math.max(1, height - bottom.length);
+    const compact = height <= 10 || input.length + 3 > height;
+    let top = this.status.renderTop(width);
+    let footer = this.status.render(width, compact);
+    if (height <= 1) {
+      const menu = this.editor.menuLines(width, 1);
+      return menu.length ? menu.slice(0, 1) : footer.slice(0, 1);
+    }
+    if (top.length + footer.length + 1 > height) top = [];
+    if (footer.length + 1 > height) footer = footer.slice(0, Math.max(0, height - 1));
+    const budget = Math.max(1, height - top.length - footer.length);
     const cursor = input.findIndex((line) => line.includes(CURSOR_MARKER));
     const draftBudget = pickerOpen ? Math.max(0, budget - 1) : budget;
     const start = Math.max(0, cursor - Math.max(1, draftBudget) + 1);
     const draft = draftBudget > 0 ? input.slice(start, start + draftBudget) : [];
-    const menu = this.editor.menuLines(width, budget - draft.length);
-    return [...(overflow ? footer : []), ...menu, ...draft, ...(height > 1 ? bottom : [])];
+    const menu = this.editor.menuLines(width, Math.max(0, budget - draft.length));
+    return [...top, ...menu, ...draft, ...footer];
   }
 }
 
@@ -930,9 +1019,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     scrollbarTrackStyle: dim,
     scrollbarThumbStyle: accent,
   });
-  const syncStatus = (now: number) => {
-    const running = timing.runElapsed(now);
-    if (running !== undefined) status.elapsed = session.recovery ? undefined : running;
+  const syncStatus = () => {
     status.ticking = !session.recovery && timing.active;
   };
   const dock = new BottomDock(editor, status, terminal, syncStatus);
@@ -1200,9 +1287,6 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     status.phase = phase;
     status.theme = colors;
     status.still = reducedMotion();
-    status.elapsed = session.recovery
-      ? undefined
-      : (timing.runElapsed(performance.now()) ?? (settled ? timing.committedElapsed : undefined));
     const tokens =
       measured && measured.model === ref?.modelId && measured.provider === ref.provider
         ? measured.tokens
@@ -1251,11 +1335,31 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       session.warning,
     ].filter((part): part is string => typeof part === "string" && part.length > 0);
     status.radius = usage;
+    status.usage = pressure;
+    status.size = pressure && model ? contextWindowLabel(model.contextWindow) : "";
     status.details = [
+      model && ref ? clean(ref.provider) : "",
       model && ref ? clean(modelAbbreviation(ref.modelId)) : "",
       footerThinkingLabel(agent.thinkingLevel),
-      pressure,
     ];
+    let currentTool = "";
+    for (const slot of activeSlots) {
+      const nested = (state.nestedTools ?? []).filter(
+        (child) =>
+          child.parentTaskId === slot.taskId &&
+          child.status !== "done" &&
+          child.status !== "pending",
+      );
+      const child = nested.at(-1);
+      if (child) {
+        currentTool = [child.name, liveArg(child.arguments, 60)].filter(Boolean).join(" ");
+        break;
+      }
+      const match = byCallId.get(slot.callId);
+      currentTool = match?.row.preview ?? slot.name;
+      break;
+    }
+    status.tool = currentTool;
     ui.requestRender();
     tick();
     return tools.map((row) => ({ key: row.key, type: row.name, count: row.pages?.length ?? 0 }));
