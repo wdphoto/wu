@@ -139,8 +139,51 @@ test("footer outcome: aborted standalone compaction stops, and a later reply fin
     const failure = { taskId: 7, trigger: "compact", error: "old failure" };
     render({ run: { taskId: 9, turns: 0, inputs: [] }, compactionFailure: failure });
     const finished = render({ compactionFailure: failure });
+    assert.match(finished, /Done/);
     assert.match(finished, /38;2;31;111;63m/);
     assert.doesNotMatch(finished, /38;2;113;0;33m/);
+  } finally {
+    panel.dispose();
+    await session.close();
+  }
+});
+
+test("screen phases render their status-row terms before settling", async (t) => {
+  const { open } = await fixture(t);
+  const session = await open();
+  const panel = screen(session, (error) => {
+    throw error;
+  });
+  try {
+    panel.ui.requestRender = () => {};
+    Object.defineProperty(panel.ui.terminal, "rows", { value: 14 });
+    const base = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    ).merge(session.watch.value);
+    const render = (liveDoc: JsonObject) => {
+      const view = { ...base, docs: { ...base.docs, "pi.live": liveDoc } };
+      panel.render(view, "", new Set(), new Map(), "terminal");
+      return stripVTControlCharacters(panel.ui.render(40).join("\n"));
+    };
+    assert.match(render({}), /Idle/);
+    assert.match(render({ generation: { retry: { attempt: 1 } } }), /Retry/);
+    assert.match(render({ run: { taskId: 1, turns: 0, inputs: [] } }), /Thinking/);
+    assert.match(
+      render({
+        run: { taskId: 1, turns: 0, inputs: [] },
+        generation: { message: { content: [{ type: "text", text: "partial" }] } },
+      }),
+      /Reply/,
+    );
+    assert.match(
+      render({
+        run: { taskId: 1, turns: 0, inputs: [] },
+        tools: [{ callId: "call", name: "bash", status: "running", taskId: 2 }],
+      }),
+      /Tool/,
+    );
+    assert.match(render({ compactions: [{ taskId: 3, trigger: "compact" }] }), /Compact/);
+    assert.match(render({ runFailure: { reason: "error" } }), /Failed/);
   } finally {
     panel.dispose();
     await session.close();
@@ -170,13 +213,16 @@ test("finished solid light holds until the next prompt and still mode stops moti
   const script = join(import.meta.dirname, "interactive.ts");
   await runTerminal(cwd, script, { LIGHT_TEST: "1" }, async (tty, expect) => {
     await expect("faux-1");
+    await expect("Idle");
     tty.write("first\r");
     await expect("First done.");
     await expect("\x1b[32m■");
+    await expect("Done");
     tty.write("second\r");
     await expect("\x1b[34m■");
     await expect("Second done.");
     await expect("\x1b[32m■");
+    await expect("Done");
     tty.write("/quit\r");
     await expect("\x1b[?2004l");
   });
@@ -187,9 +233,11 @@ test("finished solid light holds until the next prompt and still mode stops moti
     { LIGHT_TEST: "1", WU_REDUCED_MOTION: "1" },
     async (tty, expect) => {
       await expect("faux-1");
+      await expect("Idle");
       tty.write("first\r");
       await expect("First done.");
       await expect("\x1b[32m■");
+      await expect("Done");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
     },

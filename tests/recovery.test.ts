@@ -49,6 +49,7 @@ test("the terminal shows queued input before continuing a not-yet-started comman
   await runTerminal(cwd, script, {}, async (tty, expect) => {
     await expect("Queued 1: queued follow-up");
     await expect("bash not started");
+    await expect("Paused");
     assert.equal(existsSync(join(cwd, "marker")), false);
     tty.write("/continue\r");
     await expect("Finished the command.");

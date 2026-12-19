@@ -14,6 +14,7 @@ import {
 } from "../dist/screen.js";
 import { modelAbbreviation, modelChoices, shortName } from "../dist/names.js";
 import { Tokometer } from "../dist/tokometer.js";
+import { LIGHT_INKS, LIGHT_TERMS, type LightPhase } from "../dist/status-light.js";
 
 test("short names choose numeric generations, never specialized variants or snapshots", () => {
   const ids = [
@@ -81,7 +82,7 @@ test("top line puts path left and model right; dash stats + quota sit over the s
   footer.size = "128k";
   footer.important = ["1 queued"];
   const compact = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.deepEqual(compact, ["■ 1 queued", ""]);
+  assert.deepEqual(compact, ["■ 1 queued", "Idle"]);
 
   footer.important = [];
   const top = footer.renderTop(60).map((line) => stripVTControlCharacters(line).trim());
@@ -90,7 +91,7 @@ test("top line puts path left and model right; dash stats + quota sit over the s
   const dash = footer.render(60).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(dash.length, 2);
   assert.match(dash[0] ?? "", /^■ 0\/0 · 7% · 128k$/);
-  assert.equal(dash[1], "");
+  assert.equal(dash[1], "Idle");
   assert.doesNotMatch(dash.join(" "), /↓|↑|t\/s/);
 
   footer.theme = "dark";
@@ -103,8 +104,12 @@ test("top line puts path left and model right; dash stats + quota sit over the s
   assert.equal(raw.length, 2);
   const [row1, row2] = raw.map((line) => stripVTControlCharacters(line).trim());
   assert.match(row1 ?? "", /^■ 0\/0 · 7% · 128k · bash npm test\s+Used 40% ↻15d$/);
-  assert.match(row2 ?? "", /^Thinking set: high · radius\/luna$/);
+  assert.equal(row2 ?? "", "Tool  Thinking set: high · radius/luna");
   assert.ok(raw[0]?.includes("38;2;137;180;250m"), "tool is not painted solid in the light ink");
+  assert.ok(
+    raw[1]?.includes("38;2;137;180;250mTool"),
+    "status term is not painted solid in phase ink",
+  );
   assert.ok(raw[1]?.includes("38;2;255;221;51m"), "status output is not painted in accent");
   assert.doesNotMatch(row2 ?? "", /\d\.\ds/);
 });
@@ -127,14 +132,82 @@ test("status output pulses for two seconds, holds for one, then fades in 400ms",
   const faded = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(faded.length, 2);
   assert.equal(faded[0], "■ 0/0 · bash npm test");
-  assert.equal(faded[1], "");
+  assert.equal(faded[1], "Tool");
   footer.tool = "";
   footer.phase = "idle";
   const empty = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(empty.length, 2);
   assert.equal(empty[0], "■ 0/0");
-  assert.equal(empty[1], "");
+  assert.equal(empty[1], "Idle");
 });
+test("status row names every phase in solid phase ink", () => {
+  const phases: Record<LightPhase, { term: string; ink: keyof typeof LIGHT_INKS.dark }> = {
+    idle: { term: "Idle", ink: "neutral" },
+    thinking: { term: "Thinking", ink: "work" },
+    tool: { term: "Tool", ink: "work" },
+    stream: { term: "Reply", ink: "work" },
+    retry: { term: "Retry", ink: "caution" },
+    compact: { term: "Compact", ink: "compact" },
+    paused: { term: "Paused", ink: "caution" },
+    finished: { term: "Done", ink: "done" },
+    stopped: { term: "Stopped", ink: "stop" },
+    failed: { term: "Failed", ink: "fail" },
+  };
+  assert.deepEqual(
+    LIGHT_TERMS,
+    Object.fromEntries(Object.entries(phases).map(([phase, { term }]) => [phase, term])),
+  );
+  const terminalCodes: Record<string, string> = {
+    neutral: "2",
+    work: "34",
+    caution: "33",
+    compact: "35",
+    done: "32",
+    stop: "93",
+    fail: "31",
+  };
+  for (const theme of ["dark", "light", "terminal"] as const) {
+    for (const [phase, { term, ink }] of Object.entries(phases) as [
+      LightPhase,
+      { term: string; ink: keyof typeof LIGHT_INKS.dark },
+    ][]) {
+      const footer = new Footer();
+      footer.theme = theme;
+      footer.phase = phase;
+      const raw = footer.render(40)[1] ?? "";
+      assert.equal(stripVTControlCharacters(raw).trim(), term, theme + " " + phase);
+      const expected =
+        theme === "terminal"
+          ? "\x1b[" + terminalCodes[ink] + "m" + term + "\x1b[0m"
+          : "\x1b[38;2;" + LIGHT_INKS[theme][ink].join(";") + "m" + term + "\x1b[0m";
+      assert.ok(raw.includes(expected), theme + " " + phase + " missing solid phase ink");
+    }
+  }
+});
+
+test("status term stays solid while a note pulses/fades and truncates", () => {
+  const footer = new Footer();
+  footer.theme = "dark";
+  footer.phase = "thinking";
+  footer.still = false;
+  const term = "\x1b[38;2;137;180;250mThinking\x1b[0m";
+  footer.setStatus("Copied last answer", performance.now() - 500);
+  const pulsing = footer.render(60)[1] ?? "";
+  footer.setStatus("Copied last answer", performance.now() - 3200);
+  const fading = footer.render(60)[1] ?? "";
+  assert.ok(pulsing.includes(term));
+  assert.ok(fading.includes(term));
+  assert.equal(stripVTControlCharacters(pulsing).trim(), "Thinking  Copied last answer");
+  assert.equal(stripVTControlCharacters(fading).trim(), "Thinking  Copied last answer");
+  const narrow = footer.render(16)[1] ?? "";
+  assert.ok(narrow.includes(term));
+  assert.ok(visibleWidth(narrow) <= 16);
+  assert.match(stripVTControlCharacters(narrow), /^ Thinking {2}Cop…/);
+  footer.phase = "idle";
+  footer.clearStatus();
+  assert.equal(stripVTControlCharacters(footer.render(60)[1] ?? "").trim(), "Idle");
+});
+
 test("alerts stay visible and the quota label drops first at narrow widths", () => {
   const footer = new Footer();
   footer.location = "~/Code/wu/ (main)";
@@ -150,13 +223,13 @@ test("alerts stay visible and the quota label drops first at narrow widths", () 
   assert.match(narrow[0] ?? "", /1 queued · read-only/);
   assert.match(narrow[0] ?? "", /40% ↻15d/);
   assert.doesNotMatch(narrow[0] ?? "", /Used 40%/);
-  assert.equal(narrow[1], "");
+  assert.equal(narrow[1], "Tool");
   const wide = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
   assert.match(
     wide[0] ?? "",
     /^■ 0\/0 · 7% · 128k · bash npm test · 1 queued · read-only\s+Used 40% ↻15d$/,
   );
-  assert.equal(wide[1], "");
+  assert.equal(wide[1], "Tool");
 });
 
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {
@@ -271,7 +344,7 @@ for (const width of [40, 60, 100])
     assert.match(activity ?? "", /^■ 0\/0 · 36% · 128k$/);
     const lines = [...top(), ...dash()];
     assert.equal(lines.length, 3);
-    assert.equal(dash()[1], "");
+    assert.equal(dash()[1], "Idle");
     status.radius = "Used 40% ↻15d";
     assert.match(dash()[0] ?? "", /40% ↻15d$/);
     status.location = "~/a\n" + "界".repeat(100) + "/ (main)";

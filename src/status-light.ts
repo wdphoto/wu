@@ -16,6 +16,25 @@ export type LightPhase =
   | "stopped"
   | "failed";
 
+/** Short status-row words for every phase. Keep this exhaustive so a new
+ * LightPhase cannot silently fall back to a stale label. */
+export const LIGHT_TERMS: Record<LightPhase, string> = {
+  idle: "Idle",
+  thinking: "Thinking",
+  tool: "Tool",
+  stream: "Reply",
+  retry: "Retry",
+  compact: "Compact",
+  paused: "Paused",
+  finished: "Done",
+  stopped: "Stopped",
+  failed: "Failed",
+};
+
+export function lightTerm(phase: LightPhase) {
+  return LIGHT_TERMS[phase];
+}
+
 type Ink = "work" | "done" | "caution" | "stop" | "fail" | "compact" | "neutral";
 
 export const LIGHT_INKS = {

@@ -120,7 +120,7 @@ test("the live row replaces a pending call and committed rows keep long duration
       assert.equal((live.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(live, /■ /);
       assert.match(live, /\d\.\ds/);
-      assert.match(live, /■ 0\/0[\s\S]* · bash\s*\n\s*$/);
+      assert.match(live, /■ 0\/0[\s\S]* · bash\s*\n\s*Tool\s*$/);
       assert.doesNotMatch(live, /↑|t\/s/);
 
       const result = view.items.find(
@@ -197,9 +197,11 @@ test("a streamed answer finalizes once without a footer counter", async (t) => {
       panel.render(streaming, "", new Set(), new Map(), "terminal");
       const liveText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((liveText.match(/Hello from the stream\./g) ?? []).length, 1);
+      assert.match(liveText, /Reply/);
       panel.render(view, "", new Set(), new Map(), "terminal");
       const committedText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((committedText.match(/Hello from the stream\./g) ?? []).length, 1);
+      assert.match(committedText, /Done/);
       assert.match(committedText, /■ 0\/0/);
       assert.doesNotMatch(committedText, /↑|t\/s/);
     } finally {

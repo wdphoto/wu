@@ -31,7 +31,7 @@ import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { paintAccent, paintLine, type Theme } from "./theme.js";
-import { StatusLight, reducedMotion, type LightPhase } from "./status-light.js";
+import { StatusLight, lightTerm, reducedMotion, type LightPhase } from "./status-light.js";
 import { formatDuration, formatElapsed, WorkTimer } from "./timing.js";
 import { rows, clean } from "./transcript.js";
 
@@ -747,13 +747,28 @@ export class Footer {
 
     const age = now - this.statusAt;
     const noteVisible = Boolean(this.statusText) && age < STATUS_NOTE_TOTAL_MS;
-    const status = noteVisible
-      ? paintAccent(
-          truncateToWidth(this.statusText, space, "…"),
-          statusNoteOpacity(age, this.still),
-          this.theme,
-        )
-      : "";
+    const term = lightTerm(this.phase);
+    const termWidth = visibleWidth(term);
+    const termShown = this.light.paint(term, this.phase, 1, {
+      theme: this.theme,
+      reduced: this.still,
+    });
+    let status: string;
+    if (noteVisible) {
+      const noteSpace = space - termWidth - 2;
+      status =
+        noteSpace > 0
+          ? termShown +
+            "  " +
+            paintAccent(
+              truncateToWidth(this.statusText, noteSpace, "…"),
+              statusNoteOpacity(age, this.still),
+              this.theme,
+            )
+          : truncateToWidth(termShown, space, "…");
+    } else {
+      status = truncateToWidth(termShown, space, "…");
+    }
     return [dash, padLine(status, width)];
   }
 }
