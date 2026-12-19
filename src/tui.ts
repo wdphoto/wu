@@ -24,6 +24,7 @@ import manifest from "../package.json" with { type: "json" };
 import { modelRefText, refOf, resolveModel, shortName } from "./names.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { supportedThinkingLevels } from "./thinking.js";
+import type { MatchPlanLogins } from "./pi-auth.js";
 import type { AuthInfo, ModelRef } from "./providers.js";
 import {
   type CodingSession,
@@ -41,8 +42,8 @@ import {
   loadRadiusUsage,
   radiusUsageDetails,
   RadiusUsageError,
-  type RadiusUsageResult,
 } from "./radius-usage.js";
+import { loadPlanUsage, planProvider, PlanUsageError, type UsageDisplay } from "./plan-usage.js";
 import type { Tokometer } from "./tokometer.js";
 import { accent, dim, screen } from "./screen.js";
 import { copyToClipboard } from "./clipboard.js";
@@ -71,6 +72,7 @@ const exitCommands = new Map<string, Exit>([
 ]);
 
 export type InteractiveOptions = {
+  matchesPlanLogins?: MatchPlanLogins;
   clipboard?: (text: string) => Promise<void>;
   reloaded?: boolean;
 };
@@ -367,97 +369,107 @@ async function edit(
   let tools: ReturnType<typeof paint> = [];
   const offsets = new Map<string, number>();
   let stopped = false;
-  type RadiusUsageState = {
-    value?: RadiusUsageResult;
-    loading: boolean;
-    error?: string;
+  function usageSource() {
+    const ref = currentRef();
+    if (!ref) return;
+    if (ref.provider === "radius")
+      return {
+        key: ref.provider,
+        label: "Radius",
+        async load(signal: AbortSignal): Promise<UsageDisplay> {
+          const result = await loadRadiusUsage((provider) => models.getAuth(provider, { signal }), {
+            signal,
+          });
+          return {
+            footer: (now) => formatRadiusFooter(result, now),
+            details: (now) => radiusUsageDetails(result, now),
+          };
+        },
+      };
+    const model = models.getModel(ref.provider, ref.modelId);
+    const provider = planProvider(model);
+    if (!model || !provider) return;
+    const label =
+      provider === "openai" ? "OpenAI" : provider === "openai-codex" ? "Codex" : "Ollama Cloud";
+    return {
+      // Ollama's effective Cloud key can depend on the selected custom model.
+      key: label === "Ollama Cloud" ? modelRefText(ref) : provider,
+      label,
+      load: (signal: AbortSignal) =>
+        loadPlanUsage(model, models, signal, fetch, options.matchesPlanLogins),
+    };
+  }
+  type UsageSource = NonNullable<ReturnType<typeof usageSource>>;
+  type UsageState = {
+    source: UsageSource;
     checkedAt: number;
-    identity?: string;
-    pending?: AbortController;
-    generation: number;
+    phase:
+      | { kind: "loading"; request: AbortController }
+      | { kind: "ready"; display: UsageDisplay }
+      | { kind: "failed"; error: string }
+      | { kind: "pending" };
   };
-  const radiusUsage: RadiusUsageState = { loading: false, checkedAt: 0, generation: 0 };
-  let radiusTimer: NodeJS.Timeout | undefined;
-  let usageRequest = 0;
-  function activeRadius() {
-    return currentRef()?.provider === "radius";
+  let usage: UsageState | undefined;
+  let usageTimer: NodeJS.Timeout | undefined;
+  function syncUsageSource() {
+    const source = usageSource();
+    if (source?.key === usage?.source.key) return usage;
+    if (usage?.phase.kind === "loading") usage.phase.request.abort();
+    // Don't reuse the previous account's result, even when returning to the
+    // same provider after a switch. Pi credentials may have changed in between.
+    usage = source && { source, checkedAt: 0, phase: { kind: "pending" } };
+    return usage;
   }
-  function radiusFooterChip() {
-    if (!activeRadius()) return "";
-    if (radiusUsage.loading) return "loading…";
-    if (radiusUsage.error) return "unavailable";
-    if (!radiusUsage.value) return "pending";
-    return formatRadiusFooter(radiusUsage.value, Date.now());
+  function usageFooter() {
+    if (!usage) return "";
+    const phase = usage.phase;
+    if (phase.kind === "ready") return phase.display.footer(Date.now());
+    if (phase.kind === "failed") return "unavailable";
+    return "loading…";
   }
-  function radiusUsageStatusNote() {
-    if (radiusUsage.loading) return "Radius usage: loading…";
-    if (radiusUsage.error) return "Radius usage: " + radiusUsage.error;
-    if (radiusUsage.value) return radiusUsageDetails(radiusUsage.value, Date.now());
-    return "Radius usage: pending.";
+  function usageDetails(state: UsageState) {
+    const phase = state.phase;
+    return phase.kind === "ready"
+      ? phase.display.details(Date.now())
+      : phase.kind === "failed"
+        ? `${state.source.label} usage: ${phase.error}`
+        : `${state.source.label} usage: loading…`;
   }
-  async function refreshRadiusUsage(force = false) {
-    if (!activeRadius()) return;
-    if (
-      !force &&
-      (radiusUsage.loading ||
-        (radiusUsage.checkedAt && Date.now() - radiusUsage.checkedAt < 5 * 60_000))
-    )
-      return;
-    if (radiusUsage.pending) radiusUsage.pending.abort();
-    const controller = new AbortController();
-    radiusUsage.pending = controller;
-    radiusUsage.generation++;
-    const generation = radiusUsage.generation;
-    radiusUsage.loading = true;
-    radiusUsage.checkedAt = Date.now();
+  async function refreshUsage(state: UsageState) {
+    if (state.phase.kind === "loading") state.phase.request.abort();
+    const request = new AbortController();
+    const loading = { kind: "loading" as const, request };
+    state.phase = loading;
+    state.checkedAt = Date.now();
+    // Providers can finish after cancellation. Publish only the request that
+    // still owns this view (and don't let it overwrite a newer /usage command).
+    const owns = () => !stopped && usage === state && state.phase === loading;
     try {
-      const result = await loadRadiusUsage((provider) => models.getAuth(provider), {
-        signal: controller.signal,
-      });
-      if (stopped || generation !== radiusUsage.generation) return;
-      if (radiusUsage.identity !== undefined && radiusUsage.identity !== result.identity) {
-        radiusUsage.value = undefined;
-      }
-      radiusUsage.value = result;
-      radiusUsage.identity = result.identity;
-      radiusUsage.error = undefined;
+      const display = await state.source.load(request.signal);
+      if (!owns()) return false;
+      state.phase = { kind: "ready", display };
     } catch (error) {
-      if (stopped || generation !== radiusUsage.generation) return;
-      radiusUsage.value = undefined;
-      radiusUsage.identity = undefined;
-      radiusUsage.error =
-        error instanceof RadiusUsageError
-          ? error.message
-          : "Radius usage refresh failed. Check connectivity and /login radius.";
-    } finally {
-      if (generation === radiusUsage.generation) {
-        radiusUsage.loading = false;
-        if (radiusUsage.pending === controller) radiusUsage.pending = undefined;
-        render();
-      }
+      if (!owns()) return false;
+      state.phase = {
+        kind: "failed",
+        error:
+          error instanceof RadiusUsageError || error instanceof PlanUsageError
+            ? error.message
+            : "Quota check failed; check connectivity and provider login in Pi.",
+      };
     }
+    render();
+    return true;
   }
-  function ensureRadiusUsage() {
-    if (!activeRadius()) {
-      if (radiusUsage.pending) {
-        radiusUsage.pending.abort();
-        radiusUsage.pending = undefined;
-        radiusUsage.generation++;
-      }
-      radiusUsage.loading = false;
-      radiusUsage.value = undefined;
-      radiusUsage.identity = undefined;
-      radiusUsage.error = undefined;
-      radiusUsage.checkedAt = 0;
+  function ensureUsage() {
+    const state = syncUsageSource();
+    if (!state || state.phase.kind === "loading" || Date.now() - state.checkedAt < 5 * 60_000)
       return;
-    }
-    if (radiusUsage.loading) return;
-    if (radiusUsage.checkedAt && Date.now() - radiusUsage.checkedAt < 5 * 60_000) return;
-    void refreshRadiusUsage(false);
+    void refreshUsage(state);
   }
   function render() {
     if (stopped) return;
-    ensureRadiusUsage();
+    ensureUsage();
     try {
       tools = paint(
         view,
@@ -468,7 +480,7 @@ async function edit(
         offsets,
         colors,
         showThinking,
-        radiusFooterChip(),
+        usageFooter(),
         (type) => {
           if (expandedTypes.has(type)) expandedTypes.delete(type);
           else expandedTypes.add(type);
@@ -949,15 +961,14 @@ async function edit(
     else if (cmd === "/context") note = { kind: "context" };
     else if (cmd === "/usage") {
       const tokens = turnUsage(view);
-      if (!activeRadius()) note = tokens;
+      const state = syncUsageSource();
+      if (!state) note = tokens;
       else {
-        const loadingNote = tokens + "\nRadius usage: loading…";
+        const loadingNote = `${tokens}\n${state.source.label} usage: loading…`;
         note = loadingNote;
-        const owner = ++usageRequest;
-        render();
-        void refreshRadiusUsage(true).then(() => {
-          if (stopped || owner !== usageRequest || note !== loadingNote) return;
-          note = tokens + "\n" + radiusUsageStatusNote();
+        void refreshUsage(state).then((published) => {
+          if (!published || stopped || usage !== state || note !== loadingNote) return;
+          note = tokens + "\n" + usageDetails(state);
           render();
         });
       }
@@ -1289,17 +1300,18 @@ async function edit(
     ui.start();
     refreshBranch();
     render();
-    radiusTimer = setInterval(() => {
-      if (!stopped) ensureRadiusUsage();
+    usageTimer = setInterval(() => {
+      // Update the countdown even while idle; ensureUsage throttles network reads.
+      if (!stopped && usage) render();
     }, 30_000);
-    radiusTimer.unref?.();
+    usageTimer.unref?.();
     outcome = await exit.promise;
     return outcome;
   } finally {
     setKeybindings(previous);
     stopped = true;
-    if (radiusTimer) clearInterval(radiusTimer);
-    radiusUsage.pending?.abort();
+    if (usageTimer) clearInterval(usageTimer);
+    if (usage?.phase.kind === "loading") usage.phase.request.abort();
     shell?.abort();
     if (shellWork) await shellWork;
     editorAbort?.abort();

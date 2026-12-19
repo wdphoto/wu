@@ -69,7 +69,12 @@ export interface PiAuthOptions {
   skip?: (providerId: string) => boolean;
 }
 
-export function readOnlyPiAuth(path: string, options: PiAuthOptions = {}): CredentialStore {
+export type MatchPlanLogins = (nativeKey: string, codexKey: string) => Promise<boolean>;
+
+export function readOnlyPiAuth(
+  path: string,
+  options: PiAuthOptions = {},
+): CredentialStore & { matchesPlanLogins: MatchPlanLogins } {
   async function load() {
     let data: unknown;
     try {
@@ -87,6 +92,18 @@ export function readOnlyPiAuth(path: string, options: PiAuthOptions = {}): Crede
   }
 
   return {
+    async matchesPlanLogins(nativeKey, codexKey) {
+      // Compare the pair in one read. Resolving the logins independently can
+      // mix two versions of Pi's file when a login changes between awaits.
+      if (options.skip?.("openai") || options.skip?.("openai-codex")) return false;
+      const data = await load();
+      if (!data) return false;
+      const matches = (id: string, key: string) => {
+        const value = data[id];
+        return record(value) && value.type === "oauth" && value.access === key;
+      };
+      return matches("openai", nativeKey) && matches("openai-codex", codexKey);
+    },
     async read(providerId, readOptions) {
       readOptions?.signal?.throwIfAborted();
       if (options.skip?.(providerId)) return undefined;

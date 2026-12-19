@@ -7,9 +7,16 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+## [0.0.42] - 2026-12-19
+
 ### Added
 
-- Run `!command` in the idle terminal to attach its result to the next prompt, or `!!command` to keep it local. Esc stops a running command.
+- Run `!command` in the idle terminal to attach the command and its output to the next prompt, or `!!command` to keep both local. Esc stops a running command. Ctrl+O expands long results. Shell shortcuts are disabled in read-only mode.
+- The footer and `/usage` now show plan usage for Codex, native OpenAI with a matching Codex account, and Ollama Cloud, in addition to Radius. Switching providers clears the previous quota and requests a fresh reading. `/usage` refreshes the figures and shows all reported plan windows.
+
+### Changed
+
+- All three footer rows now sit below the input: project path and model settings first, activity and quota second, and the current phase and transient notes last. Thinking labels use lowercase, natural-width names (`off`, `min`, `low`, `med`, `high`, `xhigh`, `max`).
 
 ## [0.0.41] - 2026-12-18
 
@@ -297,7 +304,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.41...HEAD
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.42...HEAD
+[0.0.42]: https://github.com/wdphoto/wu/compare/v0.0.41...v0.0.42
 [0.0.41]: https://github.com/wdphoto/wu/compare/v0.0.40...v0.0.41
 [0.0.40]: https://github.com/wdphoto/wu/compare/v0.0.39..v0.0.40
 [0.0.39]: https://github.com/wdphoto/wu/compare/v0.0.38...v0.0.39

@@ -537,16 +537,7 @@ export class ToolHeading implements Component {
 
 export function footerThinkingLabel(level: string | null | undefined) {
   if (!level) return "";
-  const labels: Record<string, string> = {
-    off: "Off",
-    minimal: "Minimal",
-    low: "Low",
-    medium: "Medium",
-    high: "High",
-    xhigh: "XHigh",
-    max: "Max",
-  };
-  return labels[level] ?? level;
+  return level === "minimal" ? "min" : level === "medium" ? "med" : level;
 }
 
 export const STATUS_NOTE_PULSE_MS = 2000;
@@ -600,7 +591,7 @@ export class Footer {
   size = "";
   tool = "";
   location = "";
-  radius = "";
+  quota = "";
   phase: LightPhase = "idle";
   theme: Theme = "terminal";
   still = false;
@@ -645,7 +636,7 @@ export class Footer {
     return active.length ? Math.min(...active) : undefined;
   }
 
-  /** Above the input: path/branch left, provider · model · thinking right. */
+  /** First footer row: path/branch left, provider · model · thinking right. */
   renderTop(width: number) {
     const space = Math.max(1, width - 2);
     const path = clean(this.location).replace(/\s+/g, " ");
@@ -719,7 +710,7 @@ export class Footer {
       const baseWidth = statsWidth + (operation ? 3 + visibleWidth(operation) : 0);
       const alertWidth = visibleWidth(alerts);
       const wantedWidth = baseWidth + (alerts ? 3 + alertWidth : 0);
-      const quotaFull = clean(this.radius).replace(/\s+/g, " ").trim();
+      const quotaFull = clean(this.quota).replace(/\s+/g, " ").trim();
       const quotaShort = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
       let quota = quotaFull;
       if (
@@ -880,7 +871,7 @@ class BottomDock implements Component {
     const start = Math.max(0, cursor - Math.max(1, draftBudget) + 1);
     const draft = draftBudget > 0 ? input.slice(start, start + draftBudget) : [];
     const menu = this.editor.menuLines(width, Math.max(0, budget - draft.length));
-    return [...top, ...menu, ...draft, ...footer];
+    return [...menu, ...draft, ...top, ...footer];
   }
 }
 
@@ -1411,7 +1402,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       !model && (ref ? clean(modelRefText(ref)) : "Model") + " unavailable · choose /model",
       session.warning,
     ].filter((part): part is string => typeof part === "string" && part.length > 0);
-    status.radius = usage;
+    status.quota = usage;
     status.usage = pressure;
     status.size = pressure && model ? contextWindowLabel(model.contextWindow) : "";
     status.details = [

@@ -250,7 +250,10 @@ async function main() {
       }
       return;
     }
-    const next = await interactive(session, (ref) => providers.authInfo(ref), { reloaded });
+    const next = await interactive(session, (ref) => providers.authInfo(ref), {
+      reloaded,
+      matchesPlanLogins: providers.matchesPlanLogins,
+    });
     reloaded = false;
     if (next === "reload") {
       const env = { ...process.env };

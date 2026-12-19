@@ -68,7 +68,7 @@ test("Ctrl+G edits the draft in an external editor without submitting", async (t
     await expect("faux-1");
     tty.write("draft text\x07\r");
     await expect("edited draft");
-    assert.match(stripVTControlCharacters(data), /Draft updated from external editor\./);
+    await expect("Draft updated from external editor.");
     assert.doesNotMatch(data, /\[provider started\]/);
     tty.write("\x15/quit\r");
   });

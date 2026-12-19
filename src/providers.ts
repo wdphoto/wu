@@ -29,7 +29,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import { token, readOnlyPiAuth } from "./pi-auth.js";
+import { token, readOnlyPiAuth, type MatchPlanLogins } from "./pi-auth.js";
 
 export interface ModelRef {
   provider: string;
@@ -69,6 +69,7 @@ export interface AuthInfo {
 }
 
 export interface ProviderRuntime {
+  matchesPlanLogins: MatchPlanLogins;
   models: MutableModels;
   authorize(model?: Model<Api> | ModelRef | string): Promise<void>;
   authInfo(model?: Model<Api> | ModelRef | string): Promise<AuthInfo>;
@@ -501,6 +502,7 @@ function buildRuntime(options: {
     models,
     authorize,
     authInfo,
+    matchesPlanLogins: auth.matchesPlanLogins,
     authRoute: keyMode ? "API key" : "Pi OAuth",
     refresh,
     status,

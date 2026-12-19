@@ -24,6 +24,8 @@ test("alt-screen sessions show the editor and footer on first paint and resize",
       });
       await expect("faux-1");
       await expect("0/0");
+      await expect("Idle");
+      assert.match(stripVTControlCharacters(output), /─+\s+~\/.*faux-1\s+■ 0\/0\s+Idle/);
       assert.ok(output.includes("\x1b[?1049h"));
       assert.ok(output.includes("\x1b[?1000h"));
       assert.match(stripVTControlCharacters(output), /■ 0\/0/);
@@ -34,8 +36,8 @@ test("alt-screen sessions show the editor and footer on first paint and resize",
       await expect("Choose model");
       tty.resize(40, 16);
       await expect("\x1b[2J");
-      await expect("faux-1");
       await expect("Choose model");
+      await expect("faux-1");
       tty.write("\x15/quit\r");
       await expect(leave);
     },

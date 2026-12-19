@@ -63,10 +63,6 @@ test("footer model abbreviations and thinking labels are compact and general", (
   assert.equal(modelAbbreviation("constructor-2-medium"), "co2md");
   assert.doesNotMatch(modelAbbreviation("toString-2-high"), /function|native|\[object/);
   assert.equal(footerThinkingLabel(null), "");
-  assert.equal(footerThinkingLabel("low"), "Low");
-  assert.equal(footerThinkingLabel("high"), "High");
-  assert.equal(footerThinkingLabel("xhigh"), "XHigh");
-  assert.equal(footerThinkingLabel("max"), "Max");
   assert.equal(contextWindowLabel(128000), "128k");
   assert.equal(contextWindowLabel(131072), "131k");
   assert.equal(contextWindowLabel(1000000), "1M");
@@ -74,10 +70,28 @@ test("footer model abbreviations and thinking labels are compact and general", (
   assert.equal(contextWindowLabel(512), "512");
 });
 
+test("thinking labels use their natural width at the right margin", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (stage)";
+  for (const [level, label] of Object.entries({
+    off: "off",
+    minimal: "min",
+    low: "low",
+    medium: "med",
+    high: "high",
+    xhigh: "xhigh",
+    max: "max",
+  })) {
+    footer.details = ["openai", "luna", footerThinkingLabel(level)];
+    const line = stripVTControlCharacters(footer.renderTop(60)[0] ?? "");
+    assert.ok(line.endsWith(`openai · luna · ${label} `));
+  }
+});
+
 test("top line puts path left and model right; dash stats + quota sit over the status row", () => {
   const footer = new Footer();
   footer.location = "~/Code/wu/ (main)";
-  footer.details = ["openai", "luna", "Low"];
+  footer.details = ["openai", "luna", footerThinkingLabel("low")];
   footer.usage = "7%";
   footer.size = "128k";
   footer.important = ["1 queued"];
@@ -87,7 +101,7 @@ test("top line puts path left and model right; dash stats + quota sit over the s
   footer.important = [];
   const top = footer.renderTop(60).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(top.length, 1);
-  assert.match(top[0] ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · Low$/);
+  assert.match(top[0] ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · low$/);
   const dash = footer.render(60).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(dash.length, 2);
   assert.match(dash[0] ?? "", /^■ 0\/0 · 7% · 128k$/);
@@ -98,7 +112,7 @@ test("top line puts path left and model right; dash stats + quota sit over the s
   footer.still = true;
   footer.phase = "tool";
   footer.tool = "bash npm test";
-  footer.radius = "Used 40% ↻15d";
+  footer.quota = "Used 40% ↻15d";
   footer.setStatus("Thinking set: high · radius/luna");
   const raw = footer.render(60);
   assert.equal(raw.length, 2);
@@ -211,12 +225,12 @@ test("status term stays solid while a note pulses/fades and truncates", () => {
 test("alerts stay visible and the quota label drops first at narrow widths", () => {
   const footer = new Footer();
   footer.location = "~/Code/wu/ (main)";
-  footer.details = ["openai", "luna", "Low"];
+  footer.details = ["openai", "luna", footerThinkingLabel("low")];
   footer.usage = "7%";
   footer.size = "128k";
   footer.phase = "tool";
   footer.tool = "bash npm test";
-  footer.radius = "Used 40% ↻15d";
+  footer.quota = "Used 40% ↻15d";
   footer.important = ["1 queued", "read-only"];
   const narrow = footer.render(47).map((line) => stripVTControlCharacters(line).trim());
   assert.match(narrow[0] ?? "", /■/);
@@ -325,7 +339,7 @@ for (const width of [40, 60, 100])
   test("footer at " + width + " columns", () => {
     const status = new Footer();
     status.location = "~/Code/wu/ (main)";
-    status.details = ["openai", "luna", "Low"];
+    status.details = ["openai", "luna", footerThinkingLabel("low")];
     status.usage = "36%";
     status.size = "128k";
     const top = () =>
@@ -339,21 +353,22 @@ for (const width of [40, 60, 100])
         return stripVTControlCharacters(line).trim();
       });
     const [path] = top();
-    assert.match(path ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · Low$/);
+    assert.equal(path?.split(" (main)")[0], "~/Code/wu/");
+    assert.match(path ?? "", /\(main\)\s+openai · luna · low$/);
     const [activity] = dash();
     assert.match(activity ?? "", /^■ 0\/0 · 36% · 128k$/);
     const lines = [...top(), ...dash()];
     assert.equal(lines.length, 3);
     assert.equal(dash()[1], "Idle");
-    status.radius = "Used 40% ↻15d";
+    status.quota = "Used 40% ↻15d";
     assert.match(dash()[0] ?? "", /40% ↻15d$/);
     status.location = "~/a\n" + "界".repeat(100) + "/ (main)";
     assert.equal(top().length, 1);
-    assert.match(top()[0] ?? "", /\(main\)\s+openai · luna · Low$/);
+    assert.match(top()[0] ?? "", /\(main\)\s+openai · luna · low$/);
     status.details = ["luna"];
     status.usage = "";
     status.size = "";
-    status.radius = "";
+    status.quota = "";
     assert.match(top()[0] ?? "", /luna$/);
     assert.match(dash()[0] ?? "", /^■ 0\/0$/);
     status.important = ["1 queued", "read-only"];
