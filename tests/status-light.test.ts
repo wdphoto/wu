@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { stripVTControlCharacters } from "node:util";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { join } from "node:path";
-import { LIGHT_INKS, lightSample, reducedMotion, speedBand } from "../dist/status-light.js";
+import { LIGHT_INKS, StatusLight, reducedMotion, speedBand } from "../dist/status-light.js";
 import { runTerminal } from "./terminal.ts";
-import { workspace } from "./fixtures.ts";
+import { fixture, workspace } from "./fixtures.ts";
+import { ConversationTranscript, type JsonObject } from "@earendil-works/pi-durable";
+import { Footer, screen } from "../dist/screen.js";
 
 function luminance(rgb: readonly number[]) {
   const [r = 0, g = 0, b = 0] = rgb;
@@ -35,49 +39,130 @@ test("speed bands stay under three flashes per second and differ in cadence", ()
     bands.map((band) => band.period),
     [360, 600, 900, 1300, 2500],
   );
-  assert.deepEqual(
-    bands.map((band) => band.fade),
-    [false, false, false, true, true],
-  );
-  for (const band of bands) if (!band.fade) assert.ok(1000 / band.period <= 3);
+  for (const band of bands) assert.ok(1000 / band.period <= 3);
+});
+
+test("crossing speed bands cannot add flashes in any one-second window", () => {
+  const light = new StatusLight();
+  const pulses: number[] = [];
+  let previous = false;
+  // Oscillate across the 500 t/s threshold every 60ms for three seconds.
+  for (let now = 0; now <= 3000; now += 20) {
+    const speed = Math.floor(now / 60) % 2 === 0 ? 540 : 460;
+    const sample = light.sample("stream", speed, now, { theme: "dark" });
+    const lit = sample.level >= 0.5;
+    if (lit && !previous) pulses.push(now);
+    previous = lit;
+  }
+  for (const start of pulses) {
+    const inWindow = pulses.filter((time) => time >= start && time < start + 1000).length;
+    assert.ok(inWindow <= 3, `${inWindow} pulses in [${start}, ${start + 1000})`);
+  }
 });
 
 test("settled lights are solid semantic colors and idle is off", () => {
   const dark = { theme: "dark" as const };
-  assert.equal(lightSample("idle", 0, 0, dark).text, "\x1b[2m■\x1b[0m");
-  assert.match(lightSample("finished", 0, 0, dark).text, /38;2;166;227;161m/);
-  assert.match(lightSample("stopped", 0, 0, dark).text, /38;2;250;179;135m/);
-  assert.match(lightSample("failed", 0, 0, dark).text, /38;2;255;147;136m/);
-  assert.match(lightSample("paused", 0, 0, dark).text, /38;2;249;226;175m/);
-  assert.match(lightSample("compact", 0, 0, dark).text, /38;2;203;166;247m/);
+  assert.equal(new StatusLight().sample("idle", 0, 0, dark).text, "\x1b[2m■\x1b[0m");
+  assert.match(new StatusLight().sample("finished", 0, 0, dark).text, /38;2;166;227;161m/);
+  assert.match(new StatusLight().sample("stopped", 0, 0, dark).text, /38;2;250;179;135m/);
+  assert.match(new StatusLight().sample("failed", 0, 0, dark).text, /38;2;255;147;136m/);
+  assert.match(new StatusLight().sample("paused", 0, 0, dark).text, /38;2;249;226;175m/);
+  assert.match(new StatusLight().sample("compact", 0, 0, dark).text, /38;2;203;166;247m/);
   const light = { theme: "light" as const };
-  assert.match(lightSample("finished", 0, 0, light).text, /38;2;31;111;63m/);
-  assert.match(lightSample("failed", 0, 0, light).text, /38;2;113;0;33m/);
+  assert.match(new StatusLight().sample("finished", 0, 0, light).text, /38;2;31;111;63m/);
+  assert.match(new StatusLight().sample("failed", 0, 0, light).text, /38;2;113;0;33m/);
 });
 
 test("terminal theme falls back to named ANSI colors without truecolor", () => {
   const terminal = { theme: "terminal" as const };
-  assert.equal(lightSample("finished", 0, 0, terminal).text, "\x1b[32m■\x1b[0m");
-  assert.equal(lightSample("failed", 0, 0, terminal).text, "\x1b[31m■\x1b[0m");
-  assert.equal(lightSample("paused", 0, 0, terminal).text, "\x1b[33m■\x1b[0m");
-  const streaming = lightSample("stream", 520, 0, terminal);
-  assert.ok(!streaming.text.includes("38;2;"));
+  assert.equal(new StatusLight().sample("finished", 0, 0, terminal).text, "\x1b[32m■\x1b[0m");
+  assert.equal(new StatusLight().sample("failed", 0, 0, terminal).text, "\x1b[31m■\x1b[0m");
+  assert.equal(new StatusLight().sample("paused", 0, 0, terminal).text, "\x1b[33m■\x1b[0m");
+  const light = new StatusLight();
+  light.sample("stream", 520, 0, terminal);
+  const on = light.sample("stream", 520, 100, terminal);
+  assert.equal(on.text, "\x1b[34m■\x1b[0m");
+  assert.ok(!on.text.includes("38;2;"));
 });
 
-test("streaming blinks, fades when crawling, and still mode removes motion", () => {
+test("streaming advances continuously, fading slower bands, and still mode removes motion", () => {
   const dark = { theme: "dark" as const };
-  const fast = lightSample("stream", 520, 0, dark);
-  assert.match(fast.text, /38;2;/);
-  assert.equal(fast.delay, 180);
-  assert.equal(lightSample("stream", 520, 181, dark).text, "\x1b[2m■\x1b[0m");
-  const crawl = lightSample("stream", 10, 0, dark);
-  assert.equal(crawl.delay, 80);
-  assert.notEqual(crawl.text, lightSample("stream", 10, 625, dark).text);
-  const still = lightSample("stream", 520, 0, { theme: "dark", reduced: true });
+  const fast = new StatusLight();
+  const off = fast.sample("stream", 520, 0, dark);
+  assert.equal(off.level, 0.12);
+  const on = fast.sample("stream", 520, 100, dark);
+  assert.equal(on.level, 1);
+  assert.equal(on.delay, 80);
+  const crawl = new StatusLight();
+  const a = crawl.sample("stream", 10, 0, dark);
+  const b = crawl.sample("stream", 10, 625, dark);
+  assert.equal(a.delay, 80);
+  assert.notEqual(a.text, b.text);
+  const still = new StatusLight().sample("stream", 520, 0, { theme: "dark", reduced: true });
   assert.equal(still.delay, undefined);
-  assert.equal(still.text, lightSample("stream", 520, 250, { theme: "dark", reduced: true }).text);
+  assert.equal(
+    still.text,
+    new StatusLight().sample("stream", 520, 250, { theme: "dark", reduced: true }).text,
+  );
   assert.equal(reducedMotion({ WU_REDUCED_MOTION: "1" }), true);
   assert.equal(reducedMotion({}), false);
+});
+
+test("footer outcome: aborted standalone compaction stops, and a later reply finishes", async (t) => {
+  const { open } = await fixture(t);
+  const session = await open();
+  const panel = screen(session, (error) => {
+    throw error;
+  });
+  try {
+    panel.ui.requestRender = () => {};
+    Object.defineProperty(panel.ui.terminal, "rows", { value: 14 });
+    const base = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    ).merge(session.watch.value);
+    const render = (liveDoc: JsonObject, note = "") => {
+      const view = { ...base, docs: { ...base.docs, "pi.live": liveDoc } };
+      panel.render(view, note, false, new Set(), new Map(), "light");
+      return panel.ui.render(40).join("\n");
+    };
+    const compaction = {
+      taskId: 1,
+      trigger: "compact",
+      blocking: false,
+      attempt: 1,
+    };
+    assert.match(render({ compactions: [compaction] }), /38;2;/);
+    const stopped = render({});
+    assert.match(stopped, /38;2;168;73;10m/);
+    assert.doesNotMatch(stopped, /38;2;31;111;63m/);
+    // A retained earlier compaction failure must not override a later reply.
+    const failure = { taskId: 7, trigger: "compact", error: "old failure" };
+    render({ run: { taskId: 9, turns: 0, inputs: [] }, compactionFailure: failure });
+    const finished = render({ compactionFailure: failure });
+    assert.match(finished, /38;2;31;111;63m/);
+    assert.doesNotMatch(finished, /38;2;113;0;33m/);
+  } finally {
+    panel.dispose();
+    await session.close();
+  }
+});
+
+test("compact alerts keep the activity light visible and alerts intact", () => {
+  const footer = new Footer();
+  footer.theme = "light";
+  footer.phase = "thinking";
+  footer.location = "~/Code/wu/ (stage)";
+  footer.details = ["sol", "High", "7%"];
+  footer.important = ["1 queued"];
+  const lines = footer.render(40, true);
+  for (const line of lines) assert.ok(visibleWidth(line) <= 40);
+  const text = lines.map((line) => stripVTControlCharacters(line)).join("\n");
+  assert.match(text, /■/);
+  assert.match(text, /1 queued/);
+  footer.important = ["Unable to continue: " + "x".repeat(80)];
+  const wrapped = footer.render(40, true).map((line) => stripVTControlCharacters(line));
+  assert.ok(wrapped.some((line) => line.includes("■")));
+  assert.ok(wrapped.join("").includes("Unable to continue:"));
 });
 
 test("finished solid light holds until the next prompt and still mode stops motion", async (t) => {

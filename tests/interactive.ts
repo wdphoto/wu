@@ -130,7 +130,7 @@ if (process.env.LIGHT_TEST)
   fake.setResponses([
     reply("First done."),
     async () => {
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await new Promise((resolve) => setTimeout(resolve, 1300));
       return reply("Second done.");
     },
   ]);

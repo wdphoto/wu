@@ -203,6 +203,7 @@ native("read-only print and terminal preserve mode and still save sessions", asy
     async (tty, expect) => {
       await expect("read-only");
       await expect("Hello");
+      await expect("read-only");
       tty.write("/new\r");
       await expect("read-only");
       tty.write("/quit\r");

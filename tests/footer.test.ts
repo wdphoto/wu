@@ -69,7 +69,7 @@ test("compact rows keep the caret budget and normal rows show activity, path, an
   footer.details = ["luna", "Low"];
   footer.important = ["Working", "1 queued"];
   const lines = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.deepEqual(lines, ["Working · 1 queued"]);
+  assert.deepEqual(lines, ["■ Working · 1 queued"]);
   const normal = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
   assert.match(normal[0] ?? "", /^■ 0\/0↑ t\/s .*Working · 1 queued$/);
   assert.equal(normal[1], "~/Code/wu/ (main)");

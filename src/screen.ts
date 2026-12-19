@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { modelAbbreviation, modelRefText } from "./names.js";
 import { Tokometer } from "./tokometer.js";
-import type { AgentState, TranscriptView } from "@earendil-works/pi-durable";
+import { CompactionEntry, type AgentState, type TranscriptView } from "@earendil-works/pi-durable";
 import {
   Editor,
   type Component,
@@ -26,7 +26,7 @@ import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { paintLine, type Theme } from "./theme.js";
-import { lightSample, reducedMotion, type LightPhase } from "./status-light.js";
+import { StatusLight, reducedMotion, type LightPhase } from "./status-light.js";
 import { rows, clean } from "./transcript.js";
 
 // /earlier can attach a previously orphaned result to its call. Move the
@@ -381,10 +381,11 @@ export class Footer extends Text {
   theme: Theme = "terminal";
   still = false;
   meter = new Tokometer();
+  light = new StatusLight();
 
   nextDelay(now = performance.now()) {
     const meter = this.meter.read(now);
-    const light = lightSample(this.phase, meter.speed, now, {
+    const light = this.light.sample(this.phase, meter.speed, now, {
       theme: this.theme,
       reduced: this.still,
     });
@@ -407,7 +408,7 @@ export class Footer extends Text {
           : "…" + sliceByColumn(path, length - space + 1, space - 1, true);
     const now = performance.now();
     const { speed, peak } = this.meter.read(now);
-    const light = lightSample(this.phase, speed, now, {
+    const light = this.light.sample(this.phase, speed, now, {
       theme: this.theme,
       reduced: this.still,
     }).text;
@@ -415,8 +416,10 @@ export class Footer extends Text {
     const prefix = meter + (this.radius ? "  " + this.radius : "");
     const details = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
     if (compact) {
-      if (alerts) this.setText(dim(alerts));
-      else {
+      if (alerts) {
+        // Keep the activity light visible even when alerts take the row.
+        this.setText(light + " " + dim(alerts));
+      } else {
         const gap = space - visibleWidth(details);
         const left = visibleWidth(meter) < gap ? meter : gap > 1 ? light : "";
         this.setText(left + " ".repeat(Math.max(0, gap - visibleWidth(left))) + details);
@@ -428,11 +431,14 @@ export class Footer extends Text {
       const separator = " · ";
       const alertWidth = visibleWidth(alerts);
       const separatorWidth = visibleWidth(separator);
-      if (alertWidth > space) activity = alerts;
-      else {
-        const room = space - alertWidth - separatorWidth;
-        const fitted = room > 0 ? truncateToWidth(prefix, room) : "";
+      const room = space - alertWidth - separatorWidth;
+      if (alertWidth <= space && room >= visibleWidth(light)) {
+        const fitted = truncateToWidth(prefix, room);
         activity = fitted ? fitted + separator + alerts : alerts;
+      } else {
+        // The alert does not fit beside the meter: keep the light and let
+        // Text wrap the intact alert instead of hiding the only activity cue.
+        activity = light + " " + alerts;
       }
     }
     this.setText([activity, location ? dim(location) : "", details].filter(Boolean).join("\n"));
@@ -675,8 +681,11 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   ui.setFocus(editor);
 
   let sessionState: string | undefined;
-  let sawWork = false;
-  let finished = false;
+  let activeRun = false;
+  let compacting = false;
+  let compactionStartEntries = 0;
+  let compactionStartFailure: unknown;
+  let settled: "finished" | "stopped" | "failed" | undefined;
   function render(
     view: TranscriptView,
     note: string | { kind: "context" },
@@ -806,9 +815,37 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const model = ref && models.getModel(ref.provider, ref.modelId);
     const state = live(view);
     const queued = pending.length;
-    if (state.run || state.compactions?.length) sawWork = true;
-    if (state.run || state.runFailure || session.recovery) finished = false;
-    else if (sawWork && !state.compactions?.length) finished = true;
+    let compactionEntries = 0;
+    for (const item of view.items)
+      if (item.kind === "entry" && CompactionEntry.is(item.entry)) compactionEntries++;
+    const failureId = state.compactionFailure?.taskId;
+    if (state.compactions?.length) {
+      if (!compacting) {
+        compacting = true;
+        compactionStartEntries = compactionEntries;
+        compactionStartFailure = failureId;
+      }
+      settled = undefined;
+    } else if (compacting) {
+      compacting = false;
+      const newFailure = failureId !== undefined && failureId !== compactionStartFailure;
+      if (newFailure) settled = "failed";
+      else if (compactionEntries > compactionStartEntries) settled = "finished";
+      else settled = "stopped";
+    }
+    if (state.run) {
+      activeRun = true;
+      settled = undefined;
+    } else if (activeRun) {
+      activeRun = false;
+      if (state.runFailure) settled = state.runFailure.reason === "aborted" ? "stopped" : "failed";
+      else if (!session.recovery) settled = "finished";
+    }
+    const noteText = typeof note === "string" ? note : "";
+    if (!state.run && !state.compactions?.length && !state.runFailure) {
+      if (/Compaction aborted/i.test(noteText)) settled = "stopped";
+      else if (/Compaction failed/i.test(noteText)) settled = "failed";
+    }
     const workingTool = [...(state.tools ?? []), ...(state.nestedTools ?? [])].some(
       (slot) => slot.status !== "done",
     );
@@ -822,8 +859,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       else phase = "thinking";
     } else if (state.runFailure) {
       phase = state.runFailure.reason === "aborted" ? "stopped" : "failed";
-    } else if (state.compactionFailure) phase = "failed";
-    else if (finished) phase = "finished";
+    } else if (settled) phase = settled;
     else phase = "idle";
     status.phase = phase;
     status.theme = colors;
@@ -869,6 +905,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       failureReason,
       queued && !session.recovery && queued + " queued",
       hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
+      session.readOnly && "read-only",
       session.recovery,
       state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
       !model && (ref ? clean(modelRefText(ref)) : "Model") + " unavailable · choose /model",

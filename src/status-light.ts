@@ -1,6 +1,7 @@
 /** State light for the footer: motion and color carry one modem lamp meaning.
- * Speed bands are capped at 3 flashes/sec; colors are measured against both
- * papers (WCAG 2.2 non-text contrast >=3:1; light inks are >=5:1). */
+ * Speed bands advance a continuous phase, so changes between bands cannot add
+ * extra flashes; the fastest band is under 3 flashes/sec. Colors are measured
+ * against both papers (WCAG 2.2 non-text contrast >=3:1; light inks >=5:1). */
 import type { Theme } from "./theme.js";
 
 export type LightPhase =
@@ -53,19 +54,20 @@ const TERMINAL_CODES: Record<Ink, string> = {
 };
 
 const OFF = "\x1b[2m■\x1b[0m";
+const FRAME_MS = 80;
 
 export function reducedMotion(env: NodeJS.ProcessEnv = process.env) {
   return env.WU_REDUCED_MOTION === "1";
 }
 
-/** Bands slow down with token speed; adjacent bands differ in cadence/fade.
- * Hard blink periods stay >= 333ms (<= 3 flashes/sec). */
+/** Bands slow down with token speed; adjacent bands differ in cadence and
+ * every band is >= 360ms (<= 3 flashes/sec at the fastest). */
 export function speedBand(speed: number) {
-  if (speed >= 500) return { name: "fast", period: 360, fade: false } as const;
-  if (speed >= 200) return { name: "medium", period: 600, fade: false } as const;
-  if (speed >= 100) return { name: "slow", period: 900, fade: false } as const;
-  if (speed >= 30) return { name: "slower", period: 1300, fade: true } as const;
-  return { name: "crawling", period: 2500, fade: true } as const;
+  if (speed >= 500) return { name: "fast", period: 360 } as const;
+  if (speed >= 200) return { name: "medium", period: 600 } as const;
+  if (speed >= 100) return { name: "slow", period: 900 } as const;
+  if (speed >= 30) return { name: "slower", period: 1300 } as const;
+  return { name: "crawling", period: 2500 } as const;
 }
 
 function inkFor(phase: LightPhase): Ink {
@@ -90,9 +92,7 @@ function inkFor(phase: LightPhase): Ink {
 
 function square(theme: Theme, ink: Ink, opacity: number) {
   if (theme === "terminal") {
-    if (ink === "neutral") return OFF;
-    // Terminals have no alpha: fades fall back to the steady state color instead
-    // of disappearing; hard blinks still toggle through the OFF square.
+    if (ink === "neutral" || opacity < 0.5) return OFF;
     return "\x1b[" + TERMINAL_CODES[ink] + "m■\x1b[0m";
   }
   const palette = LIGHT_INKS[theme];
@@ -111,59 +111,96 @@ function fade(now: number, period: number) {
   return 0.12 + 0.88 * (0.5 - 0.5 * Math.cos((now / period) * Math.PI * 2));
 }
 
+/** One continuous streaming waveform: soft fade in, on hold, soft fade out,
+ * off hold. Its edge time scales with the band period, so slow/crawling
+ * speeds fade slowly while every band shares the same phase-continuous shape. */
+function wave(phase: number) {
+  const smooth = (value: number) => value * value * (3 - 2 * value);
+  if (phase < 0.15) return 0.12 + 0.88 * smooth(phase / 0.15);
+  if (phase < 0.5) return 1;
+  if (phase < 0.65) return 0.12 + 0.88 * smooth(1 - (phase - 0.5) / 0.15);
+  return 0.12;
+}
+
 function nextBoundary(position: number, boundaries: readonly number[]) {
   for (const boundary of boundaries)
     if (boundary > position) return Math.max(20, boundary - position);
   return boundaries[0] ?? 100;
 }
 
-function outline(phase: LightPhase, speed: number, now: number) {
-  let on = true;
-  let opacity = 1;
-  let delay: number | undefined;
-  if (phase === "thinking") {
-    opacity = fade(now, 2200);
-    delay = 80;
-  } else if (phase === "tool") {
-    const position = now % 1100;
-    on = position < 340;
-    delay = nextBoundary(position, [340, 1100]);
-  } else if (phase === "stream") {
-    const band = speedBand(speed);
-    if (band.fade) {
-      opacity = fade(now, band.period);
-      delay = 80;
-    } else {
-      const position = now % band.period;
-      on = position < band.period / 2;
-      delay = nextBoundary(position, [band.period / 2, band.period]);
-    }
-  } else if (phase === "retry") {
-    const position = now % 900;
-    on = position < 110 || (position >= 280 && position < 390);
-    delay = nextBoundary(position, [110, 280, 390, 900]);
-  } else if (phase === "compact") {
-    const position = now % 1400;
-    on =
-      position < 100 || (position >= 240 && position < 340) || (position >= 480 && position < 580);
-    delay = nextBoundary(position, [100, 240, 340, 480, 580, 1400]);
-  } else if (phase === "paused") {
-    const position = now % 1600;
-    on = position < 600;
-    delay = nextBoundary(position, [600, 1600]);
-  }
-  return { on, opacity, delay };
-}
+export class StatusLight {
+  private phase: LightPhase = "idle";
+  private streamPhase = 0;
+  private lastNow: number | undefined;
 
-export function lightSample(
-  phase: LightPhase,
-  speed: number,
-  now: number,
-  options: { theme: Theme; reduced?: boolean },
-) {
-  if (phase === "idle") return { text: OFF, delay: undefined };
-  const ink = inkFor(phase);
-  if (options.reduced) return { text: square(options.theme, ink, 1), delay: undefined };
-  const { on, opacity, delay } = outline(phase, speed, now);
-  return { text: on ? square(options.theme, ink, opacity) : OFF, delay };
+  /** Sample the light at time `now`. For streaming, phase advances from the
+   * previous sample, so arbitrary speed changes cannot add flashes. */
+  sample(
+    phase: LightPhase,
+    speed: number,
+    now: number,
+    options: { theme: Theme; reduced?: boolean },
+  ) {
+    if (phase === "idle") {
+      this.phase = phase;
+      this.lastNow = now;
+      return { text: OFF, delay: undefined, level: 0 };
+    }
+    const ink = inkFor(phase);
+    if (options.reduced) {
+      this.phase = phase;
+      this.lastNow = now;
+      return { text: square(options.theme, ink, 1), delay: undefined, level: 1 };
+    }
+    if (phase === "stream") {
+      const band = speedBand(speed);
+      if (this.phase === "stream" && this.lastNow !== undefined) {
+        const dt = Math.max(0, now - this.lastNow);
+        this.streamPhase = (this.streamPhase + dt / band.period) % 1;
+      } else {
+        this.streamPhase = 0;
+      }
+      this.phase = phase;
+      this.lastNow = now;
+      const level = wave(this.streamPhase);
+      return {
+        text: square(options.theme, ink, level),
+        delay: FRAME_MS,
+        level,
+      };
+    }
+    this.phase = phase;
+    this.lastNow = now;
+    let on = true;
+    let opacity = 1;
+    let delay: number | undefined;
+    if (phase === "thinking") {
+      opacity = fade(now, 2200);
+      delay = FRAME_MS;
+    } else if (phase === "tool") {
+      const position = now % 1100;
+      on = position < 340;
+      delay = nextBoundary(position, [340, 1100]);
+    } else if (phase === "retry") {
+      const position = now % 900;
+      on = position < 110 || (position >= 280 && position < 390);
+      delay = nextBoundary(position, [110, 280, 390, 900]);
+    } else if (phase === "compact") {
+      const position = now % 1400;
+      on =
+        position < 100 ||
+        (position >= 240 && position < 340) ||
+        (position >= 480 && position < 580);
+      delay = nextBoundary(position, [100, 240, 340, 480, 580, 1400]);
+    } else if (phase === "paused") {
+      const position = now % 1600;
+      on = position < 600;
+      delay = nextBoundary(position, [600, 1600]);
+    }
+    return {
+      text: on ? square(options.theme, ink, opacity) : OFF,
+      delay,
+      level: on ? opacity : 0,
+    };
+  }
 }
