@@ -25,11 +25,17 @@ type ToolRow = {
   kind: "tool";
   key: string;
   resultKey?: string;
+  name: string;
+  callId?: string;
+  preview: string;
+  meta?: string;
   text: string;
   pages?: string[];
   spill?: string;
   failed?: boolean;
   diff?: boolean;
+  pending?: boolean;
+  durationMs?: number;
   completed?:
     | { kind: "read"; path: string }
     | { kind: "edit"; path: string; changes?: { added: number; removed: number } };
@@ -91,6 +97,12 @@ function project(output: Row[]) {
     }
   }
   return { tools, blocks };
+}
+
+function addMeta(row: ToolRow, piece: string) {
+  if (!piece) return;
+  row.meta = row.meta ? row.meta + "  " + piece : piece;
+  row.text = row.preview + "  " + row.meta;
 }
 
 function label(value: unknown, limit = 96) {
@@ -199,6 +211,9 @@ export function pages(text: string) {
 }
 
 function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly ToolDiagnostic[]) {
+  delete row.pending;
+  if (typeof msg.durationMs === "number" && Number.isFinite(msg.durationMs) && msg.durationMs >= 0)
+    row.durationMs = msg.durationMs;
   // Durable appends one rendered harness block after the real output.
   // Use its structured counterpart; never parse tags in shell text.
   const outputText = textOf(diagnostics.length ? msg.content.slice(0, -1) : msg.content);
@@ -213,8 +228,12 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     "truncated" in details &&
     typeof details.truncated === "boolean"
   ) {
-    row.text += "  " + details.count + (details.count === 1 ? " match" : " matches");
-    if (details.truncated) row.text += " (partial)";
+    addMeta(
+      row,
+      details.count +
+        (details.count === 1 ? " match" : " matches") +
+        (details.truncated ? " (partial)" : ""),
+    );
   }
   const diff =
     msg.toolName === "edit" &&
@@ -226,15 +245,14 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
       ? details.diff
       : "";
   const nested = msg.toolName === "codemode" ? codemodeCalls(details) : undefined;
-  if (nested?.length) {
-    row.text += `  ${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`;
-  }
+  if (nested?.length)
+    addMeta(row, `${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`);
   const content = clean(diff || outputText);
   if (diff) {
     // Pi joins display rows with LF. Other Unicode separators are file content.
     const added = diff.match(/(?:^|\n)\+/g)?.length ?? 0;
     const removed = diff.match(/(?:^|\n)-/g)?.length ?? 0;
-    row.text += `  +${added} −${removed}`;
+    addMeta(row, `+${added} −${removed}`);
     if (row.completed?.kind === "edit" && added + removed > 0)
       row.completed.changes = { added, removed };
   }
@@ -246,7 +264,7 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
       Number.isSafeInteger(details.firstChangedLine) &&
       details.firstChangedLine > 0
     )
-      row.text += "  line " + details.firstChangedLine;
+      addMeta(row, "line " + details.firstChangedLine);
   }
   const error =
     diagnostics.find((d) => d.code === "aborted" || d.code === "interrupted") ??
@@ -255,15 +273,16 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     .find((d) => d.code === "exit_code")
     ?.message.match(/^Command exited with code (-?\d+)$/)?.[1];
   row.failed = msg.isError;
-  if (exit) row.text += "  exit " + exit;
-  else if (!msg.isError && msg.toolName === "bash") row.text += "  exit 0";
+  if (exit) addMeta(row, "exit " + exit);
+  else if (!msg.isError && msg.toolName === "bash") addMeta(row, "exit 0");
   if (msg.isError) {
     if (error?.code === "aborted" || error?.code === "interrupted")
-      row.text += "  " + error.code + ": check for partial effects";
+      addMeta(row, error.code + ": check for partial effects");
     else {
       // Retained output may end with unrelated or untrusted text.
       const reason = label(error?.message, 120);
-      row.text += reason ? "  failed: " + reason : exit ? "" : "  failed";
+      if (reason) addMeta(row, "failed: " + reason);
+      else if (!exit) addMeta(row, "failed");
     }
   }
   const spill = diagnostics.find((d) => d.code === "full_output");
@@ -276,7 +295,7 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
         d.code === "truncated" ||
         (msg.toolName === "codemode" && d.code === "nested_output_truncated"),
     ) || Boolean(fullOutput);
-  if (truncated) row.text += "  truncated";
+  if (truncated) addMeta(row, "truncated");
   const notes = diagnostics
     .filter((d) => d.code !== "full_output" && d.code !== "exit_code")
     .map((d) => clean(d.message));
@@ -435,14 +454,19 @@ export function rows(view: TranscriptView) {
             (typeof target === "string" && (file || part.name === "bash")
               ? clean(target)
               : label(target));
+          const preview = [label(part.name) || "tool", display].filter(Boolean).join(" ");
           const row: ToolRow = {
             kind: "tool",
             key: item.entry.id + ":" + part.id,
-            text: [label(part.name) || "tool", display].filter(Boolean).join(" "),
+            name: label(part.name) || "tool",
+            callId: part.id,
+            preview,
+            text: preview,
+            ...(executedCalls ? { pending: true } : {}),
           };
           if (executedCalls) tools.set(part.id, { row, name: part.name, target });
           else {
-            row.text += "  not run";
+            addMeta(row, "not run");
             notRunIds.add(part.id);
           }
           output.push(row);
@@ -461,15 +485,19 @@ export function rows(view: TranscriptView) {
       } else if (msg.role === "toolResult") {
         const call = tools.get(msg.toolCallId);
         const resultKey = item.entry.id + ":" + msg.toolCallId;
+        const orphanName = label(msg.toolName) || "tool";
         const row: ToolRow = call?.row ?? {
           kind: "tool",
           key: resultKey,
-          text: label(msg.toolName) || "tool",
+          name: orphanName,
+          preview: orphanName,
+          text: orphanName,
         };
         if (!call) {
-          row.text += notRunIds.has(msg.toolCallId)
-            ? "  result for unexecuted call"
-            : "  call not in view";
+          addMeta(
+            row,
+            notRunIds.has(msg.toolCallId) ? "result for unexecuted call" : "call not in view",
+          );
           output.push(row);
         } else row.resultKey = resultKey;
         tools.delete(msg.toolCallId);

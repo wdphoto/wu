@@ -27,6 +27,7 @@ import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { paintLine, type Theme } from "./theme.js";
 import { StatusLight, reducedMotion, type LightPhase } from "./status-light.js";
+import { formatDuration, WorkTimer } from "./timing.js";
 import { rows, clean } from "./transcript.js";
 
 // /earlier can attach a previously orphaned result to its call. Move the
@@ -355,6 +356,149 @@ export class EditDiff {
   }
 }
 
+type LiveSlot = {
+  callId: string;
+  name: string;
+  status: string;
+  arguments?: unknown;
+  summary?: { isError: boolean; durationMs?: number; error?: string };
+};
+
+type LiveEntry = {
+  text: string;
+  slot: LiveSlot;
+  nested: LiveSlot[];
+};
+
+const liveArg = (value: unknown, limit = 100) => {
+  if (value === undefined) return "";
+  let raw = "";
+  try {
+    raw = JSON.stringify(value) ?? "";
+  } catch {
+    raw = "";
+  }
+  const text = clean(raw).replace(/\s+/g, " ").trim();
+  return text.length > limit ? text.slice(0, limit).replace(/[\ud800-\udbff]$/, "") + "…" : text;
+};
+
+class LiveRows implements Component {
+  constructor(
+    private readonly entries: LiveEntry[],
+    private readonly timing: WorkTimer,
+    private readonly light: StatusLight,
+    private readonly color: (text: string) => string,
+    private readonly theme: Theme,
+    private readonly still: boolean,
+  ) {}
+
+  invalidate() {}
+
+  render(width: number) {
+    if (width < 1) return [];
+    const now = performance.now();
+    const light = this.light.sample("tool", 0, now, {
+      theme: this.theme,
+      reduced: this.still,
+    }).text;
+    const lines: string[] = [];
+    for (const entry of this.entries) {
+      const elapsed = this.timing.toolElapsed(entry.slot.callId, now);
+      const parent = `${light} ${this.color(entry.text)}${elapsed ? "  " + dim(elapsed) : ""}`;
+      lines.push(truncateToWidth(" " + parent, width));
+      const active = entry.nested.filter(
+        (slot) => slot.status !== "done" || slot.summary?.isError === true,
+      );
+      const shown = active.slice(0, 4);
+      for (const slot of shown) {
+        const summary = slot.summary;
+        const icon = summary ? (summary.isError ? "✗" : "✓") : slot.status === "done" ? "⊘" : "…";
+        const time =
+          summary?.durationMs !== undefined
+            ? formatDuration(summary.durationMs)
+            : (this.timing.toolElapsed(slot.callId, now) ?? "");
+        const args = liveArg(slot.arguments);
+        const error = summary?.error ? "  " + clean(summary.error).replace(/\s+/g, " ") : "";
+        const row = [icon, slot.name, args, time].filter(Boolean).join(" ") + error;
+        const styled = summary?.isError ? red(row) : dim(row);
+        lines.push(truncateToWidth("    " + styled, width));
+      }
+      if (active.length > shown.length)
+        lines.push(
+          truncateToWidth(
+            "    " + dim(`+${active.length - shown.length} active nested calls`),
+            width,
+          ),
+        );
+    }
+    return lines;
+  }
+}
+
+function wrapPlain(text: string, width: number) {
+  if (width < 1) return [text];
+  const lines: string[] = [];
+  let line = "";
+  let used = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    const size = visibleWidth(segment);
+    if (used + size > width && line) {
+      lines.push(line);
+      line = "";
+      used = 0;
+    }
+    line += segment;
+    used += size;
+  }
+  if (line || !lines.length) lines.push(line);
+  return lines;
+}
+
+/** Keep action previews on one bounded line, but never truncate the status,
+ * failure reason or duration off the end of a narrow heading. */
+export class ToolHeading implements Component {
+  constructor(
+    private readonly prefix: string,
+    private readonly preview: string,
+    private readonly meta: string,
+    private readonly color: (text: string) => string,
+    private readonly preservePreview = false,
+  ) {}
+  invalidate() {}
+  render(width: number) {
+    const available = Math.max(1, width - 2);
+    const prefix = this.prefix;
+    const preview = this.preview;
+    const meta = this.meta;
+    const plain = prefix + preview + (meta ? "  " + meta : "");
+    let lines: string[];
+    if (visibleWidth(plain) <= available) lines = [plain];
+    else {
+      const prefixPreview = prefix + preview;
+      const previewFits = visibleWidth(prefixPreview) <= available;
+      const prefixWidth = visibleWidth(prefix);
+      const metaWidth = visibleWidth(meta);
+      const indent = "    ";
+      const wrappedMeta = () =>
+        wrapPlain(meta, Math.max(1, available - visibleWidth(indent))).map((line) => indent + line);
+      if (this.preservePreview && previewFits && meta) {
+        lines = [prefixPreview, ...wrappedMeta()];
+      } else if (meta && prefixWidth + metaWidth + 2 + 8 <= available) {
+        const room = available - prefixWidth - metaWidth - 2;
+        lines = [prefix + truncateToWidth(preview, Math.max(0, room), "…") + "  " + meta];
+      } else if (meta && previewFits) {
+        lines = [prefixPreview, ...wrappedMeta()];
+      } else if (meta) {
+        const first = truncateToWidth(prefixPreview, available, "…");
+        lines = [first, ...wrappedMeta()];
+      } else {
+        lines = [truncateToWidth(plain, available, "…")];
+      }
+    }
+    return lines.map((line) => " " + this.color(line));
+  }
+}
+
 export function footerThinkingLabel(level: string | null | undefined) {
   if (!level) return "";
   const labels: Record<string, string> = {
@@ -382,6 +526,8 @@ export class Footer extends Text {
   still = false;
   meter = new Tokometer();
   light = new StatusLight();
+  elapsed?: string;
+  ticking = false;
 
   nextDelay(now = performance.now()) {
     const meter = this.meter.read(now);
@@ -389,7 +535,7 @@ export class Footer extends Text {
       theme: this.theme,
       reduced: this.still,
     });
-    const delays = [light.delay, meter.delay].filter(
+    const delays = [light.delay, meter.delay, this.ticking ? 100 : undefined].filter(
       (delay): delay is number => delay !== undefined,
     );
     return delays.length ? Math.min(...delays) : undefined;
@@ -412,7 +558,10 @@ export class Footer extends Text {
       theme: this.theme,
       reduced: this.still,
     }).text;
-    const meter = light + dim(" " + speed + "/" + peak + "↑ t/s");
+    const meter =
+      light +
+      dim(" " + speed + "/" + peak + "↑ t/s") +
+      (this.elapsed ? dim(" " + this.elapsed) : "");
     const prefix = meter + (this.radius ? "  " + this.radius : "");
     const details = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
     if (compact) {
@@ -522,6 +671,9 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       }
       const input = editor.render(width);
       const compact = height <= 10 || input.length + 2 > height;
+      const paintNow = performance.now();
+      status.elapsed = session.recovery ? undefined : timing.runElapsed(paintNow);
+      status.ticking = !session.recovery && timing.active;
       const footer = status.render(width, compact);
       // Keep wrapped diagnostics intact above the editor if they would bury the cursor.
       const overflow = footer.length + input.length > height && footer.length > 1;
@@ -604,6 +756,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   const body = new Container();
   const message = new Text("", 1, 0);
   const status = new Footer();
+  const timing = new WorkTimer();
+  const liveLight = new StatusLight();
   const path = directory(session.cwd);
   status.location = path;
   let git: ReturnType<typeof execFile> | undefined;
@@ -725,17 +879,41 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     ];
     const toolColor = colors === "terminal" ? dim : accent;
     body.clear();
+    const state = live(view);
+    const timerNow = performance.now();
+    timing.observe(state, timerNow);
+    status.elapsed = session.recovery ? undefined : timing.runElapsed(timerNow);
+    status.ticking = !session.recovery && timing.active;
+    const activeSlots = session.recovery
+      ? []
+      : (state.tools ?? []).filter((slot) => slot.status !== "pending" && slot.status !== "done");
+    const activeCallIds = new Set(activeSlots.map((slot) => slot.callId));
     const { tools, blocks, usage: measured, compaction } = rows(view);
     reconcileFolds(tools, toggled, offsets);
+    const byCallId = new Map<string, { row: (typeof tools)[number]; index: number }>();
+    for (const [offset, row] of tools.entries())
+      if (row.callId) byCallId.set(row.callId, { row, index: offset + 1 });
     type Tool = (typeof tools)[number];
     const isOpen = (row: Tool) => expandAll !== toggled.has(row.key);
     function addTool(row: Tool, index: number, track = true) {
+      if (row.pending && row.callId && activeCallIds.has(row.callId)) return;
       const count = row.pages?.length ?? 0;
       const open = isOpen(row);
       const page = count - (offsets.get(row.key) ?? 0);
-      const more = count > 1 ? "  page " + page + "/" + count + " · /more " + index : "";
-      const label = (open ? "⌄ " : "› ") + index + "  " + row.text + more;
-      const heading = new Text(row.failed ? style(31)(label) : toolColor(label), 1, 0);
+      const more = count > 1 ? "page " + page + "/" + count + " · /more " + index : "";
+      const duration =
+        row.durationMs !== undefined && row.durationMs >= 1000
+          ? formatDuration(row.durationMs)
+          : "";
+      const meta = [row.meta, duration, more].filter(Boolean).join("  ");
+      const prefix = (open ? "⌄ " : "› ") + index + "  ";
+      const heading = new ToolHeading(
+        prefix,
+        row.preview,
+        meta,
+        row.failed ? red : toolColor,
+        row.name === "read" || row.name === "edit" || row.name === "write",
+      );
       if (track && !open) runs.set(heading, { key: row.key, length: 1 });
       body.addChild(heading);
       const details = row.pages?.[page - 1];
@@ -810,10 +988,23 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     for (const [index, prompt] of pending.entries()) {
       body.addChild(new Text(dim("Queued " + (index + 1) + ": " + prompt), 1, 0));
     }
+    const liveEntries: LiveEntry[] = [];
+    for (const slot of activeSlots) {
+      const match = byCallId.get(slot.callId);
+      if (match && !match.row.pending) continue;
+      const text = (match ? match.index + "  " : "") + (match?.row.text ?? slot.name);
+      const nested = (state.nestedTools ?? []).filter(
+        (child) => child.parentTaskId === slot.taskId,
+      );
+      liveEntries.push({ text, slot, nested });
+    }
+    if (liveEntries.length)
+      body.addChild(
+        new LiveRows(liveEntries, timing, liveLight, toolColor, colors, reducedMotion()),
+      );
     const agent = view.docs["pi.agent"] as AgentState;
     const ref = agent.model;
     const model = ref && models.getModel(ref.provider, ref.modelId);
-    const state = live(view);
     const queued = pending.length;
     let compactionEntries = 0;
     for (const item of view.items)
@@ -864,6 +1055,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     status.phase = phase;
     status.theme = colors;
     status.still = reducedMotion();
+    status.elapsed = session.recovery ? undefined : timing.runElapsed(performance.now());
+    status.ticking = !session.recovery && timing.active;
     const tokens =
       measured && measured.model === ref?.modelId && measured.provider === ref.provider
         ? measured.tokens

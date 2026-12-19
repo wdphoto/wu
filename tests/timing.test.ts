@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
+import {
+  fauxAssistantMessage as reply,
+  fauxToolCall as call,
+} from "@earendil-works/pi-ai/providers/faux";
+import { screen } from "../dist/screen.js";
+import { WorkTimer, formatDuration, formatElapsed } from "../dist/timing.js";
+import { fixture, workspace } from "./fixtures.ts";
+import { runTerminal } from "./terminal.ts";
+
+test("elapsed formatting stays concise and durations keep millisecond precision", () => {
+  assert.equal(formatElapsed(0), "0.0s");
+  assert.equal(formatElapsed(1200), "1.2s");
+  assert.equal(formatElapsed(12_900), "12s");
+  assert.equal(formatElapsed(65_000), "1m 05s");
+  assert.equal(formatElapsed(3_665_000), "1h 01m");
+  assert.equal(formatDuration(0), "0ms");
+  assert.equal(formatDuration(42.4), "42ms");
+  assert.equal(formatDuration(1600), "1.6s");
+});
+
+test("work timer tracks active turns and tools, not queued or finished slots", () => {
+  const timer = new WorkTimer();
+  const running = { callId: "call-1", status: "running" };
+  timer.observe({}, 0);
+  assert.equal(timer.active, false);
+  assert.equal(timer.nextDelay(), undefined);
+  timer.observe(
+    {
+      run: {},
+      tools: [{ callId: "queued", status: "pending" }],
+    },
+    100,
+  );
+  assert.equal(timer.runElapsed(1600), "1.5s");
+  assert.equal(timer.toolElapsed("queued", 1600), undefined);
+  assert.equal(timer.nextDelay(), 100);
+  timer.observe(
+    {
+      run: {},
+      tools: [running],
+      nestedTools: [running],
+    },
+    200,
+  );
+  assert.equal(timer.runElapsed(1800), "1.7s");
+  assert.equal(timer.toolElapsed("call-1", 2200), "2.0s");
+  // A finished slot leaves live timing; completed rows use Durable's duration.
+  timer.observe(
+    {
+      run: {},
+      tools: [{ callId: "call-1", status: "done" }],
+    },
+    3000,
+  );
+  assert.equal(timer.toolElapsed("call-1", 3000), undefined);
+  timer.observe({}, 3000);
+  assert.equal(timer.active, false);
+  assert.equal(timer.runElapsed(3000), undefined);
+});
+
+test("the live row replaces a pending call and committed rows keep long durations", async (t) => {
+  const { fake, open } = await fixture(t);
+  fake.setResponses([
+    reply(call("bash", { command: "echo hi" }), { stopReason: "toolUse" }),
+    reply("Done."),
+  ]);
+  const first = await open();
+  try {
+    await first.send("run");
+  } finally {
+    await first.close();
+  }
+  const session = await open();
+  try {
+    const view = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    ).merge(session.watch.value);
+    const panel = screen(session, (error) => {
+      throw error;
+    });
+    try {
+      panel.ui.requestRender = () => {};
+      Object.defineProperty(panel.ui.terminal, "rows", { value: 16 });
+      const callEntry = view.items.find(
+        (item) => item.kind === "entry" && item.entry.kind === "pi.assistant",
+      );
+      assert.ok(callEntry?.kind === "entry");
+      const message = callEntry.entry.model?.[0];
+      assert.ok(message?.role === "assistant");
+      const toolCall = message.content.find((part) => part.type === "toolCall");
+      assert.ok(toolCall?.type === "toolCall");
+      const pending = {
+        ...view,
+        items: view.items.filter(
+          (item) => item.kind !== "entry" || item.entry.kind !== "pi.tool-result",
+        ),
+      };
+      const liveView = {
+        ...pending,
+        docs: {
+          ...pending.docs,
+          "pi.live": {
+            run: { taskId: 1, turns: 1, inputs: [] },
+            tools: [{ callId: toolCall.id, name: "bash", status: "running", taskId: 2 }],
+          },
+        },
+      };
+      panel.render(liveView, "", false, new Set(), new Map(), "terminal");
+      const live = stripVTControlCharacters(panel.ui.render(60).join("\n"));
+      assert.equal((live.match(/bash echo hi/g) ?? []).length, 1);
+      assert.match(live, /■ /);
+      assert.match(live, /\d\.\ds/);
+      assert.match(live, /t\/s 0\.\ds/);
+
+      const result = view.items.find(
+        (item) => item.kind === "entry" && item.entry.kind === "pi.tool-result",
+      );
+      assert.ok(result?.kind === "entry");
+      const resultMessage = result.entry.model?.[0];
+      assert.ok(resultMessage?.role === "toolResult");
+      resultMessage.durationMs = 1600;
+      panel.render(view, "", false, new Set(), new Map(), "terminal");
+      const committed = stripVTControlCharacters(panel.ui.render(60).join("\n"));
+      assert.match(committed, /› 1\s+bash echo hi.*1\.6s/);
+      assert.equal((committed.match(/bash echo hi/g) ?? []).length, 1);
+      assert.match(committed, /0\/0↑ t\/s/);
+    } finally {
+      panel.dispose();
+    }
+  } finally {
+    await session.close();
+  }
+});
+
+test("a running tool shows a live row and footer elapsed time, then commits once", {
+  timeout: 10000,
+}, async (t) => {
+  const cwd = await workspace(t);
+  const script = join(import.meta.dirname, "interactive.ts");
+  await runTerminal(cwd, script, { TOOL_TEST: "wait" }, async (tty, expect) => {
+    await expect("faux-1");
+    let data = "";
+    tty.onData((chunk) => {
+      data += chunk;
+    });
+    tty.write("run\r");
+    await expect("bash touch started; sleep 15");
+    for (let i = 0; i < 100; i++) {
+      if (/t\/s \d\.\ds/.test(stripVTControlCharacters(data))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const live = stripVTControlCharacters(data);
+    assert.match(live, /■[^\n]*bash touch started; sleep 15/);
+    assert.match(live, /t\/s \d\.\ds/);
+    tty.write("\x1b");
+    await expect("check for partial effects");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});

@@ -9,6 +9,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Added
 
+- Running turns show elapsed time beside the footer meter, running tools show a live row with the status light and their elapsed time, and committed tool rows keep their recorded duration when it reaches one second. Pending call rows move to the live row and reappear once as committed rows when their results land.
+
 - `/reload` stops the TUI, closes the session, re-execs the current Wu command, and reopens the same session so rebuilt code, preferences, models and project context load without quitting to the shell. A `Wu reloaded · <version>` note confirms the new process is running. Active work must finish first; paused recovery reopens paused.
 
 - When the active model uses Radius, the footer shows the monthly allowance chip (`[RAD] 42% ↻12d`) and `/usage` adds the used/limit allowance, reset date and separate organization prepaid credit. Usage is read-only from `https://radius.pi.dev` with no redirects and a 15-second deadline; loading, no plan and unavailable states do not retain stale figures.
