@@ -30,11 +30,19 @@ type ClockState = {
  * it running; completed rows use Durable's recorded duration instead. */
 export class WorkTimer {
   private runStart: number | undefined;
+  private lastRun: number | undefined;
   private tools = new Map<string, number>();
 
   observe(state: ClockState, now: number) {
-    if (state.run) this.runStart ??= now;
-    else this.runStart = undefined;
+    if (state.run) {
+      if (this.runStart === undefined) {
+        this.runStart = now;
+        this.lastRun = undefined;
+      }
+    } else if (this.runStart !== undefined) {
+      this.lastRun = Math.max(0, now - this.runStart);
+      this.runStart = undefined;
+    }
     const active = new Set<string>();
     for (const slot of [...(state.tools ?? []), ...(state.nestedTools ?? [])]) {
       if (slot.status === "done" || slot.status === "pending") continue;
@@ -50,6 +58,12 @@ export class WorkTimer {
 
   runElapsed(now: number) {
     return this.runStart === undefined ? undefined : formatElapsed(now - this.runStart);
+  }
+
+  /** The last observed turn's span, held with the finished/stopped/failed light
+   * until another turn begins. */
+  get committedElapsed() {
+    return this.lastRun === undefined ? undefined : formatElapsed(this.lastRun);
   }
 
   toolElapsed(callId: string, now: number) {

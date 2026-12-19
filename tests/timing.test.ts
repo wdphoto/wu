@@ -8,6 +8,7 @@ import {
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
 import { screen } from "../dist/screen.js";
+import { rows } from "../dist/transcript.js";
 import { WorkTimer, formatDuration, formatElapsed } from "../dist/timing.js";
 import { fixture, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
@@ -61,6 +62,10 @@ test("work timer tracks active turns and tools, not queued or finished slots", (
   timer.observe({}, 3000);
   assert.equal(timer.active, false);
   assert.equal(timer.runElapsed(3000), undefined);
+  assert.equal(timer.committedElapsed, "2.9s");
+  timer.observe({ run: {} }, 5000);
+  assert.equal(timer.committedElapsed, undefined);
+  assert.equal(timer.runElapsed(5000), "0.0s");
 });
 
 test("the live row replaces a pending call and committed rows keep long durations", async (t) => {
@@ -129,6 +134,71 @@ test("the live row replaces a pending call and committed rows keep long duration
       assert.match(committed, /› 1\s+bash echo hi.*1\.6s/);
       assert.equal((committed.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(committed, /0\/0↑ t\/s/);
+    } finally {
+      panel.dispose();
+    }
+  } finally {
+    await session.close();
+  }
+});
+
+test("a streamed answer finalizes once and keeps the committed turn time", async (t) => {
+  const { fake, open } = await fixture(t);
+  fake.setResponses([reply("Hello from the stream.")]);
+  const first = await open();
+  try {
+    await first.send("run");
+  } finally {
+    await first.close();
+  }
+  const session = await open();
+  try {
+    const view = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    ).merge(session.watch.value);
+    const answerIndex = view.items.findIndex(
+      (item) => item.kind === "entry" && item.entry.kind === "pi.assistant",
+    );
+    assert.ok(answerIndex >= 0);
+    const before = view.items.slice(0, answerIndex);
+    const streaming = {
+      ...view,
+      items: before,
+      docs: {
+        ...view.docs,
+        "pi.live": {
+          run: { taskId: 1, turns: 0, inputs: [] },
+          generation: {
+            attempt: 1,
+            message: { content: [{ type: "text", text: "Hello from the stream." }] },
+          },
+        },
+      },
+    };
+    const live = rows(streaming).output.filter((row) => row.kind === "answer");
+    assert.deepEqual(
+      live.map((row) => row.text),
+      ["Hello from the stream."],
+    );
+    const committed = rows(view).output.filter((row) => row.kind === "answer");
+    assert.deepEqual(
+      committed.map((row) => row.text),
+      ["Hello from the stream."],
+    );
+
+    const panel = screen(session, (error) => {
+      throw error;
+    });
+    try {
+      panel.ui.requestRender = () => {};
+      Object.defineProperty(panel.ui.terminal, "rows", { value: 16 });
+      panel.render(streaming, "", false, new Set(), new Map(), "terminal");
+      const liveText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
+      assert.equal((liveText.match(/Hello from the stream\./g) ?? []).length, 1);
+      panel.render(view, "", false, new Set(), new Map(), "terminal");
+      const committedText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
+      assert.equal((committedText.match(/Hello from the stream\./g) ?? []).length, 1);
+      assert.match(committedText, /t\/s \d\.\ds/);
     } finally {
       panel.dispose();
     }

@@ -9,7 +9,7 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Added
 
-- Running turns show elapsed time beside the footer meter, running tools show a live row with the status light and their elapsed time, and committed tool rows keep their recorded duration when it reaches one second. Pending call rows move to the live row and reappear once as committed rows when their results land.
+- Running turns show elapsed time beside the footer meter, running tools show a live row with the status light and their elapsed time, and committed tool rows keep their recorded duration when it reaches one second. Pending call rows move to the live row and reappear once as committed rows when their results land; the finished, stopped or failed light holds the last turn's duration until the next prompt. Streamed assistant text finalizes into one committed answer without a duplicate prose block.
 
 - `/reload` stops the TUI, closes the session, re-execs the current Wu command, and reopens the same session so rebuilt code, preferences, models and project context load without quitting to the shell. A `Wu reloaded · <version>` note confirms the new process is running. Active work must finish first; paused recovery reopens paused.
 

@@ -672,7 +672,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       const input = editor.render(width);
       const compact = height <= 10 || input.length + 2 > height;
       const paintNow = performance.now();
-      status.elapsed = session.recovery ? undefined : timing.runElapsed(paintNow);
+      const running = timing.runElapsed(paintNow);
+      if (running !== undefined) status.elapsed = session.recovery ? undefined : running;
       status.ticking = !session.recovery && timing.active;
       const footer = status.render(width, compact);
       // Keep wrapped diagnostics intact above the editor if they would bury the cursor.
@@ -882,7 +883,6 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const state = live(view);
     const timerNow = performance.now();
     timing.observe(state, timerNow);
-    status.elapsed = session.recovery ? undefined : timing.runElapsed(timerNow);
     status.ticking = !session.recovery && timing.active;
     const activeSlots = session.recovery
       ? []
@@ -1055,8 +1055,9 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     status.phase = phase;
     status.theme = colors;
     status.still = reducedMotion();
-    status.elapsed = session.recovery ? undefined : timing.runElapsed(performance.now());
-    status.ticking = !session.recovery && timing.active;
+    status.elapsed = session.recovery
+      ? undefined
+      : (timing.runElapsed(performance.now()) ?? (settled ? timing.committedElapsed : undefined));
     const tokens =
       measured && measured.model === ref?.modelId && measured.provider === ref.provider
         ? measured.tokens
