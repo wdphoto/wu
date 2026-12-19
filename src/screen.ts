@@ -555,6 +555,8 @@ export class Footer extends Text {
   }
   important: string[] = [];
   details: string[] = [];
+  usage = "";
+  tool = "";
   location = "";
   radius = "";
   phase: LightPhase = "idle";
@@ -562,7 +564,6 @@ export class Footer extends Text {
   still = false;
   meter = new Tokometer();
   light = new StatusLight();
-  elapsed?: string;
   ticking = false;
 
   nextDelay(now = performance.now()) {
@@ -575,6 +576,89 @@ export class Footer extends Text {
       (delay): delay is number => delay !== undefined,
     );
     return delays.length ? Math.min(...delays) : undefined;
+  }
+
+  private fitSides(left: string, rightPlain: string, rightStyled: string, space: number) {
+    if (!left && !rightPlain) return "";
+    if (!left) {
+      return (
+        " ".repeat(Math.max(0, space - visibleWidth(rightPlain))) +
+        truncateToWidth(rightStyled, space, "…")
+      );
+    }
+    if (!rightPlain) return truncateToWidth(left, space, "…");
+    const leftWidth = visibleWidth(left);
+    const rightWidth = visibleWidth(rightPlain);
+    if (leftWidth + rightWidth + 1 <= space)
+      return left + " ".repeat(space - leftWidth - rightWidth) + rightStyled;
+    const room = space - leftWidth - 1;
+    if (room > 0) return left + " " + truncateToWidth(rightStyled, room, "…");
+    return truncateToWidth(rightStyled, space, "…");
+  }
+
+  private infoLine(space: number) {
+    const rightParts = this.details.filter(Boolean);
+    const rightPlain = rightParts.join(" | ");
+    const rightStyled = rightParts.join(dim(" | "));
+    if (!rightPlain)
+      return truncateToWidth(this.usage + (this.radius ? "  " + this.radius : ""), space, "…");
+    if (this.usage && this.radius) {
+      const full = this.usage + "  " + this.radius;
+      if (visibleWidth(full) + visibleWidth(rightPlain) + 1 <= space)
+        return this.fitSides(full, rightPlain, rightStyled, space);
+      if (visibleWidth(this.usage) + visibleWidth(rightPlain) + 1 <= space)
+        return this.fitSides(this.usage, rightPlain, rightStyled, space);
+    }
+    return this.fitSides(
+      [this.usage, this.radius].filter(Boolean).join("  "),
+      rightPlain,
+      rightStyled,
+      space,
+    );
+  }
+
+  private compactLine(space: number, meter: string, light: string, alerts: string) {
+    if (alerts) return light + " " + dim(alerts);
+    const parts = [this.usage, ...this.details.filter(Boolean)].filter(Boolean);
+    const styled = truncateToWidth(parts.join(dim(" | ")), space, "…");
+    const gap = space - visibleWidth(styled);
+    const left = visibleWidth(meter) < gap ? meter : gap > 1 ? light : "";
+    return left + " ".repeat(Math.max(0, gap - visibleWidth(left))) + styled;
+  }
+
+  private statusLine(
+    space: number,
+    light: string,
+    numbers: string,
+    alerts: string,
+    sampledLevel: number,
+  ) {
+    const meter = light + " " + dim(numbers);
+    const numbersWidth = visibleWidth(numbers);
+    const toolPlain = clean(this.tool).replace(/\s+/g, " ").trim();
+    const paintTool = (plain: string) =>
+      this.light.paint(plain, this.phase, Math.max(0.55, sampledLevel), {
+        theme: this.theme,
+        reduced: this.still,
+      });
+    const leftWidth = 1 + 1 + numbersWidth;
+    if (alerts) {
+      const base = meter + dim(" · " + alerts);
+      const baseWidth = leftWidth + 3 + visibleWidth(alerts);
+      if (toolPlain && baseWidth + 2 + 4 <= space) {
+        const room = space - baseWidth - 2;
+        const shown = truncateToWidth(toolPlain, room, "…");
+        const gap = Math.max(1, space - baseWidth - visibleWidth(shown));
+        return base + " ".repeat(gap) + paintTool(shown);
+      }
+      return base;
+    }
+    if (!toolPlain) return meter;
+    const room = space - leftWidth - 2;
+    if (room < 3) return meter;
+    const shown = truncateToWidth(toolPlain, room, "…");
+    const gap = Math.max(1, space - leftWidth - visibleWidth(shown));
+    return meter + " ".repeat(gap) + paintTool(shown);
   }
 
   override render(width: number, compact = false) {
@@ -590,43 +674,20 @@ export class Footer extends Text {
           : "…" + sliceByColumn(path, length - space + 1, space - 1, true);
     const now = performance.now();
     const { speed, peak } = this.meter.read(now);
-    const light = this.light.sample(this.phase, speed, now, {
+    const sampled = this.light.sample(this.phase, speed, now, {
       theme: this.theme,
       reduced: this.still,
-    }).text;
-    const meter =
-      light +
-      dim(" " + speed + "/" + peak + "↑ t/s") +
-      (this.elapsed ? dim(" " + this.elapsed) : "");
-    const prefix = meter + (this.radius ? "  " + this.radius : "");
-    const details = truncateToWidth(this.details.filter(Boolean).join(dim(" | ")), space);
+    });
+    const light = sampled.text;
+    const numbers = speed + "/" + peak;
+    const meter = light + " " + dim(numbers);
     if (compact) {
-      if (alerts) {
-        // Keep the activity light visible even when alerts take the row.
-        this.setText(light + " " + dim(alerts));
-      } else {
-        const gap = space - visibleWidth(details);
-        const left = visibleWidth(meter) < gap ? meter : gap > 1 ? light : "";
-        this.setText(left + " ".repeat(Math.max(0, gap - visibleWidth(left))) + details);
-      }
+      this.setText(this.compactLine(space, meter, light, alerts));
       return super.render(width);
     }
-    let activity = truncateToWidth(prefix, space);
-    if (alerts) {
-      const separator = " · ";
-      const alertWidth = visibleWidth(alerts);
-      const separatorWidth = visibleWidth(separator);
-      const room = space - alertWidth - separatorWidth;
-      if (alertWidth <= space && room >= visibleWidth(light)) {
-        const fitted = truncateToWidth(prefix, room);
-        activity = fitted ? fitted + separator + alerts : alerts;
-      } else {
-        // The alert does not fit beside the meter: keep the light and let
-        // Text wrap the intact alert instead of hiding the only activity cue.
-        activity = light + " " + alerts;
-      }
-    }
-    this.setText([location ? dim(location) : "", activity, details].filter(Boolean).join("\n"));
+    const info = this.infoLine(space);
+    const status = this.statusLine(space, light, numbers, alerts, sampled.level);
+    this.setText([location ? dim(location) : "", info, status].filter(Boolean).join("\n"));
     return super.render(width);
   }
 }
@@ -930,9 +991,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     scrollbarTrackStyle: dim,
     scrollbarThumbStyle: accent,
   });
-  const syncStatus = (now: number) => {
-    const running = timing.runElapsed(now);
-    if (running !== undefined) status.elapsed = session.recovery ? undefined : running;
+  const syncStatus = () => {
     status.ticking = !session.recovery && timing.active;
   };
   const dock = new BottomDock(editor, status, terminal, syncStatus);
@@ -1200,9 +1259,6 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     status.phase = phase;
     status.theme = colors;
     status.still = reducedMotion();
-    status.elapsed = session.recovery
-      ? undefined
-      : (timing.runElapsed(performance.now()) ?? (settled ? timing.committedElapsed : undefined));
     const tokens =
       measured && measured.model === ref?.modelId && measured.provider === ref.provider
         ? measured.tokens
@@ -1251,11 +1307,29 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       session.warning,
     ].filter((part): part is string => typeof part === "string" && part.length > 0);
     status.radius = usage;
+    status.usage = pressure;
     status.details = [
-      model && ref ? clean(modelAbbreviation(ref.modelId)) : "",
+      model && ref ? clean(ref.provider + "/" + modelAbbreviation(ref.modelId)) : "",
       footerThinkingLabel(agent.thinkingLevel),
-      pressure,
     ];
+    let currentTool = "";
+    for (const slot of activeSlots) {
+      const nested = (state.nestedTools ?? []).filter(
+        (child) =>
+          child.parentTaskId === slot.taskId &&
+          child.status !== "done" &&
+          child.status !== "pending",
+      );
+      const child = nested.at(-1);
+      if (child) {
+        currentTool = [child.name, liveArg(child.arguments, 60)].filter(Boolean).join(" ");
+        break;
+      }
+      const match = byCallId.get(slot.callId);
+      currentTool = match?.row.preview ?? slot.name;
+      break;
+    }
+    status.tool = currentTool;
     ui.requestRender();
     tick();
     return tools.map((row) => ({ key: row.key, type: row.name, count: row.pages?.length ?? 0 }));

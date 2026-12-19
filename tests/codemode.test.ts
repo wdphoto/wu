@@ -459,7 +459,7 @@ await tools.bash({ command: "sleep 5" });`,
     assert.doesNotMatch(text, /@options/);
     assert.match(text, /2 nested/);
     assert.match(text, /…\s+bash\s+\{"command":"sleep 5"\}\s+\d\.\ds/);
-    assert.match(text, /t\/s \d\.\ds/);
+    assert.match(text, /■ 0\/0/);
     await session.abort();
     await turn;
     await session.root.waitForIdle(ctx);

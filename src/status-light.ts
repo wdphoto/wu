@@ -90,11 +90,8 @@ function inkFor(phase: LightPhase): Ink {
   }
 }
 
-function square(theme: Theme, ink: Ink, opacity: number) {
-  if (theme === "terminal") {
-    if (ink === "neutral" || opacity < 0.5) return OFF;
-    return "\x1b[" + TERMINAL_CODES[ink] + "m■\x1b[0m";
-  }
+function tone(theme: Theme, ink: Ink, opacity: number) {
+  if (theme === "terminal") return "\x1b[" + TERMINAL_CODES[ink] + "m";
   const palette = LIGHT_INKS[theme];
   const color = palette[ink];
   const paper = palette.paper;
@@ -104,7 +101,12 @@ function square(theme: Theme, ink: Ink, opacity: number) {
       : color.map((value, index) =>
           Math.round((paper[index] ?? 0) + (value - (paper[index] ?? 0)) * opacity),
         );
-  return "\x1b[38;2;" + mixed.join(";") + "m■\x1b[0m";
+  return "\x1b[38;2;" + mixed.join(";") + "m";
+}
+
+function square(theme: Theme, ink: Ink, opacity: number) {
+  if (theme === "terminal" && (ink === "neutral" || opacity < 0.5)) return OFF;
+  return tone(theme, ink, opacity) + "■\x1b[0m";
 }
 
 function fade(now: number, period: number) {
@@ -132,6 +134,17 @@ export class StatusLight {
   private phase: LightPhase = "idle";
   private streamPhase = 0;
   private lastNow: number | undefined;
+
+  /** Color companion text with the same shade as the light. */
+  paint(
+    text: string,
+    phase: LightPhase,
+    opacity: number,
+    options: { theme: Theme; reduced?: boolean },
+  ) {
+    if (!text) return "";
+    return tone(options.theme, inkFor(phase), opacity) + text + "\x1b[0m";
+  }
 
   /** Sample the light at time `now`. For streaming, phase advances from the
    * previous sample, so arbitrary speed changes cannot add flashes. */
