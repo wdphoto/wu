@@ -661,8 +661,8 @@ export class Footer {
           ? this.usage
           : dim(this.size);
     const baseWidth =
-      1 + 3 + visibleWidth(numbers) + (contextPlain ? 2 + visibleWidth(contextPlain) : 0);
-    const base = light + dim(" · ") + dim(numbers) + (contextPlain ? "  " + contextStyled : "");
+      1 + 1 + visibleWidth(numbers) + (contextPlain ? 3 + visibleWidth(contextPlain) : 0);
+    const base = light + " " + dim(numbers) + (contextPlain ? dim(" · ") + contextStyled : "");
     const toolPlain = clean(this.tool).replace(/\s+/g, " ").trim();
     const toolWidth = visibleWidth(toolPlain);
     const paintTool = (plain: string) =>

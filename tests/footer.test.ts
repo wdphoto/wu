@@ -84,7 +84,7 @@ test("top line puts path left and provider · model · thinking right; dash puts
   assert.match(top[0] ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · Low$/);
   const dash = footer.render(60).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(dash.length, 1);
-  assert.match(dash[0] ?? "", /^■ · 0\/0 {2}7% · 128k$/);
+  assert.match(dash[0] ?? "", /^■ 0\/0 · 7% · 128k$/);
   assert.doesNotMatch(dash.join(" "), /↓|↑|t\/s/);
 
   footer.theme = "dark";
@@ -94,7 +94,7 @@ test("top line puts path left and provider · model · thinking right; dash puts
   footer.radius = "Used 40% ↻15d";
   const raw = footer.render(60);
   const plain = stripVTControlCharacters(raw[0] ?? "").trim();
-  assert.match(plain, /^■ · 0\/0 {2}7% · 128k · bash npm test\s+Used 40% ↻15d$/);
+  assert.match(plain, /^■ 0\/0 · 7% · 128k · bash npm test\s+Used 40% ↻15d$/);
   assert.ok(raw[0]?.includes("38;2;137;180;250m"), "tool call is not colored as the light");
   assert.doesNotMatch(plain, /\d\.\ds/);
 });
@@ -115,10 +115,7 @@ test("alerts stay visible and the quota label drops first at narrow widths", () 
   assert.match(narrow, /40% ↻15d/);
   assert.doesNotMatch(narrow, /Used 40%/);
   const wide = stripVTControlCharacters(footer.render(80)[0] ?? "").trim();
-  assert.match(
-    wide,
-    /^■ · 0\/0 {2}7% · 128k · bash npm test · 1 queued · read-only\s+Used 40% ↻15d$/,
-  );
+  assert.match(wide, /^■ 0\/0 · 7% · 128k · bash npm test · 1 queued · read-only\s+Used 40% ↻15d$/);
 });
 
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {
@@ -230,7 +227,7 @@ for (const width of [40, 60, 100])
     const [path] = top();
     assert.match(path ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · Low$/);
     const [activity] = dash();
-    assert.match(activity ?? "", /^■ · 0\/0 {2}36% · 128k$/);
+    assert.match(activity ?? "", /^■ 0\/0 · 36% · 128k$/);
     const lines = [...top(), ...dash()];
     assert.equal(lines.length, 2);
     status.radius = "Used 40% ↻15d";
@@ -243,7 +240,7 @@ for (const width of [40, 60, 100])
     status.size = "";
     status.radius = "";
     assert.match(top()[0] ?? "", /luna$/);
-    assert.match(dash()[0] ?? "", /^■ · 0\/0$/);
+    assert.match(dash()[0] ?? "", /^■ 0\/0$/);
     status.important = ["1 queued", "read-only"];
     assert.match(dash()[0] ?? "", /1 queued · read-only/);
     const error = "Unable to continue: " + "x".repeat(100);

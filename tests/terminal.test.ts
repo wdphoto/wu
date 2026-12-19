@@ -26,7 +26,7 @@ test("alt-screen sessions show the editor and footer on first paint and resize",
       await expect("0/0");
       assert.ok(output.includes("\x1b[?1049h"));
       assert.ok(output.includes("\x1b[?1000h"));
-      assert.match(stripVTControlCharacters(output), /■ · 0\/0/);
+      assert.match(stripVTControlCharacters(output), /■ 0\/0/);
       tty.resize(40, 12);
       await expect("\x1b[2J");
       await expect("faux-1");
@@ -112,12 +112,12 @@ test("streaming paints a nonzero speed before completion and resets live speed",
       await expect("Streaming.");
       await expect("Finished.");
       for (let i = 0; i < 300; i++) {
-        if (/■ · 0\/[1-9]\d*/.test(stripVTControlCharacters(data))) break;
+        if (/■ 0\/[1-9]\d*/.test(stripVTControlCharacters(data))) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       const plain = stripVTControlCharacters(data);
-      assert.match(plain.split("Finished.")[0] ?? "", /■ · [1-9]\d*\/[1-9]\d*/);
-      assert.match(plain, /■ · 0\/[1-9]\d*/);
+      assert.match(plain.split("Finished.")[0] ?? "", /■ [1-9]\d*\/[1-9]\d*/);
+      assert.match(plain, /■ 0\/[1-9]\d*/);
       assert.ok(!data.includes("\x1b[3J"));
       tty.write("/quit\r");
       await expect(leave);
