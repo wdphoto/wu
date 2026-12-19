@@ -19,6 +19,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 - Wu-owned `$WU_HOME/preferences.json` accepts Pi-style `defaultTools`; `["+codemode"]` adds Durable's codemode tool alongside `read`, `write`, `edit` and `bash`. Scripts run in a QuickJS sandbox and call enabled tools as nested calls through Wu's existing guard and checkout identity. Codemode rows preview the script, count and list nested calls in folded pages, and keep truncated full-output paths visible; read-only sessions ignore `defaultTools` and never register codemode.
 
 ### Changed
+- Codemode folded rows preview the first meaningful script line (skipping `// @options`), summarize nested call outcomes and write/edit mutations with changed paths, and show live nested calls with elapsed timers while a script runs. Expanded pages include the script source, nested calls and errors, retained output and full-output spill paths.
+
 
 - Tool headings stay bounded to one line: long commands preview with an ellipsis, multiline and heredoc commands show the first line plus a line summary, and the exact command is available when opened. Exit codes, failure reasons, truncation, durations and paging hints stay visible at narrow widths, while read/edit/write paths keep their identity and paging hints wrap.
 

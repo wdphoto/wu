@@ -30,6 +30,7 @@ type ToolRow = {
   preview: string;
   meta?: string;
   command?: string;
+  code?: string;
   text: string;
   pages?: string[];
   spill?: string;
@@ -130,12 +131,16 @@ function commandPreview(value: unknown) {
   return head + ` (+${rest} line${rest === 1 ? "" : "s"}${heredoc ? ", heredoc" : ""})`;
 }
 
-function firstCodeLine(code: string) {
+function codemodePreview(code: string) {
+  let fallback = "";
   for (const line of code.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (trimmed) return trimmed;
+    if (!trimmed) continue;
+    fallback ||= trimmed;
+    if (/^\/\/\s*@options\b/.test(trimmed)) continue;
+    return label(trimmed, 80);
   }
-  return "";
+  return label(fallback, 80);
 }
 
 type NestedCallRow = {
@@ -174,6 +179,51 @@ function codemodeCalls(details: unknown): NestedCallRow[] | undefined {
     });
   }
   return calls;
+}
+
+function nestedPath(call: NestedCallRow) {
+  try {
+    const parsed: unknown = JSON.parse(call.args);
+    if (parsed && typeof parsed === "object" && "path" in parsed && typeof parsed.path === "string")
+      return clean(parsed.path);
+  } catch {
+    /* Args are compacted storage, not guaranteed complete JSON. */
+  }
+  return "";
+}
+
+function nestedSummary(calls: NestedCallRow[]) {
+  const ok = calls.filter((call) => call.status === "ok").length;
+  const errors = calls.filter((call) => call.status === "error").length;
+  const cancelled = calls.filter((call) => call.status === "cancelled").length;
+  const running = calls.length - ok - errors - cancelled;
+  const outcomes = [
+    ok && (errors || cancelled || running) ? `✓${ok}` : "",
+    errors ? `✗${errors}` : "",
+    cancelled ? `⊘${cancelled}` : "",
+    running > 0 ? `…${running}` : "",
+  ].filter(Boolean);
+  const parts = [`${calls.length} nested ${calls.length === 1 ? "call" : "calls"}`];
+  if (outcomes.length) parts.push(outcomes.join(" "));
+  const mutations = calls.filter((call) => call.name === "write" || call.name === "edit");
+  if (mutations.length) {
+    const writes = mutations.filter((call) => call.name === "write").length;
+    const edits = mutations.filter((call) => call.name === "edit").length;
+    const kinds = [
+      writes ? `${writes} write${writes === 1 ? "" : "s"}` : "",
+      edits ? `${edits} edit${edits === 1 ? "" : "s"}` : "",
+    ].filter(Boolean);
+    const paths: string[] = [];
+    for (const call of mutations) {
+      const path = nestedPath(call);
+      if (path && !paths.includes(path)) paths.push(path);
+    }
+    const shown = paths.slice(0, 1).map((path) => label(path, 48));
+    const more = paths.length - shown.length;
+    const pathHint = shown.length ? ` (${shown.join("")}${more > 0 ? ` +${more}` : ""})` : "";
+    parts.push(kinds.join(" · ") + pathHint);
+  }
+  return parts.join(" · ");
 }
 
 function nestedCallText(call: NestedCallRow) {
@@ -260,8 +310,7 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
       ? details.diff
       : "";
   const nested = msg.toolName === "codemode" ? codemodeCalls(details) : undefined;
-  if (nested?.length)
-    addMeta(row, `${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`);
+  if (nested?.length) addMeta(row, nestedSummary(nested));
   const content = clean(diff || outputText);
   if (diff) {
     // Pi joins display rows with LF. Other Unicode separators are file content.
@@ -315,8 +364,9 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     .filter((d) => d.code !== "full_output" && d.code !== "exit_code")
     .map((d) => clean(d.message));
   const action = row.name === "bash" && row.command ? "$ " + row.command : "";
+  const script = row.name === "codemode" && row.code ? "Script:\n" + row.code : "";
   row.pages = pages(
-    [action, nested?.length ? nested.map(nestedCallText).join("\n") : "", content, ...notes]
+    [action, nested?.length ? nested.map(nestedCallText).join("\n") : "", script, content, ...notes]
       .filter(Boolean)
       .join("\n"),
   );
@@ -461,10 +511,11 @@ export function rows(view: TranscriptView) {
             : part.name === "bash"
               ? part.arguments?.command
               : (part.arguments?.path ?? part.arguments?.query);
-          const script =
+          const code =
             part.name === "codemode" && typeof part.arguments?.code === "string"
-              ? label(firstCodeLine(part.arguments.code), 80)
-              : "";
+              ? clean(part.arguments.code)
+              : undefined;
+          const script = code === undefined ? "" : codemodePreview(code);
           const command =
             part.name === "bash" && typeof target === "string" ? clean(target) : undefined;
           const display =
@@ -483,6 +534,7 @@ export function rows(view: TranscriptView) {
             preview,
             text: preview,
             ...(command === undefined ? {} : { command }),
+            ...(code === undefined ? {} : { code }),
             ...(executedCalls ? { pending: true } : {}),
           };
           if (executedCalls) tools.set(part.id, { row, name: part.name, target });

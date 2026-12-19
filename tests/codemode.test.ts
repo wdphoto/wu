@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
   fauxAssistantMessage as reply,
@@ -11,6 +12,7 @@ import {
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { defaultToolNames } from "../dist/preferences.js";
 import { live } from "../dist/session.js";
+import { screen } from "../dist/screen.js";
 import { rows } from "../dist/transcript.js";
 import { project } from "../dist/storage.js";
 import { crash, fixture, fauxSession, runCli, withHome, workspace } from "./fixtures.ts";
@@ -120,10 +122,12 @@ text("x".repeat(400));`,
   const { tools } = await transcriptRows(file, cwd);
   const row = tools[0];
   assert.ok(row);
-  assert.match(row.text, /^codemode \/\/ @options/);
+  assert.match(row.text, /^codemode text\("x"\.repeat\(400\)\);/);
+  assert.doesNotMatch(row.text, /@options/);
   assert.match(row.text, /truncated/);
   assert.match(row.spill ?? "", /^Full output: .*\/output\.txt$/);
   const output = row.pages?.join("\n") ?? "";
+  assert.match(output, /Script:\n\/\/ @options: \{"max_output_tokens": 10\}/);
   assert.match(output, /Warning: truncated output/);
   const spillPath = (row.spill ?? "").replace(/^Full output: /, "");
   assert.equal(await readFile(spillPath, "utf8"), "x".repeat(400));
@@ -366,6 +370,103 @@ await tools.bash({ command: "sleep 5" });`,
   assert.match(row.text, /aborted: check for partial effects/);
   const output = row.pages?.join("\n") ?? "";
   assert.match(output, /✓\s+write\s+\{"path":"kept\.txt"/);
+});
+
+test("codemode preview skips @options and surfaces nested errors and mutations", async (t) => {
+  const dir = await workspace(t);
+  const cwd = join(dir, "project");
+  await mkdir(cwd);
+  await writeFile(join(cwd, "a.txt"), "hello");
+  const file = join(dir, "session.sqlite");
+  const { fake, open } = fauxSession(cwd, file);
+  fake.setResponses([
+    reply(
+      call("codemode", {
+        code: `// @options: {"max_output_tokens": 4000}
+const a = await tools.read({ path: "a.txt" });
+try { await tools.read({ path: "missing.txt" }); } catch {}
+await tools.write({ path: "b.txt", content: a.trim() + "!" });
+return a;`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+    reply("Done."),
+  ]);
+  const session = await open(undefined, false, { defaultTools: withCodemode });
+  try {
+    assert.equal(await session.send("run"), "Done.");
+  } finally {
+    await session.close();
+  }
+  const { tools } = await transcriptRows(file, cwd);
+  const row = tools[0];
+  assert.ok(row);
+  assert.match(row.text, /^codemode const a = await tools\.read/);
+  assert.doesNotMatch(row.preview, /@options/);
+  assert.match(row.text, /3 nested calls/);
+  assert.match(row.text, /✓2 ✗1/);
+  assert.match(row.text, /1 write \(b\.txt\)/);
+  assert.equal(row.failed, false);
+  const output = row.pages?.join("\n") ?? "";
+  assert.match(output, /Script:\n\/\/ @options/);
+  assert.match(output, /✗\s+read\s+\{"path":"missing\.txt"\}/);
+});
+
+test("running codemode shows live nested progress and timers with the script intent", {
+  timeout: 10000,
+}, async (t) => {
+  const dir = await workspace(t);
+  const cwd = join(dir, "project");
+  await mkdir(cwd);
+  await writeFile(join(cwd, "a.txt"), "hello");
+  const file = join(dir, "session.sqlite");
+  const { fake, open } = fauxSession(cwd, file);
+  fake.setResponses([
+    reply(
+      call("codemode", {
+        code: `// @options: {"timeout_ms": 5000}
+await tools.read({ path: "a.txt" });
+await tools.bash({ command: "sleep 5" });`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+    reply("Done."),
+  ]);
+  const session = await open(undefined, false, { defaultTools: withCodemode });
+  const panel = screen(session, (error) => {
+    throw error;
+  });
+  try {
+    panel.ui.requestRender = () => {};
+    Object.defineProperty(panel.ui.terminal, "rows", { value: 18 });
+    const transcript = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    );
+    let snapshot: Parameters<typeof panel.render>[0] | undefined;
+    session.watch.start(async (call) => {
+      if (call.kind !== "value") return;
+      const view = transcript.merge(call.value);
+      const nested = live(view).nestedTools ?? [];
+      if (nested.some((slot) => slot.name === "bash" && slot.status === "running")) snapshot = view;
+    });
+    const turn = session.send("run").catch((error: unknown) => error);
+    for (let i = 0; i < 200 && !snapshot; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(snapshot, "nested bash never entered running state");
+    panel.render(snapshot, "", false, new Set(), new Map(), "terminal");
+    const text = stripVTControlCharacters(panel.ui.render(60).join("\n"));
+    assert.match(text, /■.*codemode await tools\.read/);
+    assert.doesNotMatch(text, /@options/);
+    assert.match(text, /2 nested/);
+    assert.match(text, /…\s+bash\s+\{"command":"sleep 5"\}\s+\d\.\ds/);
+    assert.match(text, /t\/s \d\.\ds/);
+    await session.abort();
+    await turn;
+    await session.root.waitForIdle(ctx);
+  } finally {
+    panel.dispose();
+    await session.close();
+  }
 });
 
 test("empty defaultTools disables built-in tools", async (t) => {

@@ -27,7 +27,7 @@ import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { paintLine, type Theme } from "./theme.js";
 import { StatusLight, reducedMotion, type LightPhase } from "./status-light.js";
-import { formatDuration, WorkTimer } from "./timing.js";
+import { formatDuration, formatElapsed, WorkTimer } from "./timing.js";
 import { rows, clean } from "./transcript.js";
 
 // /earlier can attach a previously orphaned result to its call. Move the
@@ -404,7 +404,25 @@ class LiveRows implements Component {
     const lines: string[] = [];
     for (const entry of this.entries) {
       const elapsed = this.timing.toolElapsed(entry.slot.callId, now);
-      const parent = `${light} ${this.color(entry.text)}${elapsed ? "  " + dim(elapsed) : ""}`;
+      const nestedCount = entry.nested.length;
+      const nestedErrors = entry.nested.filter((slot) => slot.summary?.isError === true).length;
+      const nestedMeta = nestedCount
+        ? `${nestedCount} nested${nestedErrors ? ` · ✗${nestedErrors}` : ""}`
+        : "";
+      const metaText = [nestedMeta, elapsed].filter(Boolean).join("  ");
+      const available = Math.max(1, width - 1);
+      const lightPrefix = light + " ";
+      const metaWidth = visibleWidth(metaText);
+      const room = Math.max(
+        1,
+        available - visibleWidth(lightPrefix) - (metaText ? metaWidth + 2 : 0),
+      );
+      const preview =
+        visibleWidth(lightPrefix) + visibleWidth(entry.text) + (metaText ? metaWidth + 2 : 0) <=
+        available
+          ? entry.text
+          : truncateToWidth(entry.text, room, "…");
+      const parent = lightPrefix + this.color(preview) + (metaText ? "  " + dim(metaText) : "");
       lines.push(truncateToWidth(" " + parent, width));
       const active = entry.nested.filter(
         (slot) => slot.status !== "done" || slot.summary?.isError === true,
@@ -418,10 +436,22 @@ class LiveRows implements Component {
             ? formatDuration(summary.durationMs)
             : (this.timing.toolElapsed(slot.callId, now) ?? "");
         const args = liveArg(slot.arguments);
-        const error = summary?.error ? "  " + clean(summary.error).replace(/\s+/g, " ") : "";
-        const row = [icon, slot.name, args, time].filter(Boolean).join(" ") + error;
-        const styled = summary?.isError ? red(row) : dim(row);
-        lines.push(truncateToWidth("    " + styled, width));
+        const rawError = summary?.error ? clean(summary.error).replace(/\s+/g, " ").trim() : "";
+        const error =
+          rawError.length > 80
+            ? rawError.slice(0, 79).replace(/[\ud800-\udbff]$/, "") + "…"
+            : rawError;
+        const base = [icon, slot.name].join(" ");
+        const tail = [time, error].filter(Boolean).join("  ");
+        const indent = "    ";
+        const roomForArgs = Math.max(
+          0,
+          width - visibleWidth(indent) - visibleWidth(base) - (tail ? visibleWidth(tail) + 2 : 0),
+        );
+        const fittedArgs = args ? truncateToWidth(args, roomForArgs, "…") : "";
+        const row = [base, fittedArgs, tail].filter(Boolean).join(" ");
+        const styled = summary?.isError ? red(row) : summary ? dim(row) : accent(row);
+        lines.push(truncateToWidth(indent + styled, width));
       }
       if (active.length > shown.length)
         lines.push(
@@ -902,9 +932,13 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       const page = count - (offsets.get(row.key) ?? 0);
       const more = count > 1 ? "page " + page + "/" + count + " · /more " + index : "";
       const duration =
-        row.durationMs !== undefined && row.durationMs >= 1000
-          ? formatDuration(row.durationMs)
-          : "";
+        row.durationMs === undefined
+          ? ""
+          : row.name === "codemode"
+            ? formatElapsed(row.durationMs)
+            : row.durationMs >= 1000
+              ? formatDuration(row.durationMs)
+              : "";
       const meta = [row.meta, duration, more].filter(Boolean).join("  ");
       const prefix = (open ? "⌄ " : "› ") + index + "  ";
       const heading = new ToolHeading(
