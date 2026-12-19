@@ -117,11 +117,10 @@ test("the live row replaces a pending call and committed rows keep long duration
       };
       panel.render(liveView, "", new Set(), new Map(), "terminal");
       const live = stripVTControlCharacters(panel.ui.render(60).join("\n"));
-      assert.equal((live.match(/bash echo hi/g) ?? []).length, 2);
+      assert.equal((live.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(live, /■ /);
       assert.match(live, /\d\.\ds/);
-      assert.match(live, /■ 0\/0 +bash echo hi/);
-      assert.doesNotMatch(live, /↑|t\/s/);
+      assert.match(live, /t\/s 0\.\ds/);
 
       const result = view.items.find(
         (item) => item.kind === "entry" && item.entry.kind === "pi.tool-result",
@@ -134,7 +133,7 @@ test("the live row replaces a pending call and committed rows keep long duration
       const committed = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.match(committed, /1\s+bash echo hi.*1\.6s/);
       assert.equal((committed.match(/bash echo hi/g) ?? []).length, 1);
-      assert.match(committed, /■ 0\/0/);
+      assert.match(committed, /0\/0↑ t\/s/);
     } finally {
       panel.dispose();
     }
@@ -143,7 +142,7 @@ test("the live row replaces a pending call and committed rows keep long duration
   }
 });
 
-test("a streamed answer finalizes once without a footer counter", async (t) => {
+test("a streamed answer finalizes once and keeps the committed turn time", async (t) => {
   const { fake, open } = await fixture(t);
   fake.setResponses([reply("Hello from the stream.")]);
   const first = await open();
@@ -199,8 +198,7 @@ test("a streamed answer finalizes once without a footer counter", async (t) => {
       panel.render(view, "", new Set(), new Map(), "terminal");
       const committedText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((committedText.match(/Hello from the stream\./g) ?? []).length, 1);
-      assert.match(committedText, /■ 0\/0/);
-      assert.doesNotMatch(committedText, /↑|t\/s/);
+      assert.match(committedText, /t\/s \d\.\ds/);
     } finally {
       panel.dispose();
     }
@@ -209,7 +207,7 @@ test("a streamed answer finalizes once without a footer counter", async (t) => {
   }
 });
 
-test("a running tool shows a live row and footer tool name, then commits once", {
+test("a running tool shows a live row and footer elapsed time, then commits once", {
   timeout: 10000,
 }, async (t) => {
   const cwd = await workspace(t);
@@ -223,13 +221,12 @@ test("a running tool shows a live row and footer tool name, then commits once", 
     tty.write("run\r");
     await expect("bash touch started; sleep 15");
     for (let i = 0; i < 100; i++) {
-      if (/\d\.\ds/.test(stripVTControlCharacters(data))) break;
+      if (/t\/s \d\.\ds/.test(stripVTControlCharacters(data))) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     const live = stripVTControlCharacters(data);
-    assert.match(live, /■[^\n]*bash touch started; sleep 15.*\d\.\ds/);
-    assert.match(live, /■ 0\/0\s+bash touch started; sleep 15/);
-    assert.doesNotMatch(live, /↑|t\/s/);
+    assert.match(live, /■[^\n]*bash touch started; sleep 15/);
+    assert.match(live, /t\/s \d\.\ds/);
     tty.write("\x1b");
     await expect("check for partial effects");
     tty.write("/quit\r");
