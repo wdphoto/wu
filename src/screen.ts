@@ -912,7 +912,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     body.clear();
     const state = live(view);
     const timerNow = performance.now();
-    timing.observe(state, timerNow);
+    timing.observe(session.recovery ? {} : state, timerNow);
     status.ticking = !session.recovery && timing.active;
     const activeSlots = session.recovery
       ? []
