@@ -334,13 +334,13 @@ export async function loadRadiusUsage(
 }
 
 export function formatRadiusFooter(result: RadiusUsageResult, now = Date.now()): string {
-  if (result.plan === "none" || !result.allowance) return "[RAD] no plan";
+  if (result.plan === "none" || !result.allowance) return "no plan";
   const allowance = result.allowance;
-  if (allowance.resetAt <= now) return "[RAD] expired";
+  if (allowance.resetAt <= now) return "expired";
   const stale = now - result.observedAt > RADIUS_USAGE_STALE_MS ? "~" : "";
-  const percent = String(Math.round(allowance.percent)).padStart(2, "0");
+  const percent = String(Math.round(allowance.percent));
   const days = Math.max(1, Math.ceil((allowance.resetAt - now) / 86_400_000));
-  return `Used ${stale}${percent}% ↻${String(days).padStart(2, "0")}d`;
+  return `${stale}${percent}% ↻${days}d`;
 }
 
 export function radiusUsageDetails(result: RadiusUsageResult, now = Date.now()): string {

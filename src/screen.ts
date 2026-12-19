@@ -700,6 +700,7 @@ export class Footer {
     if (compact && alerts) {
       dash = padLine(truncateToWidth(light + " " + alerts, space, "…"), width);
     } else {
+      const operation = clean(this.tool).replace(/\s+/g, " ").trim();
       const contextPlain =
         this.usage && this.size ? this.usage + " · " + this.size : this.usage || this.size;
       const contextStyled =
@@ -708,9 +709,14 @@ export class Footer {
           : this.usage
             ? this.usage
             : dim(this.size);
-      const baseWidth =
+      const stats = light + " " + dim(numbers) + (contextPlain ? dim(" · ") + contextStyled : "");
+      const statsWidth =
         1 + 1 + visibleWidth(numbers) + (contextPlain ? 3 + visibleWidth(contextPlain) : 0);
-      const base = light + " " + dim(numbers) + (contextPlain ? dim(" · ") + contextStyled : "");
+      const operationShown = operation
+        ? this.light.paint(operation, this.phase, 1, { theme: this.theme, reduced: this.still })
+        : "";
+      const base = operation ? stats + dim(" · ") + operationShown : stats;
+      const baseWidth = statsWidth + (operation ? 3 + visibleWidth(operation) : 0);
       const alertWidth = visibleWidth(alerts);
       const wantedWidth = baseWidth + (alerts ? 3 + alertWidth : 0);
       const quotaFull = clean(this.radius).replace(/\s+/g, " ").trim();
@@ -726,11 +732,9 @@ export class Footer {
       const leftMax = Math.max(0, space - (quota ? quotaWidth + 1 : 0));
       let left: string;
       if (alerts) {
-        if (baseWidth + 3 + alertWidth <= leftMax) {
-          left = base + dim(" · ") + alerts;
-        } else {
-          left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
-        }
+        if (baseWidth + 3 + alertWidth <= leftMax) left = base + dim(" · ") + alerts;
+        else if (statsWidth + 3 + alertWidth <= leftMax) left = stats + dim(" · ") + alerts;
+        else left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
       } else {
         left = leftMax > 0 ? truncateToWidth(base, leftMax, "…") : "";
       }
@@ -741,35 +745,15 @@ export class Footer {
       dash = padLine(left + " ".repeat(gap) + quota, width);
     }
 
-    const operation = clean(this.tool).replace(/\s+/g, " ").trim();
     const age = now - this.statusAt;
     const noteVisible = Boolean(this.statusText) && age < STATUS_NOTE_TOTAL_MS;
-    let status = "";
-    if (!noteVisible) {
-      const op = operation ? truncateToWidth(operation, space, "…") : "";
-      status = op
-        ? this.light.paint(op, this.phase, 1, { theme: this.theme, reduced: this.still })
-        : "";
-    } else if (!operation) {
-      const shown = truncateToWidth(this.statusText, space, "…");
-      status = paintAccent(shown, statusNoteOpacity(age, this.still), this.theme);
-    } else {
-      const reserve = Math.min(4, Math.max(1, space - 2));
-      const op = truncateToWidth(operation, Math.max(1, space - 2 - reserve), "…");
-      const noteRoom = space - visibleWidth(op) - 2;
-      if (noteRoom >= 4) {
-        const shown = truncateToWidth(this.statusText, noteRoom, "…");
-        status =
-          this.light.paint(op, this.phase, 1, { theme: this.theme, reduced: this.still }) +
-          "  " +
-          paintAccent(shown, statusNoteOpacity(age, this.still), this.theme);
-      } else {
-        status = this.light.paint(truncateToWidth(operation, space, "…"), this.phase, 1, {
-          theme: this.theme,
-          reduced: this.still,
-        });
-      }
-    }
+    const status = noteVisible
+      ? paintAccent(
+          truncateToWidth(this.statusText, space, "…"),
+          statusNoteOpacity(age, this.still),
+          this.theme,
+        )
+      : "";
     return [dash, padLine(status, width)];
   }
 }

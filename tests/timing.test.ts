@@ -120,7 +120,7 @@ test("the live row replaces a pending call and committed rows keep long duration
       assert.equal((live.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(live, /■ /);
       assert.match(live, /\d\.\ds/);
-      assert.match(live, /■ 0\/0[\s\S]*\n\s*bash\s*$/);
+      assert.match(live, /■ 0\/0[\s\S]* · bash\s*\n\s*$/);
       assert.doesNotMatch(live, /↑|t\/s/);
 
       const result = view.items.find(

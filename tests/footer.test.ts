@@ -102,9 +102,9 @@ test("top line puts path left and model right; dash stats + quota sit over the s
   const raw = footer.render(60);
   assert.equal(raw.length, 2);
   const [row1, row2] = raw.map((line) => stripVTControlCharacters(line).trim());
-  assert.match(row1 ?? "", /^■ 0\/0 · 7% · 128k\s+Used 40% ↻15d$/);
-  assert.match(row2 ?? "", /^bash npm test {2}Thinking set: high · radius\/luna$/);
-  assert.ok(raw[1]?.includes("38;2;137;180;250m"), "status is not painted solid in the light ink");
+  assert.match(row1 ?? "", /^■ 0\/0 · 7% · 128k · bash npm test\s+Used 40% ↻15d$/);
+  assert.match(row2 ?? "", /^Thinking set: high · radius\/luna$/);
+  assert.ok(raw[0]?.includes("38;2;137;180;250m"), "tool is not painted solid in the light ink");
   assert.ok(raw[1]?.includes("38;2;255;221;51m"), "status output is not painted in accent");
   assert.doesNotMatch(row2 ?? "", /\d\.\ds/);
 });
@@ -126,11 +126,13 @@ test("status output pulses for two seconds, holds for one, then fades in 400ms",
   footer.setStatus("Thinking set: high · radius/luna", performance.now() - 3400);
   const faded = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(faded.length, 2);
-  assert.equal(faded[1], "bash npm test");
+  assert.equal(faded[0], "■ 0/0 · bash npm test");
+  assert.equal(faded[1], "");
   footer.tool = "";
   footer.phase = "idle";
   const empty = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(empty.length, 2);
+  assert.equal(empty[0], "■ 0/0");
   assert.equal(empty[1], "");
 });
 test("alerts stay visible and the quota label drops first at narrow widths", () => {
@@ -148,10 +150,13 @@ test("alerts stay visible and the quota label drops first at narrow widths", () 
   assert.match(narrow[0] ?? "", /1 queued · read-only/);
   assert.match(narrow[0] ?? "", /40% ↻15d/);
   assert.doesNotMatch(narrow[0] ?? "", /Used 40%/);
-  assert.equal(narrow[1], "bash npm test");
+  assert.equal(narrow[1], "");
   const wide = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
-  assert.match(wide[0] ?? "", /^■ 0\/0 · 7% · 128k · 1 queued · read-only\s+Used 40% ↻15d$/);
-  assert.equal(wide[1], "bash npm test");
+  assert.match(
+    wide[0] ?? "",
+    /^■ 0\/0 · 7% · 128k · bash npm test · 1 queued · read-only\s+Used 40% ↻15d$/,
+  );
+  assert.equal(wide[1], "");
 });
 
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {

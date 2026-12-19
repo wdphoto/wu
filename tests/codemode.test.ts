@@ -464,8 +464,8 @@ await tools.bash({ command: "sleep 5" });`,
       .split("\n")
       .slice(-2)
       .map((line) => line.trim());
-    assert.match(footer[0] ?? "", /^■ 0\/0/);
-    assert.equal(footer[1], "bash");
+    assert.match(footer[0] ?? "", /^■ 0\/0.* · bash$/);
+    assert.equal(footer[1], "");
     assert.doesNotMatch(footer.join("\n"), /sleep 5/);
     assert.doesNotMatch(text, /↑|t\/s/);
     await session.abort();

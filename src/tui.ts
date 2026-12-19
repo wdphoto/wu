@@ -370,9 +370,9 @@ async function edit(
   }
   function radiusFooterChip() {
     if (!activeRadius()) return "";
-    if (radiusUsage.loading) return "[RAD] loading…";
-    if (radiusUsage.error) return "[RAD] unavailable";
-    if (!radiusUsage.value) return "[RAD] pending";
+    if (radiusUsage.loading) return "loading…";
+    if (radiusUsage.error) return "unavailable";
+    if (!radiusUsage.value) return "pending";
     return formatRadiusFooter(radiusUsage.value, Date.now());
   }
   function radiusUsageStatusNote() {
