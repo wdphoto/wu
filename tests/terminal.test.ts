@@ -5,47 +5,37 @@ import test from "node:test";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { cli, workspace, fauxSession } from "./fixtures.ts";
-import { assertAnchored, runTerminal } from "./terminal.ts";
+import { runTerminal } from "./terminal.ts";
 
 // Pi enables bracketed paste on entry and restores the terminal on exit. These
 // boundaries distinguish a new session from a redraw of the old one.
 const enter = "\x1b[?2004h";
 const leave = "\x1b[?2004l";
 
-test("empty sessions anchor the editor and footer on first paint and resize", async (t) => {
+test("alt-screen sessions show the editor and footer on first paint and resize", async (t) => {
   await runTerminal(
     await workspace(t),
     join(import.meta.dirname, "interactive.ts"),
     {},
     async (tty, expect) => {
-      // Pi writes full frames top to bottom on startup and dimension changes.
       let output = "";
       tty.onData((chunk) => {
         output += chunk;
       });
-      async function frame(height: number) {
-        await expect("faux-1");
-        const beforeFooter = output.slice(0, output.indexOf("faux-1"));
-        const lines = stripVTControlCharacters(beforeFooter).split("\n");
-        assert.equal(lines.length, height);
-        assert.match(lines.at(-4) ?? "", /──/);
-        assert.match(lines.at(-3) ?? "", /\//);
-        assert.match(lines.at(-2) ?? "", /■ 0\/0↑ t\/s/);
-        return lines;
-      }
-      await frame(30);
+      await expect("faux-1");
+      assert.ok(output.includes("\x1b[?1049h"));
+      assert.ok(output.includes("\x1b[?1000h"));
+      assert.match(stripVTControlCharacters(output), /0\/0↑ t\/s/);
+      tty.resize(40, 12);
+      await expect("\x1b[2J");
+      await expect("faux-1");
       tty.write("/m");
       await expect("Choose model");
-      for (const height of [12, 24]) {
-        output = "";
-        tty.resize(40, height);
-        await expect("\x1b[2J");
-        const lines = await frame(height);
-        assert.match(lines.at(-5) ?? "", /\/m/);
-        assert.match(lines.slice(0, -6).join("\n"), /Choose model/);
-      }
-      tty.write("\x15");
-      tty.write("/quit\r");
+      tty.resize(40, 16);
+      await expect("\x1b[2J");
+      await expect("Choose model");
+      await expect("faux-1");
+      tty.write("\x15/quit\r");
       await expect(leave);
     },
   );
@@ -134,38 +124,30 @@ test("streaming paints a nonzero speed before completion and resets live speed",
   );
 });
 
-test("undo after dismissing help keeps the caret and footer anchored", async (t) => {
+test("help, pasted drafts and undo stay usable in a short alt-screen pane", async (t) => {
   await runTerminal(
     await workspace(t),
     join(import.meta.dirname, "interactive.ts"),
     {},
     async (tty, expect) => {
       await expect("faux-1");
-      tty.resize(36, 10);
+      tty.resize(60, 20);
       await expect("\x1b[2J");
-      await expect("faux-1");
       tty.write("/help\r");
-      await expect("/earlier");
-      await expect("faux-1");
+      await expect("Ctrl+O");
       tty.write("\x1b[200~one\ntwo\nthree\nfour\nfive\x1b[201~");
       await expect("five");
-      await expect("\x1b[2A\x1b[5G");
-      let output = "";
-      tty.onData((chunk) => {
-        output += chunk;
-      });
-      tty.write("\x1b");
-      await expect("\x1b[5G");
+      tty.resize(61, 20);
+      await expect("\x1b[2J");
+      await expect("faux-1");
       tty.write("\x1f");
-      await expect("\x1b[1G");
-      assertAnchored(output, 10);
-      tty.write("/quit\r");
+      tty.write("\x15/quit\r");
       await expect(leave);
     },
   );
 });
 
-test("dismissing a menu over overflowing help keeps the caret and footer anchored", async (t) => {
+test("dismissing a menu over long help keeps the draft and dock usable", async (t) => {
   await runTerminal(
     await workspace(t),
     join(import.meta.dirname, "interactive.ts"),
@@ -173,34 +155,14 @@ test("dismissing a menu over overflowing help keeps the caret and footer anchore
     async (tty, expect) => {
       await expect("faux-1");
       tty.write("/help\r");
-      await expect("/earlier");
-      tty.resize(40, 8);
-      await expect("\x1b[2J");
-      await expect("faux-1");
-      await expect("\x1b[2A\x1b[1G");
-      let output = "";
-      tty.onData((chunk) => {
-        output += chunk;
-      });
+      await expect("Ctrl+O");
       tty.write("/");
       await expect("Explain context");
-      await expect("\x1b[2G");
       tty.write("\x1b");
-      await expect("\x1b[2G");
-      assertAnchored(output, 8);
-      // Escape again to dismiss help itself. Its first rows have already
-      // scrolled off screen, so deleting them would clear terminal history.
-      output = "";
-      tty.write("\x1b");
-      await expect("\x1b[2G");
       tty.write("x");
-      await expect("\x1b[3G");
-      assertAnchored(output, 8);
-      output = "";
+      await expect("x");
       tty.write("\x15/usage\r");
       await expect("Usage unavailable");
-      await expect("\x1b[1G");
-      assertAnchored(output, 8);
       tty.write("/quit\r");
       await expect(leave);
     },

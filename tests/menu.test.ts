@@ -24,7 +24,7 @@ test("command menu filters, completes without submitting, and tolerates a narrow
     tty.write("zz");
     await expect("/mzz");
     tty.write("\r");
-    await expect("/new");
+    await expect("/quit");
     tty.write("/qu");
     await expect("Exit Wu");
     tty.write("\r");

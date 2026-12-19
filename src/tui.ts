@@ -255,10 +255,9 @@ async function edit(
   let note: string | { kind: "context" } = session.notice ?? "";
   if (options.reloaded)
     note = [note, "Wu reloaded · " + manifest.version].filter(Boolean).join("\n");
-  let expandAll = false;
   let showThinking = false;
   let colors = loadTheme();
-  const toggled = new Set<string>();
+  const expandedTypes = new Set<string>();
   const running = new Set<Promise<void>>();
   const {
     ui,
@@ -443,12 +442,16 @@ async function edit(
       tools = paint(
         view,
         note,
-        expandAll,
-        toggled,
+        expandedTypes,
         offsets,
         colors,
         showThinking,
         radiusFooterChip(),
+        (type) => {
+          if (expandedTypes.has(type)) expandedTypes.delete(type);
+          else expandedTypes.add(type);
+          render();
+        },
       );
     } catch (error) {
       exit.reject(error);
@@ -959,12 +962,12 @@ async function edit(
       const tool = tools[index - 1];
       if (!tool || tool.count < 2) throw Error("Use /more N with a paged tool.");
       offsets.set(tool.key, ((offsets.get(tool.key) ?? 0) + 1) % tool.count);
-      if (expandAll) toggled.delete(tool.key);
-      else toggled.add(tool.key);
+      expandedTypes.add(tool.type);
     } else if (cmd === "/fold") {
       const tool = tools[positiveIndex(arg ?? "") - 1];
       if (!tool) throw Error("Use /fold N with a displayed tool number.");
-      if (!toggled.delete(tool.key)) toggled.add(tool.key);
+      if (expandedTypes.has(tool.type)) expandedTypes.delete(tool.type);
+      else expandedTypes.add(tool.type);
     } else if (cmd === "/restore") {
       const index = positiveIndex(arg ?? "");
       const item = withdrawn(view).find((prompt) => prompt.seq === index);
@@ -1126,8 +1129,12 @@ async function edit(
     }
     if (matchesKey(data, "escape") && editor.menu) return;
     if (matchesKey(data, "ctrl+o")) {
-      expandAll = !expandAll;
-      toggled.clear();
+      const types = new Set(tools.map((tool) => tool.type));
+      if (types.size && [...types].every((type) => expandedTypes.has(type))) {
+        for (const type of types) expandedTypes.delete(type);
+      } else {
+        for (const type of types) expandedTypes.add(type);
+      }
       render();
     } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       if (session.recovery && matchesKey(data, "ctrl+c")) {
@@ -1146,6 +1153,7 @@ async function edit(
     return { consume: true };
   });
   const previous = getKeybindings();
+  let outcome: Exit | undefined;
   try {
     setKeybindings(
       new KeybindingsManager(TUI_KEYBINDINGS, {
@@ -1179,7 +1187,8 @@ async function edit(
       if (!stopped) ensureRadiusUsage();
     }, 30_000);
     radiusTimer.unref?.();
-    return await exit.promise;
+    outcome = await exit.promise;
+    return outcome;
   } finally {
     setKeybindings(previous);
     stopped = true;
@@ -1188,6 +1197,6 @@ async function edit(
     editorAbort?.abort();
     if (editorWork) await editorWork.catch(() => {});
     dispose();
-    ui.stop();
+    ui.stop(outcome && outcome !== "quit" ? { preserveScreen: true } : undefined);
   }
 }

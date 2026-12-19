@@ -122,7 +122,7 @@ test("footer outcome: aborted standalone compaction stops, and a later reply fin
     ).merge(session.watch.value);
     const render = (liveDoc: JsonObject, note = "") => {
       const view = { ...base, docs: { ...base.docs, "pi.live": liveDoc } };
-      panel.render(view, note, false, new Set(), new Map(), "light");
+      panel.render(view, note, new Set(), new Map(), "light");
       return panel.ui.render(40).join("\n");
     };
     const compaction = {

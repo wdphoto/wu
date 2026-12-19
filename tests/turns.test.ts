@@ -437,7 +437,7 @@ test("withdrawn notes render as one truncated line at narrow width", async (t) =
     try {
       panel.ui.requestRender = () => {};
       Object.defineProperty(panel.ui.terminal, "rows", { value: 24 });
-      panel.render(view, "", false, new Set(), new Map());
+      panel.render(view, "", new Set(), new Map());
       const frame = panel.ui.render(40).map(stripVTControlCharacters);
       const line = frame.find((candidate) => candidate.includes("Withdrawn #2"));
       assert.ok(line);

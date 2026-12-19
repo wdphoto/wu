@@ -48,6 +48,18 @@ if (process.env.QUEUE_TEST) {
     reply("Draft done."),
   ]);
 }
+if (process.env.TYPE_TEST) {
+  fake.setResponses([
+    reply(
+      [
+        fauxToolCall("bash", { command: "echo one" }),
+        fauxToolCall("bash", { command: "echo two" }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    reply("Both done."),
+  ]);
+}
 if (process.env.TOOL_TEST) {
   const command =
     process.env.TOOL_TEST === "wait"

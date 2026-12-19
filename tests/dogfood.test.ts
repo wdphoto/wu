@@ -73,6 +73,8 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
     tty.write("/context\r");
     await expect("<1% context: 120 / ");
     await expect("latest assistant");
+    tty.resize(58, 90);
+    await expect("\x1b[2J");
     tty.write("/fold 2\r");
     await expect("not ok 1");
     tty.write("/fold 3\r");
@@ -80,9 +82,8 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
     await expect('+1 export const greet = () => "hello";');
     tty.write("Rerun the tests.\r");
     await expect("exit 0");
-    await expect("Verified locally.");
-    tty.write("/fold 4\r");
     await expect("# pass 1");
+    await expect("Verified locally.");
     tty.resize(136, 40);
     await expect("\x1b[2J");
     await expect("Verified locally.");

@@ -42,6 +42,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- The TUI uses Pi's alternate-screen viewport for mouse and keyboard scrolling, text selection/search and true clickable tool rows, restoring the final transcript to normal scrollback on quit. Fold state is remembered by tool type for the TUI run: clicking any row opens or closes every row of that type (and future calls inherit it); `/fold N` toggles its type, `/more N` pages, and Ctrl+O toggles all types. Decorative `›`/`⌄` row chevrons are gone; hover underlines the heading instead.
+- Tool bodies use the quiet type tree: compact inline labels for read line numbers, `patch:`, bash `$ command` / `output:`, and codemode `calls:` / `script:` / `output:` / `console:`. Folded rows keep previews only for failures and codemode, and failures always show their action, status and reason.
 - Guardrails follow Pi’s stock baseline: no per-tool approval prompt and no built-in sandbox claim. Wu preserves `--read-only`, checkout identity, and Bash environment restrictions, while the tool guard enforces the allowlist through wrapped execution and read-only sessions cannot be reopened as write sessions (or vice versa).
 - Sessions created by Wu 0.0.39 or earlier lack checkout identity tracking: `wu -c` skips them and `wu -r` shows them as inspect-only history. Editing, prompting, discarding and `/continue` are refused; start a new session to work in that directory.
 

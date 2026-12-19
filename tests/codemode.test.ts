@@ -453,7 +453,7 @@ await tools.bash({ command: "sleep 5" });`,
     for (let i = 0; i < 200 && !snapshot; i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
     assert.ok(snapshot, "nested bash never entered running state");
-    panel.render(snapshot, "", false, new Set(), new Map(), "terminal");
+    panel.render(snapshot, "", new Set(), new Map(), "terminal");
     const text = stripVTControlCharacters(panel.ui.render(60).join("\n"));
     assert.match(text, /■.*codemode await tools\.read/);
     assert.doesNotMatch(text, /@options/);

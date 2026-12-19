@@ -175,9 +175,11 @@ test("Kitty Ctrl+O toggles once and invalid folds leave the transcript alone", a
     await expect("Tool done.");
     // Three unfiltered toggles would look just like one. Check pairs separately.
     tty.write("\x1b[111;5:1u\x1b[111;5:3u");
-    await expect("⌄ 1");
+    await expect("hidden-output");
     tty.write("\x1b[111;5:1u\x1b[111;5:2u");
-    await expect("› 1");
+    tty.resize(99, 30);
+    await expect("\x1b[2J");
+    await expect("1  bash echo hidden-output");
     for (const arg of ["2", "1.5", "1e0", "0", "01", "-1", "Infinity", ""]) {
       tty.write("/fold " + arg + "\r");
       await expect("Use /fold");
@@ -185,7 +187,7 @@ test("Kitty Ctrl+O toggles once and invalid folds leave the transcript alone", a
       await expect("/earlier");
     }
     tty.write("/fold 1\r");
-    await expect("⌄ 1");
+    await expect("hidden-output");
     tty.write("/quit\r");
     await expect(leave);
   });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import {
   fauxAssistantMessage as reply,
@@ -86,20 +87,15 @@ test("loading a missing call keeps its result open on the selected page", async 
     items: view.items.filter((i) => i.kind === "entry" && i.entry.kind === "pi.tool-result"),
   }).tools;
   assert.ok(orphan && orphan.pages?.length === 2);
-  const toggled = new Set([orphan.key]),
-    offsets = new Map([[orphan.key, 1]]);
+  const offsets = new Map([[orphan.key, 1]]);
   const { tools } = rows(view);
   const [matched] = tools;
   assert.ok(matched);
-  reconcileFolds(tools, toggled, offsets);
-  assert.deepEqual([...toggled], [matched.key]);
+  reconcileFolds(tools, offsets);
   assert.deepEqual([...offsets], [[matched.key, 1]]);
-  toggled.clear();
-  reconcileFolds(tools, toggled, offsets);
-  assert.equal(toggled.size, 0);
 });
 
-test("automatic folding never rewrites reads already in scrollback at 40×12", async (t) => {
+test("type-level read expansion collapses to one summary and opens every read", async (t) => {
   const { cwd, open, fake } = await fixture(t);
   await writeFile(join(cwd, "a.txt"), "text");
   fake.setResponses([
@@ -121,25 +117,29 @@ test("automatic folding never rewrites reads already in scrollback at 40×12", a
       restored.root.entries(q, n, undefined, c),
     ).merge(restored.watch.value);
     panel.ui.requestRender = () => {};
-    Object.defineProperty(panel.ui.terminal, "rows", { value: 12 });
-    let previous: readonly string[] = [];
-    for (let count = 0; count <= 8; count++) {
-      let seen = 0;
-      const items = view.items.filter(
-        (item) => item.kind !== "entry" || item.entry.kind !== "pi.tool-result" || ++seen <= count,
-      );
-      panel.render({ ...view, items }, "", false, new Set(), new Map());
-      const current = panel.ui.render(40);
-      const hidden = Math.max(0, previous.length - 12);
-      if (count) assert.ok(hidden > 0);
-      assert.deepEqual(current.slice(0, hidden), previous.slice(0, hidden));
-      previous = current;
-    }
+    Object.defineProperty(panel.ui.terminal, "rows", { value: 40 });
+    useExpanded(panel, view, new Set());
+    const collapsed = stripVTControlCharacters(panel.ui.render(60).join("\n"));
+    assert.match(collapsed, /Read · 1 a\.txt/);
+    assert.match(collapsed, /8 a\.txt/);
+    useExpanded(panel, view, new Set(["read"]));
+    const open = stripVTControlCharacters(panel.ui.render(60).join("\n"));
+    assert.match(open, /1\s+read a\.txt/);
+    assert.match(open, /8\s+read a\.txt/);
+    assert.doesNotMatch(open, /Read · 1 a\.txt/);
   } finally {
     panel.dispose();
     await restored.close();
   }
 });
+
+function useExpanded(
+  panel: ReturnType<typeof screen>,
+  view: Parameters<ReturnType<typeof screen>["render"]>[0],
+  types: ReadonlySet<string>,
+) {
+  panel.render(view, "", types, new Map());
+}
 
 test("a filename cannot imitate a second numbered call", () => {
   assert.match(readSummary(["a, 2 b", "c"], 1, 80).join(" "), /1 "a, 2 b", 2 c/);

@@ -16,11 +16,16 @@ import {
   ProcessTerminal,
   Text,
   TruncatedText,
-  TuiMainScreen,
+  TuiAltScreen,
+  ScrollView,
+  VStack,
+  MouseRegion,
   Container,
   SelectList,
   matchesKey,
   type AutocompleteProvider,
+  type TuiMouseEvent,
+  type TuiStopOptions,
 } from "@earendil-works/pi-tui";
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import manifest from "../package.json" with { type: "json" };
@@ -34,12 +39,10 @@ import { rows, clean } from "./transcript.js";
 // user's choices exactly once, before deciding whether to collapse a run.
 export function reconcileFolds(
   tools: ReturnType<typeof rows>["tools"],
-  toggled: Set<string>,
   offsets: Map<string, number>,
 ) {
   for (const { key, resultKey } of tools) {
     if (!resultKey || resultKey === key) continue;
-    if (toggled.delete(resultKey)) toggled.add(key);
     const offset = offsets.get(resultKey);
     if (offset !== undefined) {
       offsets.delete(resultKey);
@@ -59,8 +62,8 @@ export function readSummary(paths: readonly string[], start: number, width: numb
     return name;
   });
   const end = start + paths.length - 1;
-  const lines = ["› Read ·"];
-  if (width < visibleWidth("› Read ·"))
+  const lines = ["Read ·"];
+  if (width < visibleWidth("Read ·"))
     return [truncateToWidth(`${start}–${end}`, Math.max(0, width))];
   let best: string[] = [];
   // Remember the latest prefix that fits with its suffix. Try one more
@@ -296,10 +299,11 @@ export class CommandEditor extends Editor {
 class Intro implements Component {
   lines: string[] = [];
   compactLines: string[] = [];
-  compact = false;
+  constructor(private readonly compactNow: () => boolean = () => false) {}
   invalidate() {}
   render(width: number) {
-    return (this.compact ? this.compactLines : this.lines).map((line) =>
+    const compact = width < 48 || this.compactNow();
+    return (compact ? this.compactLines : this.lines).map((line) =>
       truncateToWidth(line, Math.max(0, width)),
     );
   }
@@ -493,6 +497,7 @@ export class ToolHeading implements Component {
     private readonly meta: string,
     private readonly color: (text: string) => string,
     private readonly preservePreview = false,
+    private readonly hovered: () => boolean = () => false,
   ) {}
   invalidate() {}
   render(width: number) {
@@ -525,7 +530,8 @@ export class ToolHeading implements Component {
         lines = [truncateToWidth(plain, available, "…")];
       }
     }
-    return lines.map((line) => " " + this.color(line));
+    const paint = this.hovered() ? (line: string) => style(4)(this.color(line)) : this.color;
+    return lines.map((line) => " " + paint(line));
   }
 }
 
@@ -662,133 +668,183 @@ function queuedPrompts(inbox: unknown) {
   return prompts;
 }
 
-export function screen(session: CodingSession, fail: (cause: unknown) => void) {
-  let colors: Theme = "terminal";
-  // Pi draws on a later tick, after requestRender and the watch listener
-  // return. Catch failures at that boundary, not at process level.
-  class Screen extends TuiMainScreen {
-    private paintWidth = -1;
-    private paintColors: Theme = "terminal";
-    private paintCache = new Map<string, string>();
-    private lastWidth = 0;
-    private lastHeight = 0;
-    private frameRows = 0;
-    private previousHistory: readonly string[] = [];
-    private previousNoteLines: readonly string[] = [];
-    private noteLines: readonly string[] = [];
+class ThemeWrap implements Component {
+  constructor(
+    private readonly child: Component,
+    private readonly currentTheme: () => Theme,
+  ) {}
+  invalidate() {
+    this.child.invalidate();
+  }
+  render(width: number) {
+    return this.child.render(width).map((line) => paintLine(line, width, this.currentTheme()));
+  }
+  handleMouse(event: TuiMouseEvent) {
+    return this.child.handleMouse?.(event);
+  }
+}
 
-    override render(width: number): readonly string[] {
-      const height = this.terminal.rows;
-      intro.compact = width < 48 || height <= 10;
-      const history = top.render(width);
-      const note = message.render(width);
-      const resized = width !== this.lastWidth || height !== this.lastHeight;
-      const historyChanged =
-        history.length !== this.previousHistory.length ||
-        history.some((line, i) => line !== this.previousHistory[i]);
-      const noteChanged =
-        note.length !== this.previousNoteLines.length ||
-        note.some((line, i) => line !== this.previousNoteLines[i]);
-      // When a command result changes, keep its scrolled prefix in history
-      // and place the new result below the viewport. Rewriting the old rows
-      // would clear scrollback and move the caret; a resize or transcript
-      // change is allowed to redraw the whole frame instead.
-      if (resized || historyChanged) this.noteLines = note;
-      else if (noteChanged) {
-        const above = Math.max(0, this.frameRows - height - history.length);
-        const retained = above <= 1000 ? Math.min(above, this.previousNoteLines.length) : 0;
-        this.noteLines = [...this.previousNoteLines.slice(0, retained), ...note];
+class BottomDock implements Component {
+  constructor(
+    private readonly editor: CommandEditor,
+    private readonly status: Footer,
+    private readonly terminal: ProcessTerminal,
+    private readonly sync: (now: number) => void,
+  ) {}
+  invalidate() {
+    this.editor.invalidate();
+    this.status.invalidate();
+  }
+  render(width: number) {
+    const height = Math.max(1, this.terminal.rows);
+    this.sync(performance.now());
+    const input = this.editor.render(width);
+    const pickerOpen = this.editor.pickerOpen?.() ?? false;
+    const compact = height <= 10 || input.length + 2 > height;
+    const footer = this.status.render(width, compact);
+    const overflow = footer.length + input.length > height && footer.length > 1;
+    const bottom = overflow
+      ? [
+          dim(
+            truncateToWidth(" ↑ " + this.status.important.join(" · ").replaceAll("\n", " "), width),
+          ),
+        ]
+      : footer;
+    const budget = Math.max(1, height - bottom.length);
+    const cursor = input.findIndex((line) => line.includes(CURSOR_MARKER));
+    const draftBudget = pickerOpen ? Math.max(0, budget - 1) : budget;
+    const start = Math.max(0, cursor - Math.max(1, draftBudget) + 1);
+    const draft = draftBudget > 0 ? input.slice(start, start + draftBudget) : [];
+    const menu = this.editor.menuLines(width, budget - draft.length);
+    return [...(overflow ? footer : []), ...menu, ...draft, ...(height > 1 ? bottom : [])];
+  }
+}
+
+type BodyRow = {
+  name: string;
+  pages?: string[];
+  diff?: boolean;
+  spill?: string;
+  command?: string;
+  code?: string;
+  readOffset?: number;
+  failed?: boolean;
+};
+
+class QuietTreeBody implements Component {
+  constructor(
+    private readonly row: BodyRow,
+    private readonly pageText: string,
+    private readonly pageIndex: number,
+    private readonly priorLines: number,
+  ) {}
+  invalidate() {}
+  render(width: number) {
+    if (!this.pageText) return [];
+    if (this.row.diff) {
+      return [
+        ...new Text(dim("patch:"), 4, 0).render(width),
+        ...new EditDiff(this.pageText).render(width),
+      ];
+    }
+    if (this.row.name === "read" && !this.row.failed) {
+      const lines = this.pageText.split("\n");
+      if (lines.length > 1 && lines.at(-1) === "") lines.pop();
+      const start = (this.row.readOffset ?? 1) + this.priorLines;
+      const numbered = lines
+        .map((line, offset) => dim(String(start + offset).padStart(4) + "  ") + line)
+        .join("\n");
+      const range = lines.length > 0 ? `lines ${start}–${start + lines.length - 1}` : "lines";
+      return new Text(dim(range) + "\n" + numbered, 4, 0).render(width);
+    }
+    if (this.row.name === "bash" && this.row.command) {
+      const lines = this.pageText.split("\n");
+      const cmdCount = this.row.command.split("\n").length;
+      let commandText = "";
+      let outputLines = lines;
+      if (this.pageIndex === 0 && this.pageText.startsWith("$ ") && lines.length >= cmdCount) {
+        commandText = lines.slice(0, cmdCount).join("\n");
+        outputLines = lines.slice(cmdCount);
       }
-      const input = editor.render(width);
-      const compact = height <= 10 || input.length + 2 > height;
-      const paintNow = performance.now();
-      const running = timing.runElapsed(paintNow);
-      if (running !== undefined) status.elapsed = session.recovery ? undefined : running;
-      status.ticking = !session.recovery && timing.active;
-      const footer = status.render(width, compact);
-      // Keep wrapped diagnostics intact above the editor if they would bury the cursor.
-      const overflow = footer.length + input.length > height && footer.length > 1;
-      const bottom = overflow
-        ? [dim(truncateToWidth(" ↑ " + status.important.join(" · ").replaceAll("\n", " "), width))]
-        : footer;
-      const budget = Math.max(1, height - bottom.length);
-      const cursor = input.findIndex((line) => line.includes(CURSOR_MARKER));
-      const pickerOpen = editor.pickerOpen?.() ?? false;
-      const draftBudget = pickerOpen ? Math.max(0, budget - 1) : budget;
-      const start = Math.max(0, cursor - Math.max(1, draftBudget) + 1);
-      const draft = draftBudget > 0 ? input.slice(start, start + draftBudget) : [];
-      const menu = editor.menuLines(width, budget - draft.length);
-      const controls = [
-        ...(overflow ? footer : []),
-        ...menu,
-        ...draft,
-        ...(height > 1 ? bottom : []),
-      ];
-      const rows = history.length + this.noteLines.length + controls.length;
-      // Pad above the controls so the editor and footer stay on the bottom
-      // rows of the viewport. Reuse rows freed by a shrink until new transcript
-      // lines fill them: shrinking the frame moves Pi's viewport top, which
-      // would clear scrollback when the editor or a note changes. A resize or
-      // a shrink larger than one viewport starts a fresh frame instead.
-      if (resized || this.frameRows - Math.max(height, rows) > height) this.frameRows = 0;
-      this.frameRows = Math.max(this.frameRows, height, rows);
-      const frame = [
-        ...history,
-        ...this.noteLines,
-        ...Array<string>(this.frameRows - rows).fill(""),
-        ...controls,
-      ];
-      this.lastWidth = width;
-      this.lastHeight = height;
-      this.previousHistory = history;
-      this.previousNoteLines = this.noteLines;
-      // Keep read summaries above the viewport at their printed length so
-      // later reads append below instead of regrouping rows in scrollback.
-      pinned.clear();
-      let above = frame.length - height - intro.render(width).length;
-      if (above > 0) {
-        for (const child of body.children) {
-          if (above <= 0) break;
-          const run = runs.get(child);
-          if (run) pinned.set(run.key, run.length);
-          above -= child.render(width).length;
+      const bodyLines: string[] = [];
+      if (commandText) bodyLines.push(commandText);
+      if (outputLines.length) {
+        if (commandText || this.pageIndex > 0) bodyLines.push(dim("output:"));
+        bodyLines.push(...outputLines);
+      }
+      const text = bodyLines.join("\n");
+      return new Text(this.row.failed ? text : dim(text), 4, 0).render(width);
+    }
+    if (this.row.name === "codemode") {
+      const lines: string[] = [];
+      let section = "";
+      for (const line of this.pageText.split("\n")) {
+        if (line === "Calls:") {
+          lines.push(dim("calls:"));
+          section = "calls";
+        } else if (line === "Script:") {
+          lines.push(dim("script:"));
+          section = "script";
+        } else if (line === "Output:") {
+          lines.push(dim("output:"));
+          section = "output";
+        } else if (line === "<console_output>") {
+          lines.push(dim("console:"));
+          section = "console";
+        } else if (line === "</console_output>") {
+          continue;
+        } else {
+          lines.push(section === "script" || section === "console" ? dim(line) : line);
         }
       }
-      // A width or theme change repaints every row. Reusing a painted cell is
-      // only safe while both match; otherwise old padding and background
-      // survive around the new frame.
-      if (this.paintWidth !== width || this.paintColors !== colors) {
-        this.paintWidth = width;
-        this.paintColors = colors;
-        this.paintCache.clear();
-      }
-      const cache = new Map<string, string>();
-      const painted = frame.map((line) => {
-        let value = this.paintCache.get(line);
-        if (value === undefined) value = paintLine(line, width, colors);
-        cache.set(line, value);
-        return value;
-      });
-      this.paintCache = cache;
-      return painted;
+      return new Text(lines.join("\n"), 4, 0).render(width);
     }
+    return new Text(this.pageText, 4, 0).render(width);
+  }
+}
 
-    protected override doRender() {
-      try {
-        super.doRender();
-      } catch (error) {
-        fail(error);
-      }
+class Screen extends TuiAltScreen {
+  frame?: (width: number) => readonly string[];
+  restoreDocument?: (width: number) => readonly string[];
+  private restoring = false;
+  constructor(
+    terminal: ProcessTerminal,
+    private readonly fail: (cause: unknown) => void,
+  ) {
+    super(terminal, false, undefined, { mouse: true });
+  }
+  override render(width: number): readonly string[] {
+    const renderer = this.restoring ? this.restoreDocument : this.frame;
+    return renderer ? renderer(width) : super.render(width);
+  }
+  override stop(options?: TuiStopOptions) {
+    this.restoring = true;
+    try {
+      super.stop(options);
+    } finally {
+      this.restoring = false;
     }
   }
+  protected override doRender() {
+    try {
+      super.doRender();
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+}
+
+export function screen(session: CodingSession, fail: (cause: unknown) => void) {
+  let colors: Theme = "terminal";
   const { models } = session;
   const terminal = new ProcessTerminal();
-  const ui: TuiMainScreen = new Screen(terminal);
+  const ui = new Screen(terminal, fail);
   const body = new Container();
   const message = new Text("", 1, 0);
   const status = new Footer();
   const timing = new WorkTimer();
   const liveLight = new StatusLight();
+  let hoveredKey: string | undefined;
   const path = directory(session.cwd);
   status.location = path;
   let git: ReturnType<typeof execFile> | undefined;
@@ -853,16 +909,47 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     undefined,
     createCompletionProvider(session.cwd, session.readOnly, [], session.checkoutAvailable),
   );
-  const top = new Container();
-  const intro = new Intro();
-  const pinned = new Map<string, number>();
-  const runs = new WeakMap<Component, { key: string; length: number }>();
-  top.addChild(intro);
-  top.addChild(body);
-  ui.addChild(top);
-  ui.addChild(message);
-  ui.addChild(editor);
-  ui.addChild(status);
+  const intro = new Intro(() => terminal.rows <= 10);
+  const transcript = new Container();
+  transcript.addChild(intro);
+  transcript.addChild(body);
+  transcript.addChild(message);
+  const transcriptTheme = new ThemeWrap(transcript, () => colors);
+  const transcriptMouse = new MouseRegion(transcriptTheme, (event) => {
+    if (event.type === "move" && hoveredKey !== undefined) {
+      hoveredKey = undefined;
+      ui.requestRender();
+      return { handled: true, render: true };
+    }
+    return undefined;
+  });
+  const scroll = new ScrollView(transcriptMouse, {
+    follow: "end",
+    primary: true,
+    scrollbar: "auto",
+    scrollbarTrackStyle: dim,
+    scrollbarThumbStyle: accent,
+  });
+  const syncStatus = (now: number) => {
+    const running = timing.runElapsed(now);
+    if (running !== undefined) status.elapsed = session.recovery ? undefined : running;
+    status.ticking = !session.recovery && timing.active;
+  };
+  const dock = new BottomDock(editor, status, terminal, syncStatus);
+  const dockTheme = new ThemeWrap(dock, () => colors);
+  const layout = new VStack([
+    {
+      component: scroll,
+      basis: 0,
+      grow: 1,
+      minSize: 1,
+      visible: (viewport) => viewport.height > 1,
+    },
+    { component: dockTheme, basis: "auto", shrink: 1, minSize: 1 },
+  ]);
+  ui.setLayoutRoot(layout);
+  ui.frame = (width) => [...transcriptTheme.render(width), ...dockTheme.render(width)];
+  ui.restoreDocument = (width) => transcriptTheme.render(width);
   ui.setFocus(editor);
 
   let sessionState: string | undefined;
@@ -874,12 +961,12 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   function render(
     view: TranscriptView,
     note: string | { kind: "context" },
-    expandAll: boolean,
-    toggled: Set<string>,
+    expandedTypes: ReadonlySet<string>,
     offsets: Map<string, number>,
     selected: Theme = "terminal",
     showThinking = false,
     usage = "",
+    onToggle?: (type: string) => void,
   ) {
     colors = selected;
     sessionState ??= session.recovery
@@ -919,13 +1006,33 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       : (state.tools ?? []).filter((slot) => slot.status !== "pending" && slot.status !== "done");
     const activeCallIds = new Set(activeSlots.map((slot) => slot.callId));
     const { tools, blocks, usage: measured, compaction } = rows(view);
-    reconcileFolds(tools, toggled, offsets);
+    reconcileFolds(tools, offsets);
+    if (hoveredKey && !tools.some((row) => row.key === hoveredKey)) hoveredKey = undefined;
     const byCallId = new Map<string, { row: (typeof tools)[number]; index: number }>();
     for (const [offset, row] of tools.entries())
       if (row.callId) byCallId.set(row.callId, { row, index: offset + 1 });
     type Tool = (typeof tools)[number];
-    const isOpen = (row: Tool) => expandAll !== toggled.has(row.key);
-    function addTool(row: Tool, index: number, track = true) {
+    const isOpen = (row: Tool) => expandedTypes.has(row.name);
+    function interactive(child: Component, type: string, key: string): Component {
+      return new MouseRegion(child, (event) => {
+        if (event.type === "move") {
+          if (hoveredKey !== key) {
+            hoveredKey = key;
+            ui.requestRender();
+            return { handled: true, render: true };
+          }
+          return { handled: true, render: false };
+        }
+        if (event.type === "press" && event.button === "left")
+          return { handled: true, render: false };
+        if (event.type === "click" && event.button === "left") {
+          onToggle?.(type);
+          return { handled: true, render: true };
+        }
+        return undefined;
+      });
+    }
+    function addTool(row: Tool, index: number) {
       if (row.pending && row.callId && activeCallIds.has(row.callId)) return;
       const count = row.pages?.length ?? 0;
       const open = isOpen(row);
@@ -940,19 +1047,22 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
               ? formatDuration(row.durationMs)
               : "";
       const meta = [row.meta, duration, more].filter(Boolean).join("  ");
-      const prefix = (open ? "⌄ " : "› ") + index + "  ";
       const heading = new ToolHeading(
-        prefix,
+        index + "  ",
         row.preview,
         meta,
         row.failed ? red : toolColor,
         row.name === "read" || row.name === "edit" || row.name === "write",
+        () => hoveredKey === row.key,
       );
-      if (track && !open) runs.set(heading, { key: row.key, length: 1 });
-      body.addChild(heading);
+      body.addChild(interactive(heading, row.name, row.key));
       const details = row.pages?.[page - 1];
-      if (open && details)
-        body.addChild(row.diff ? new EditDiff(details) : new Text(details, 4, 0));
+      if (open && details) {
+        const priorLines = (row.pages ?? [])
+          .slice(0, page - 1)
+          .reduce((sum, part) => sum + part.split("\n").length, 0);
+        body.addChild(new QuietTreeBody(row, details, page - 1, priorLines));
+      }
       if (open && row.spill) body.addChild(new Text(dim(row.spill), 4, 0));
     }
     let index = 0;
@@ -961,32 +1071,33 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       else if (row.kind === "tool") addTool(row, ++index);
       else if (row.kind === "reads") {
         if (row.members.some(isOpen)) {
-          for (const member of row.members) addTool(member, ++index, false);
+          for (const member of row.members) addTool(member, ++index);
           continue;
         }
-        for (let offset = 0; offset < row.members.length; ) {
-          const member = row.members[offset];
-          if (!member) break;
-          const remaining = row.members.length - offset;
-          const length = Math.min(pinned.get(member.key) ?? remaining, remaining);
-          if (length === 1) addTool(member, ++index);
-          else {
-            const paths = row.paths.slice(offset, offset + length);
-            const start = row.start + offset;
-            const summary: Component = {
+        const member = row.members[0];
+        if (!member) continue;
+        if (row.members.length === 1) addTool(member, ++index);
+        else {
+          const paths = row.paths;
+          const start = row.start;
+          const key = member.key;
+          const summary: Component = interactive(
+            {
               invalidate() {},
               render(width) {
                 const pad = width > 2 ? " " : "";
+                const paint =
+                  hoveredKey === key ? (line: string) => style(4)(toolColor(line)) : toolColor;
                 return readSummary(paths, start, width - pad.length * 2).map(
-                  (line) => pad + toolColor(line),
+                  (line) => pad + paint(line),
                 );
               },
-            };
-            runs.set(summary, { key: member.key, length });
-            body.addChild(summary);
-            index += length;
-          }
-          offset += length;
+            },
+            "read",
+            key,
+          );
+          body.addChild(summary);
+          index += row.members.length;
         }
       } else if (row.kind === "withdrawn") {
         body.addChild(new TruncatedText(dim(row.text), 1, 1));
@@ -996,7 +1107,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
           new Text(
             showThinking
               ? dim(row.text)
-              : dim(`› thinking (${count} ${count === 1 ? "line" : "lines"})`),
+              : dim(`thinking (${count} ${count === 1 ? "line" : "lines"})`),
             showThinking ? 2 : 1,
             0,
           ),
@@ -1147,7 +1258,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     ];
     ui.requestRender();
     tick();
-    return tools.map((row) => ({ key: row.key, count: row.pages?.length ?? 0 }));
+    return tools.map((row) => ({ key: row.key, type: row.name, count: row.pages?.length ?? 0 }));
   }
 
   return { ui, editor, render, meter: status.meter, tick, refreshBranch, dispose };

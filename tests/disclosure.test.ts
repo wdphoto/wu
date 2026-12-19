@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
+import {
+  fauxAssistantMessage as reply,
+  fauxToolCall as call,
+} from "@earendil-works/pi-ai/providers/faux";
+import { screen } from "../dist/screen.js";
+import { fixture, workspace } from "./fixtures.ts";
+import { runTerminal } from "./terminal.ts";
+
+test("quiet type tree uses compact labels, no chevrons, and type-level expansion", async (t) => {
+  const { cwd, fake, open } = await fixture(t);
+  await writeFile(join(cwd, "a.txt"), "alpha\nbeta\n");
+  fake.setResponses([
+    reply(call("read", { path: "a.txt" }), { stopReason: "toolUse" }),
+    reply(call("edit", { path: "a.txt", edits: [{ oldText: "alpha", newText: "ALPHA" }] }), {
+      stopReason: "toolUse",
+    }),
+    reply(call("bash", { command: "echo hi" }), { stopReason: "toolUse" }),
+    reply(call("bash", { command: "echo bad; exit 7" }), { stopReason: "toolUse" }),
+    reply("Done."),
+  ]);
+  const first = await open();
+  try {
+    await first.send("run");
+  } finally {
+    await first.close();
+  }
+  const session = await open();
+  const panel = screen(session, (error) => {
+    throw error;
+  });
+  try {
+    const view = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    ).merge(session.watch.value);
+    panel.ui.requestRender = () => {};
+    Object.defineProperty(panel.ui.terminal, "rows", { value: 80 });
+    panel.render(view, "", new Set(), new Map());
+    const collapsed = stripVTControlCharacters(panel.ui.render(80).join("\n"));
+    assert.match(collapsed, /1\s+read a\.txt/);
+    assert.match(collapsed, /4\s+bash echo bad; exit 7\s+exit 7/);
+    assert.doesNotMatch(collapsed, /⌄/);
+    assert.doesNotMatch(collapsed, /›\s+1\s+/);
+    assert.ok(!collapsed.includes("$ echo hi"));
+
+    panel.render(view, "", new Set(["read", "edit", "bash"]), new Map());
+    const expanded = stripVTControlCharacters(panel.ui.render(80).join("\n"));
+    assert.match(expanded, /lines 1–2/);
+    assert.match(expanded, /1 {2}alpha/);
+    assert.match(expanded, /patch:/);
+    assert.match(expanded, /\$ echo hi/);
+    assert.match(expanded, /output:/);
+    assert.match(expanded, /\$ echo bad; exit 7/);
+  } finally {
+    panel.dispose();
+    await session.close();
+  }
+});
+
+test("alt-screen rows click by tool type, hover underlines, and quit restores current folds", {
+  timeout: 10000,
+}, async (t) => {
+  const cwd = await workspace(t);
+  const script = join(import.meta.dirname, "interactive.ts");
+  let all = "";
+  await runTerminal(cwd, script, { TYPE_TEST: "1" }, async (tty, expect) => {
+    let segment = "";
+    tty.onData((chunk) => {
+      all += chunk;
+      segment += chunk;
+    });
+    await expect("faux-1");
+    tty.write("run\r");
+    await expect("Both done.");
+    assert.match(stripVTControlCharacters(all), /1\s+bash echo one/);
+    assert.ok(!all.includes("$ echo one"));
+    // Click the first bash row: every bash row opens.
+    segment = "";
+    tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+    await expect("$ echo one");
+    await expect("$ echo two");
+    await expect("output:");
+    // Hover highlights the row.
+    segment = "";
+    tty.write("\x1b[<35;6;7M");
+    for (let i = 0; i < 100 && !segment.includes("\x1b[4m"); i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(segment.includes("\x1b[4m"), "hover did not underline the row");
+    // Click again: every bash row closes. Force a repaint to verify.
+    tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    segment = "";
+    tty.resize(99, 30);
+    await expect("\x1b[2J");
+    assert.ok(!stripVTControlCharacters(segment).includes("$ echo one"));
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const exit = all.lastIndexOf("\x1b[?1049l");
+  assert.ok(exit > 0, "alt screen did not exit");
+  const restored = stripVTControlCharacters(all.slice(exit));
+  assert.match(restored, /1\s+bash echo one/);
+  assert.match(restored, /2\s+bash echo two/);
+  assert.match(restored, /Both done\./);
+  assert.ok(!restored.includes("$ echo one"));
+  assert.ok(!restored.includes("output:"));
+  assert.ok(!restored.includes("Message or /help"));
+});

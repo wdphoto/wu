@@ -86,7 +86,7 @@ test("Ctrl+T toggles collapsed thinking blocks", async (t) => {
     await expect("Visible answer.");
     await expect("faux-1");
     const plain = stripVTControlCharacters(data);
-    assert.match(plain, /› thinking \(1 line\)/);
+    assert.match(plain, /thinking \(1 line\)/);
     assert.doesNotMatch(plain, /thought line one/);
     data = "";
     tty.write("\x14");

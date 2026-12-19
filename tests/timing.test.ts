@@ -115,7 +115,7 @@ test("the live row replaces a pending call and committed rows keep long duration
           },
         },
       };
-      panel.render(liveView, "", false, new Set(), new Map(), "terminal");
+      panel.render(liveView, "", new Set(), new Map(), "terminal");
       const live = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((live.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(live, /■ /);
@@ -129,9 +129,9 @@ test("the live row replaces a pending call and committed rows keep long duration
       const resultMessage = result.entry.model?.[0];
       assert.ok(resultMessage?.role === "toolResult");
       resultMessage.durationMs = 1600;
-      panel.render(view, "", false, new Set(), new Map(), "terminal");
+      panel.render(view, "", new Set(), new Map(), "terminal");
       const committed = stripVTControlCharacters(panel.ui.render(60).join("\n"));
-      assert.match(committed, /› 1\s+bash echo hi.*1\.6s/);
+      assert.match(committed, /1\s+bash echo hi.*1\.6s/);
       assert.equal((committed.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(committed, /0\/0↑ t\/s/);
     } finally {
@@ -192,10 +192,10 @@ test("a streamed answer finalizes once and keeps the committed turn time", async
     try {
       panel.ui.requestRender = () => {};
       Object.defineProperty(panel.ui.terminal, "rows", { value: 16 });
-      panel.render(streaming, "", false, new Set(), new Map(), "terminal");
+      panel.render(streaming, "", new Set(), new Map(), "terminal");
       const liveText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((liveText.match(/Hello from the stream\./g) ?? []).length, 1);
-      panel.render(view, "", false, new Set(), new Map(), "terminal");
+      panel.render(view, "", new Set(), new Map(), "terminal");
       const committedText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((committedText.match(/Hello from the stream\./g) ?? []).length, 1);
       assert.match(committedText, /t\/s \d\.\ds/);

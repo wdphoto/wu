@@ -8,7 +8,7 @@ import {
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
 import { fixture, workspace } from "./fixtures.ts";
-import { assertAnchored, runTerminal } from "./terminal.ts";
+import { runTerminal } from "./terminal.ts";
 import { pages, rows, turnUsage } from "../dist/transcript.js";
 
 test("hidden read numbers open directly, page, and collapse back to the summary", async (t) => {
@@ -40,27 +40,33 @@ test("hidden read numbers open directly, page, and collapse back to the summary"
       tty.resize(40, 30);
       await expect("\x1b[2J");
       await expect("+6 (3–8)");
-      await expect("\x1b[4A\x1b[1G");
-      let changes = "";
-      tty.onData((chunk) => {
-        changes += chunk;
-      });
+      tty.resize(100, 80);
+      await expect("\x1b[2J");
       tty.write("/fold 8\r");
-      await expect("› 1  read example-file-1.txt");
-      await expect("⌄ 8  read example-file-8.txt");
+      await expect("1  read example-file-1.txt");
+      await expect("late result");
+      await expect("8  read example-file-8.txt");
       tty.write("/fold 8\r");
+      tty.resize(40, 30);
+      await expect("\x1b[2J");
       await expect("+6 (3–8)");
-      await expect("\x1b[1G");
-      assertAnchored(changes, 30, 26);
+      tty.resize(100, 80);
+      await expect("\x1b[2J");
       tty.write("/fold 7\r");
-      await expect("⌄ 7  read example-file-7.txt");
+      await expect("7  read example-file-7.txt");
       await expect("late result");
       tty.write("/more 7\r");
       await expect("early result");
       tty.write("/fold 7\r");
+      tty.resize(40, 30);
+      await expect("\x1b[2J");
       await expect("+6 (3–8)");
+      tty.resize(100, 140);
+      await expect("\x1b[2J");
       tty.write("\x0f");
       await expect("result 1");
+      tty.resize(40, 30);
+      await expect("\x1b[2J");
       tty.write("\x0f");
       await expect("+6 (3–8)");
       tty.write("/quit\r");
@@ -93,10 +99,10 @@ test("a failed read splits duplicate names; the following command takes one step
         await expect("5  bash echo inspect-me");
         await expect("exit 0");
       }
+      tty.resize(100, 40);
+      await expect("\x1b[2J");
       tty.write("/fold 5\r");
-      await expect("⌄ 5  bash echo inspect-me");
-      await expect("exit 0");
-      await expect("inspect-me");
+      await expect("$ echo inspect-me");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
     },
@@ -127,13 +133,17 @@ test("reopening at a result then loading /earlier keeps the selected page", asyn
       await expect("/earlier to load more");
       await expect("page 2/2 · /more 1");
       await expect("faux-1");
+      tty.resize(100, 90);
+      await expect("\x1b[2J");
       tty.write("/more 1\r");
       await expect("page one");
       tty.write("/earlier\r");
-      await expect("⌄ 2  read second.txt");
+      await expect("2  read second.txt");
       await expect("page 1/2 · /more 2");
       await expect("page one");
       tty.write("/fold 2\r");
+      tty.resize(99, 90);
+      await expect("\x1b[2J");
       await expect("Read · 1 first.txt, 2 second.txt");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
@@ -344,12 +354,14 @@ test("nonzero commands keep status when opened; /more reaches earlier retained o
       await expect("exit 7");
       await expect("/more 1");
       await expect("Tool done.");
+      tty.resize(100, 40);
+      await expect("\x1b[2J");
       tty.write("/fold 1\r");
-      await expect("⌄ 1");
+      await expect("1  bash for i in {1..75}; do e");
       await expect("exit 7");
       await expect("line-75");
       tty.write("/more 1\r");
-      await expect("line-22-end");
+      await expect("line-59-end");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
     },

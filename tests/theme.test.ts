@@ -43,10 +43,9 @@ test("switching theme after a transcript scrolls repaints every row in the new t
     tty.write("/theme light\r");
     await expect("Theme: light");
     await expect("faux-1");
-    // A full redraw replaces the old terminal-theme rows instead of leaving
-    // them uncolored above or beside the new frame.
-    assert.ok(output.includes("\x1b[3J"));
+    // Theme rows repaint with the new paper instead of leaving stale cells.
     assert.ok(output.includes("\x1b[48;2;255;241;171m"));
+    assert.ok(!output.includes("\x1b[48;2;21;19;18m"));
     tty.write("/quit\r");
     await expect("\x1b[?2004l");
   });
@@ -79,20 +78,20 @@ test("switching with old command output replaces the old frame, not just changed
       items: view.items.filter((i) => i.kind !== "entry" || i.entry.kind !== "pi.tool-result"),
     };
     const long = "model\n".repeat(16);
-    panel.render(pending, long, false, new Set(), new Map(), "terminal");
+    panel.render(pending, long, new Set(), new Map(), "terminal");
     panel.ui.render(40);
-    panel.render(pending, "Theme: light", false, new Set(), new Map(), "light");
+    panel.render(pending, "Theme: light", new Set(), new Map(), "light");
     const second = panel.ui.render(40);
     const secondText = second.join("\n");
     assert.ok(second.every((line) => line.includes("\x1b[48;2;255;241;171m")));
     assert.match(secondText, /Theme: light/);
     assert.doesNotMatch(secondText, /model/);
-    panel.render(view, long, false, new Set(), new Map(), "dark");
+    panel.render(view, long, new Set(), new Map(), "dark");
     const dark = panel.ui.render(40);
     assert.ok(dark.every((line) => line.includes("\x1b[48;2;21;19;18m")));
     assert.match(dark.join("\n"), /failed/);
     assert.match(panel.ui.render(40).join("\n"), /failed/);
-    panel.render(view, long, false, new Set(), new Map(), "dark");
+    panel.render(view, long, new Set(), new Map(), "dark");
     const narrow = panel.ui.render(30);
     assert.ok(narrow.every((line) => visibleWidth(line) === 30));
     assert.ok(narrow.every((line) => line.includes("\x1b[48;2;21;19;18m")));

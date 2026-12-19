@@ -31,6 +31,7 @@ type ToolRow = {
   meta?: string;
   command?: string;
   code?: string;
+  readOffset?: number;
   text: string;
   pages?: string[];
   spill?: string;
@@ -364,12 +365,10 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     .filter((d) => d.code !== "full_output" && d.code !== "exit_code")
     .map((d) => clean(d.message));
   const action = row.name === "bash" && row.command ? "$ " + row.command : "";
+  const calls = nested?.length ? "Calls:\n" + nested.map(nestedCallText).join("\n") : "";
   const script = row.name === "codemode" && row.code ? "Script:\n" + row.code : "";
-  row.pages = pages(
-    [action, nested?.length ? nested.map(nestedCallText).join("\n") : "", script, content, ...notes]
-      .filter(Boolean)
-      .join("\n"),
-  );
+  const output = row.name === "codemode" && content ? "Output:\n" + content : content;
+  row.pages = pages([action, calls, script, output, ...notes].filter(Boolean).join("\n"));
   // A 6000-character boundary may cut through one changed line.
   if (row.diff) {
     let continuation = "";
@@ -526,6 +525,11 @@ export function rows(view: TranscriptView) {
                 ? clean(target)
                 : label(target));
           const preview = [label(part.name) || "tool", display].filter(Boolean).join(" ");
+          const rawOffset = part.name === "read" ? part.arguments?.offset : undefined;
+          const readOffset =
+            typeof rawOffset === "number" && Number.isSafeInteger(rawOffset) && rawOffset > 0
+              ? rawOffset
+              : undefined;
           const row: ToolRow = {
             kind: "tool",
             key: item.entry.id + ":" + part.id,
@@ -535,6 +539,7 @@ export function rows(view: TranscriptView) {
             text: preview,
             ...(command === undefined ? {} : { command }),
             ...(code === undefined ? {} : { code }),
+            ...(readOffset === undefined ? {} : { readOffset }),
             ...(executedCalls ? { pending: true } : {}),
           };
           if (executedCalls) tools.set(part.id, { row, name: part.name, target });
