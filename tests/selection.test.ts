@@ -6,10 +6,16 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as reply, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { defaultModelChoice, resolveModel, shortName } from "../dist/names.js";
 import { openProviders } from "../dist/providers.js";
-import { openSession } from "../dist/session.js";
 import { project } from "../dist/storage.js";
 import { barrier } from "./gates.ts";
-import { crash, cli, runCli, workspace, withHome } from "./fixtures.ts";
+import {
+  openTestSession as openSession,
+  crash,
+  cli,
+  runCli,
+  workspace,
+  withHome,
+} from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
 const offline = {

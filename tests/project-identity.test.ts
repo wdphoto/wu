@@ -13,8 +13,14 @@ import {
 import { createModels } from "@earendil-works/pi-ai/models";
 import { Harness } from "@earendil-works/pi-durable";
 import { project } from "../dist/storage.js";
-import { openSession } from "../dist/session.js";
-import { crash, fauxSession, runCli, workspace, withHome } from "./fixtures.ts";
+import {
+  openTestSession as openSession,
+  crash,
+  fauxSession,
+  runCli,
+  workspace,
+  withHome,
+} from "./fixtures.ts";
 import { barrier } from "./gates.ts";
 
 async function checkout(t: test.TestContext) {

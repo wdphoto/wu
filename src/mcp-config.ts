@@ -164,14 +164,22 @@ export function validateMcpServerConfig(name: string, raw: unknown): McpServerCo
   const prepared = record(raw) ? resolveExposureAliases(raw) : raw;
   const result = validateSharedMcpServerConfig(name, prepared);
   if (result.kind === "invalid") return result.error;
-  const config = result.config as Record<string, unknown>;
+  // Pi preserves unrecognized fields. Reject the other transport's fields
+  // so presence checks at runtime cannot contradict the validated kind.
+  const config = result.config;
+  const incompatible =
+    result.kind === "http"
+      ? ["command", "args", "cwd", "env"]
+      : ["url", "headers", "oauth", "auth"];
+  const conflict = incompatible.find((key) => key in config);
+  if (conflict) return `server "${name}": ${result.kind} transport cannot use "${conflict}"`;
   const exposureProblem = checkExposures(config);
   if (exposureProblem) return `server "${name}": ${exposureProblem}`;
   if (result.kind === "http") {
-    const authProblem = checkAuth(config.auth, String(config.url));
+    const authProblem = checkAuth(config.auth, result.config.url);
     if (authProblem) return `server "${name}": ${authProblem}`;
   }
-  return config as McpServerConfig;
+  return config;
 }
 
 function readConfigText(path: string): { text?: string; error?: string } {

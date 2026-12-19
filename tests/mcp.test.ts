@@ -21,7 +21,8 @@ import { McpOAuthCredentialStore } from "../dist/mcp-oauth.js";
 import { McpManager } from "../dist/mcp.js";
 import { runMcpCommand } from "../dist/mcp-cli.js";
 import manifest from "../package.json" with { type: "json" };
-import { cli, fauxSession, runCli, workspace } from "./fixtures.ts";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { cli, crash, fauxSession, runCli, withHome, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
 const fixtureServer = join(import.meta.dirname, "mcp-fixture-server.mjs");
@@ -633,4 +634,154 @@ test("interactive /mcp reports connected servers and commands", async (t) => {
       tty.write("/quit\r");
     },
   );
+});
+
+test("stateless MCP catches changes before each acknowledgement and reaps both children", async (t) => {
+  const cwd = await workspace(t);
+  const log = join(cwd, "pids");
+  const configPath = await writeConfig(
+    cwd,
+    fixtureConfig({ protocol: "2026-07-28", env: { PID_LOG: log } }),
+  );
+  const manager = new McpManager({ cwd, configPath, authPath: join(cwd, "auth.json") });
+  const refreshed = () => manager.status()[0]?.tools.includes("extra") === true;
+  try {
+    await manager.waitForAll();
+    assert.equal(manager.status()[0]?.state, "connected", JSON.stringify(manager.status()));
+    await waitUntil(refreshed, "stateless subscription");
+    await manager.reconnect("fixture");
+    await waitUntil(refreshed, "new subscription after reconnect");
+  } finally {
+    await manager.close();
+  }
+  const pids = (await readFile(log, "utf8")).trim().split("\n").map(Number);
+  assert.equal(pids.length, 2);
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("shutdown cancels pending discovery and a queued reconnect", { timeout: 8000 }, async (t) => {
+  const cwd = await workspace(t);
+  const marker = join(cwd, "discovery");
+  const configPath = await writeConfig(cwd, fixtureConfig({ env: { HOLD_LIST: marker } }));
+  const manager = new McpManager({ cwd, configPath, authPath: join(cwd, "auth.json") });
+  manager.start();
+  try {
+    await waitUntil(() => existsSync(marker), "blocked tools/list");
+    const connection = manager.connection("fixture");
+    assert.ok(connection);
+    const reconnect = connection.reconnect();
+    await manager.close();
+    await reconnect;
+    assert.equal(connection.state, "closed");
+    const pid = Number(await readFile(marker, "utf8"));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  } finally {
+    await manager.close();
+  }
+});
+
+test("recovery never repeats a completed MCP effect without a journal result", async (t) => {
+  const cwd = await workspace(t);
+  const log = join(cwd, "calls");
+  await writeFile(
+    join(cwd, ".wu-test-mcp.json"),
+    JSON.stringify({ mcpServers: fixtureConfig({ exposure: "direct", env: { CALL_LOG: log } }) }),
+  );
+  const { file, open, fake } = fauxSession(cwd);
+  await crash(cwd, file, "mcp");
+  assert.equal(await readFile(log, "utf8"), "echo\n");
+  fake.setResponses([reply("done")]);
+  const session = await open();
+  try {
+    assert.match(session.recovery ?? "", /tool may have partially run/);
+    await session.resume();
+    await session.root.waitForIdle(ctx);
+    assert.equal(await readFile(log, "utf8"), "echo\n");
+  } finally {
+    await session.close();
+  }
+});
+
+test("MCP rejects mixed transport fields without dropping valid neighbors", async (t) => {
+  const cwd = await workspace(t);
+  const url = "https://example.invalid/mcp";
+  const path = await writeConfig(cwd, {
+    local: { type: "stdio", command: "fixture" },
+    remote: { type: "streamable-http", url },
+    both: { command: "fixture", url },
+    explicit: { type: "stdio", command: "fixture", url },
+    malformed: { command: "fixture", url: 42 },
+    strayHeaders: { command: "fixture", headers: {} },
+    strayEnv: { url, env: {} },
+    wrong: { type: "http", command: "fixture" },
+  });
+  const loaded = loadMcpConfig(path);
+  assert.deepEqual(
+    loaded.servers.map((s) => s.name),
+    ["local", "remote"],
+  );
+  assert.equal(loaded.errors.length, 6);
+});
+
+test("MCP CLI validates flags before loading config or launching servers", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const errors: string[] = [];
+    const run = (args: string[]) =>
+      runMcpCommand(args, { cwd, stderr: (line) => errors.push(line), stdout: () => {} });
+    for (const command of ["login", "logout", "remove", "list", "reconnect", "add"]) {
+      assert.equal(await run([command, "fixture", "--typo"]), 1);
+      assert.match(errors.at(-1) ?? "", /Unknown option --typo/);
+    }
+    for (const args of [
+      ["login", "fixture", "--timeout"],
+      ["login", "fixture", "--timeout", "--other"],
+      ["add", "fixture", "--url", "--timeout", "1"],
+      ["add", "fixture", "--env", "--", "cmd"],
+    ]) {
+      assert.equal(await run(args), 1);
+      assert.match(errors.at(-1) ?? "", /needs a value/);
+    }
+    assert.equal(await run(["add", "fixture", "--header", "A=B", "--", "cmd"]), 1);
+    assert.equal(
+      await run(["add", "fixture", "--env", "A=B", "--url", "https://example.invalid"]),
+      1,
+    );
+    assert.equal(existsSync(mcpConfigPath()), false);
+    assert.equal(
+      await run([
+        "add",
+        "fixture",
+        "--env",
+        "A=B",
+        "--env",
+        "C=D",
+        "--description=--dry-run only",
+        "--",
+        "cmd",
+        "--unknown",
+        "--",
+      ]),
+      0,
+    );
+    assert.deepEqual(loadMcpConfig().servers[0]?.config, {
+      command: "cmd",
+      args: ["--unknown", "--"],
+      description: "--dry-run only",
+      env: { A: "B", C: "D" },
+    });
+  });
+});
+
+test("MCP CLI accepts escaped dash-leading server names without consuming command arguments", async (t) => {
+  const cwd = await workspace(t);
+  const run = (...args: string[]) => runCli(cwd, ["mcp", ...args]);
+  const added = run("add", "--", "-fixture", "--", process.execPath, fixtureServer, "--json");
+  assert.equal(added.status, 0, added.stderr);
+  const reconnect = run("reconnect", "--json", "--", "-fixture");
+  assert.equal(reconnect.status, 0, reconnect.stderr);
+  assert.match(reconnect.stdout, /-fixture/);
+  const removed = run("remove", "--", "-fixture");
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.deepEqual(loadMcpConfig(join(cwd, "mcp.json")).servers, []);
 });

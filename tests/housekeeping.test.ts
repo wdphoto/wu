@@ -3,12 +3,11 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { cli, workspace, withHome } from "./fixtures.ts";
+import { openTestSession as openSession, cli, workspace, withHome } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 import { project } from "../dist/storage.js";
 import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { openSession } from "../dist/session.js";
 
 const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };
 const leave = "\x1b[?2004l";

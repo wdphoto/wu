@@ -7,9 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { openSession } from "../dist/session.js";
 import { latest, project } from "../dist/storage.js";
 import {
+  openTestSession as openSession,
   childEnv,
   cli,
   crash,

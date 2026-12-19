@@ -5,9 +5,6 @@ import { stdin, stdout } from "node:process";
 import {
   addMcpServerConfig,
   type McpExposure,
-  type McpHttpServerConfig,
-  type McpOAuthConfig,
-  type McpServerConfig,
   loadMcpConfig,
   mcpConfigPath,
   removeMcpServerConfig,
@@ -38,7 +35,10 @@ Commands:
   logout <server>         Delete stored OAuth credentials
   reconnect <server>      Connect to one server and report its state
 
-Options for add:
+For dash-leading names put -- before the server name, e.g. remove -- -fixture
+or add -- -fixture -- cmd. Put options before the name in this form.
+
+Options for add (use --option=value for values starting with a dash):
   --url <url>             Streamable HTTP server URL (instead of a command)
   --env <KEY=VALUE>       Environment variable for a stdio server (repeatable)
   --cwd <dir>             Working directory for a stdio server
@@ -65,7 +65,8 @@ Other options:
 
 class CliError extends Error {}
 
-function parseAdd(args: string[]) {
+function parseOptions(subcommand: string, args: string[]) {
+  let json = false;
   const positional: string[] = [];
   const values: { key: string; value: string }[] = [];
   const lists: { key: string; value: string }[] = [];
@@ -94,23 +95,52 @@ function parseAdd(args: string[]) {
     const arg = args[index];
     if (arg === undefined) break;
     if (arg === "--") {
+      // A standalone delimiter before the name escapes option-like names.
+      // For add, a second delimiter still introduces the literal child argv.
+      if (subcommand !== "add") {
+        positional.push(...args.slice(index + 1));
+        break;
+      }
+      if (positional.length === 0) {
+        const name = args[++index];
+        if (!name) throw new CliError("Expected a server name after --.");
+        positional.push(name);
+        if (index + 1 === args.length) break;
+        if (args[++index] !== "--") throw new CliError("Expected -- before the server command.");
+      }
       command = args.slice(index + 1);
       break;
     }
     if (arg === "-l" || arg === "--local")
       throw new CliError("Project MCP config is not supported; Wu reads only $WU_HOME/mcp.json.");
-    if (arg.startsWith("--")) {
-      if (!valueOptions.has(arg)) throw new CliError(`Unknown option ${arg}.`);
-      const value = args[index + 1];
-      if (value === undefined) throw new CliError(`Option ${arg} needs a value.`);
-      index++;
-      if (listOptions.has(arg)) lists.push({ key: arg, value });
-      else values.push({ key: arg, value });
+    if (arg === "--json" && (subcommand === "list" || subcommand === "reconnect")) {
+      json = true;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      const equals = arg.indexOf("=");
+      const key = equals < 0 ? arg : arg.slice(0, equals);
+      const allowed =
+        subcommand === "add"
+          ? valueOptions.has(key)
+          : subcommand === "login" && key === "--timeout";
+      if (!allowed) throw new CliError(`Unknown option ${key}.`);
+      const value = equals < 0 ? args[++index] : arg.slice(equals + 1);
+      if (value === undefined || (equals < 0 && (value.startsWith("--") || value === "-l")))
+        throw new CliError(`Option ${key} needs a value.`);
+      if (listOptions.has(key)) lists.push({ key, value });
+      else values.push({ key, value });
       continue;
     }
     positional.push(arg);
   }
-  return { positional, values, lists, command };
+  return { positional, values, lists, command, json };
+}
+
+function serverName(positional: string[], usage: string) {
+  const [name] = positional;
+  if (!name || positional.length !== 1) throw new CliError(`Use: wu mcp ${usage}`);
+  return name;
 }
 
 function assignment(value: string, option: string): [string, string] {
@@ -120,13 +150,12 @@ function assignment(value: string, option: string): [string, string] {
 }
 
 function addServerConfig(args: string[]): string {
-  const { positional, values, lists, command } = parseAdd(args);
-  if (positional.length !== 1)
-    throw new CliError("Use: wu mcp add <server> [options] -- <command> [args...]");
-  const name = positional[0] as string;
+  const { positional, values, lists, command } = parseOptions("add", args);
+  const name = serverName(positional, "add <server> [options] -- <command> [args...]");
   const get = (key: string) => values.find((item) => item.key === key)?.value;
   const url = get("--url");
-  if (url && command) throw new CliError("Choose either --url or a command, not both.");
+  if (url !== undefined && command)
+    throw new CliError("Choose either --url or a command, not both.");
   if (!url && !command?.length) throw new CliError("Provide --url or a command after --.");
   const env: Record<string, string> = {};
   for (const item of lists)
@@ -169,12 +198,20 @@ function addServerConfig(args: string[]): string {
     oauth.callbackPort = port;
   }
   if (url) {
+    if (get("--cwd") !== undefined || lists.some((item) => item.key === "--env"))
+      throw new CliError("--cwd and --env require a stdio command.");
     raw.url = url;
     if (Object.keys(headers).length) raw.headers = headers;
     if (Object.keys(oauth).length) raw.oauth = oauth;
     const authProvider = get("--auth-provider");
     if (authProvider) raw.auth = { provider: authProvider };
   } else if (command) {
+    if (
+      lists.some((item) => item.key === "--header") ||
+      bearerEnv !== undefined ||
+      get("--auth-provider") !== undefined
+    )
+      throw new CliError("HTTP headers and authentication require --url.");
     raw.command = command[0];
     if (command.length > 1) raw.args = command.slice(1);
     if (Object.keys(env).length) raw.env = env;
@@ -196,7 +233,7 @@ function addServerConfig(args: string[]): string {
   const validated = validateMcpServerConfig(name, raw);
   if (typeof validated === "string") throw new CliError(validated);
   const path = mcpConfigPath();
-  const replaced = addMcpServerConfig(path, name, validated as McpServerConfig);
+  const replaced = addMcpServerConfig(path, name, validated);
   return `${replaced ? "Replaced" : "Added"} MCP server "${name}" in ${path}.`;
 }
 
@@ -278,18 +315,16 @@ export async function runMcpCommand(
       print(addServerConfig(rest));
       return 0;
     }
+    const { positional, values, json } = parseOptions(command, rest);
     if (command === "remove") {
-      if (rest.length !== 1) throw new CliError("Use: wu mcp remove <server>");
-      const name = rest[0] as string;
+      const name = serverName(positional, "remove <server>");
       if (!removeMcpServerConfig(mcpConfigPath(), name))
         throw new CliError(`MCP server "${name}" is not configured in ${mcpConfigPath()}.`);
       print(`Removed MCP server "${name}".`);
       return 0;
     }
     if (command === "list") {
-      const json = rest.includes("--json");
-      const extra = rest.filter((arg) => arg !== "--json");
-      if (extra.length) throw new CliError("Use: wu mcp list [--json]");
+      if (positional.length) throw new CliError("Use: wu mcp list [--json]");
       const loaded = loadMcpConfig();
       const manager = new McpManager({ cwd, loaded, providerToken });
       try {
@@ -309,21 +344,16 @@ export async function runMcpCommand(
       }
     }
     if (command === "login") {
-      const timeout = rest.includes("--timeout")
-        ? Number(rest[rest.indexOf("--timeout") + 1])
-        : 300;
-      const positional = rest.filter(
-        (arg, index) => !arg.startsWith("--") && rest[index - 1] !== "--timeout",
-      );
-      if (positional.length !== 1 || !Number.isFinite(timeout) || timeout <= 0)
-        throw new CliError("Use: wu mcp login <server> [--timeout <seconds>]");
-      const name = positional[0] as string;
+      const name = serverName(positional, "login <server> [--timeout <seconds>]");
+      const timeout = Number(values[0]?.value ?? 300);
+      if (!Number.isFinite(timeout) || timeout <= 0)
+        throw new CliError("--timeout expects a positive number of seconds.");
       const loaded = loadMcpConfig();
       if (loaded.errors.length) throw new CliError(loaded.errors.join("\n"));
       const entry = loaded.servers.find((server) => server.name === name);
       if (!entry) throw new CliError(`Unknown MCP server "${name}".`);
       if (!("url" in entry.config)) throw new CliError(`MCP server "${name}" is a stdio server.`);
-      const config = entry.config as McpHttpServerConfig;
+      const config = entry.config;
       if (!usesOAuth(config))
         throw new CliError(`MCP server "${name}" uses a header or provider token, not OAuth.`);
       const store = new McpOAuthCredentialStore(mcpAuthPath());
@@ -341,7 +371,7 @@ export async function runMcpCommand(
         await signInMcpServer({
           name,
           serverUrl: config.url,
-          config: (config.oauth ?? {}) as McpOAuthConfig,
+          config: config.oauth ?? {},
           store,
           openUrl: async (url) => {
             print(`Open: ${url.href}`);
@@ -357,8 +387,7 @@ export async function runMcpCommand(
       return 0;
     }
     if (command === "logout") {
-      if (rest.length !== 1) throw new CliError("Use: wu mcp logout <server>");
-      const name = rest[0] as string;
+      const name = serverName(positional, "logout <server>");
       const loaded = loadMcpConfig();
       const entry = loaded.servers.find((server) => server.name === name);
       if (!entry) throw new CliError(`Unknown MCP server "${name}".`);
@@ -372,10 +401,7 @@ export async function runMcpCommand(
       return 0;
     }
     if (command === "reconnect") {
-      const json = rest.includes("--json");
-      const positional = rest.filter((arg) => arg !== "--json");
-      if (positional.length !== 1) throw new CliError("Use: wu mcp reconnect <server> [--json]");
-      const name = positional[0] as string;
+      const name = serverName(positional, "reconnect <server> [--json]");
       const loaded = loadMcpConfig();
       const manager = new McpManager({ cwd, loaded, providerToken });
       try {

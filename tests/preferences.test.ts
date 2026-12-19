@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { loadPreferences, parsePreferences, preparePreferences } from "../dist/preferences.js";
 import { resolveModel } from "../dist/names.js";
 import { openProviders } from "../dist/providers.js";
-import { openSession } from "../dist/session.js";
-import { cli, runCli, workspace } from "./fixtures.ts";
+import { openTestSession as openSession, cli, runCli, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
 const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };

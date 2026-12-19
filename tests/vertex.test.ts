@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { openProviders } from "../dist/providers.js";
-import { openSession } from "../dist/session.js";
-import { runCli, workspace } from "./fixtures.ts";
+import { openTestSession as openSession, runCli, workspace } from "./fixtures.ts";
 
 const offline = {
   GOOGLE_CLOUD_API_KEY: "vertex-key",

@@ -4,8 +4,8 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { openProviders } from "../dist/providers.js";
-import { live, openSession } from "../dist/session.js";
-import { workspace } from "./fixtures.ts";
+import { live } from "../dist/session.js";
+import { openTestSession as openSession, workspace } from "./fixtures.ts";
 
 const realFetch = globalThis.fetch;
 

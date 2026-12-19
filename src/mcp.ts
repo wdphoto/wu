@@ -1,69 +1,40 @@
-/** MCP client connections and Durable tool registrations for Wu-owned mcp.json servers. */
-import { randomBytes } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { setTimeout as sleep } from "node:timers/promises";
-import manifest from "../package.json" with { type: "json" };
+/** MCP server policy, tool exposure and session controls. */
 import {
-  type CallToolResult,
   createMcpToolName,
   isMcpInputSchemaDeclarable,
-  limitMcpContent,
-  McpAuthRequiredError,
-  McpClient,
-  McpHttpError,
-  McpInitializeRejectedError,
-  McpSessionExpiredError,
-  McpTimeoutError,
-  type McpProtocolMode,
-  type McpRequestOptions,
-  type McpTransport,
   mcpNamespace,
   mcpServerSummary,
-  normalizeMcpInputSchema,
-  STATELESS_PROTOCOL_VERSION,
-  StdioTransport,
-  StreamableHttpTransport,
-  type Tool as McpTool,
-  toMcpModelContent,
 } from "@earendil-works/pi-mcp";
-import {
-  McpOAuthAuthorizationRequiredError,
-  type OAuthChallenge,
-} from "@earendil-works/pi-mcp/oauth";
-import type { JsonValue } from "@earendil-works/chord/json";
+import type { OAuthChallenge } from "@earendil-works/pi-mcp/oauth";
 import type { ToolNamespace, ToolRegistration } from "@earendil-works/pi-durable";
 import {
-  expandMcpHome,
   getMcpToolExposure,
   loadMcpConfig,
   type LoadedMcpConfig,
   mcpAuthPath,
   type McpExposure,
-  type McpHttpServerConfig,
-  type McpServerConfig,
   type McpServerEntry,
-  resolveMcpCwd,
-  resolveMcpEnv,
-  resolveMcpHeaders,
   updateMcpServerConfig,
   usesOAuth,
 } from "./mcp-config.js";
-import { createWuMcpAuthProvider, McpOAuthCredentialStore, signInMcpServer } from "./mcp-oauth.js";
-import type { AuthProvider } from "@earendil-works/pi-mcp";
+import { McpOAuthCredentialStore, signInMcpServer } from "./mcp-oauth.js";
+import {
+  authProviderName,
+  McpServerConnection,
+  type McpServerState,
+  type McpTransportFactory,
+} from "./mcp-connection.js";
+import { createToolRegistration } from "./mcp-tool.js";
 
-const DEFAULT_TIMEOUT_SECONDS = 60;
-const STDERR_TAIL_CHARS = 2000;
-const CONNECT_RETRY_DELAYS_MS = [250, 1000];
-const LISTEN_RETRY_DELAYS_MS = [1000, 5000, 30000];
-const RESTART_CONNECT_TIMEOUT_MS = 10000;
-const OUTPUT_FILE_MODE = 0o600;
+export {
+  createDefaultMcpTransport,
+  type McpConnectionOptions,
+  McpServerConnection,
+  type McpServerState,
+  type McpTransportFactory,
+} from "./mcp-connection.js";
+
 const RESERVED_TOOL_NAMES = new Set(["read", "write", "edit", "bash", "codemode", "tool_search"]);
-
-export type McpServerState =
-  "connecting" | "connected" | "disconnected" | "needs-auth" | "failed" | "closed" | "disabled";
 
 export type McpServerStatus = {
   name: string;
@@ -77,40 +48,8 @@ export type McpServerStatus = {
   error?: string;
 };
 
-export type McpTransportFactory = (
-  entry: McpServerEntry,
-  cwd: string,
-  authProvider: AuthProvider | undefined,
-) => McpTransport;
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isTransientError(error: unknown): boolean {
-  if (error instanceof McpHttpError) {
-    return (
-      error.status === 408 || error.status === 429 || (error.status >= 500 && error.status !== 501)
-    );
-  }
-  return error instanceof TypeError;
-}
-
 function firstLine(text: string) {
   return text.split("\n", 1)[0] ?? "";
-}
-
-function authProviderName(config: McpServerConfig) {
-  return "url" in config ? config.auth?.provider : undefined;
-}
-
-function signInRequiredMessage(entry: McpServerEntry): string {
-  const provider = authProviderName(entry.config);
-  return `MCP server "${entry.name}" requires sign-in. Run ${
-    provider
-      ? `/login ${provider}`
-      : `/mcp login ${entry.name} (or wu mcp login ${entry.name} in a shell)`
-  }.`;
 }
 
 export function entriesRequireCodemode(entries: readonly McpServerEntry[]): boolean {
@@ -138,410 +77,6 @@ export function describeTransport(entry: McpServerEntry): string {
   return "url" in config ? config.url : [config.command, ...(config.args ?? [])].join(" ");
 }
 
-export function createDefaultMcpTransport(
-  entry: McpServerEntry,
-  cwd: string,
-  authProvider: AuthProvider | undefined,
-): McpTransport {
-  const { config, name } = entry;
-  if ("url" in config) {
-    return new StreamableHttpTransport({
-      url: config.url,
-      headers: resolveMcpHeaders(config.headers, name),
-      ...(authProvider ? { authProvider } : {}),
-    });
-  }
-  return new StdioTransport({
-    command: expandMcpHome(config.command),
-    args: config.args?.map(expandMcpHome),
-    cwd: resolveMcpCwd(cwd, config.cwd),
-    env: resolveMcpEnv(config.env, name),
-    stderr: "pipe",
-  });
-}
-
-export interface McpConnectionOptions {
-  entry: McpServerEntry;
-  cwd: string;
-  credentials: McpOAuthCredentialStore;
-  providerToken?: (provider: string) => Promise<string | undefined>;
-  createTransport?: McpTransportFactory;
-  onTools?: (connection: McpServerConnection) => void;
-  onChange?: (connection: McpServerConnection) => void;
-}
-
-export class McpServerConnection {
-  readonly entry: McpServerEntry;
-  state: McpServerState = "connecting";
-  error: string | undefined;
-  tools: McpTool[] = [];
-  instructions: string | undefined;
-  challenge: OAuthChallenge | undefined;
-  private client: McpClient | undefined;
-  private opening: Promise<McpClient> | undefined;
-  private readonly shutdown = new AbortController();
-  private stderrTail: string | undefined;
-  private readonly cwd: string;
-  private readonly createTransport: McpTransportFactory;
-  private readonly authProvider: AuthProvider | undefined;
-  private readonly providerName: string | undefined;
-  private readonly onTools: (connection: McpServerConnection) => void;
-  private readonly onChange: ((connection: McpServerConnection) => void) | undefined;
-  private readyPromise: Promise<void> | undefined;
-
-  constructor(options: McpConnectionOptions) {
-    this.entry = options.entry;
-    this.cwd = options.cwd;
-    this.createTransport = options.createTransport ?? createDefaultMcpTransport;
-    this.onTools = options.onTools ?? (() => {});
-    this.onChange = options.onChange;
-    this.providerName = authProviderName(this.entry.config);
-    const url = this.oauthUrl;
-    if (url && "url" in this.entry.config) {
-      this.authProvider = createWuMcpAuthProvider({
-        serverUrl: url,
-        name: this.entry.name,
-        config: this.entry.config.oauth ?? {},
-        store: options.credentials.forServer(this.entry.name, url),
-        onChallenge: (challenge) => {
-          this.challenge = challenge;
-        },
-      });
-    } else if (this.providerName) {
-      const provider = this.providerName;
-      this.authProvider = {
-        token: async () => options.providerToken?.(provider),
-        onUnauthorized: async () => {
-          throw new Error(signInRequiredMessage(this.entry));
-        },
-      };
-    }
-  }
-
-  get name() {
-    return this.entry.name;
-  }
-
-  get timeoutMs() {
-    return (this.entry.config.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000;
-  }
-
-  get oauthUrl(): string | undefined {
-    return usesOAuth(this.entry.config) && "url" in this.entry.config
-      ? this.entry.config.url
-      : undefined;
-  }
-
-  start(): Promise<void> {
-    this.readyPromise ??= this.open().then(
-      async (client) => {
-        let assigned = false;
-        try {
-          if (this.shutdown.signal.aborted) {
-            await client.close().catch(() => {});
-            return;
-          }
-          const tools = client.serverCapabilities?.tools ? await client.listTools() : [];
-          if (this.shutdown.signal.aborted) {
-            await client.close().catch(() => {});
-            return;
-          }
-          this.client = client;
-          assigned = true;
-          this.tools = tools;
-          this.instructions = client.instructions?.trim() || undefined;
-          this.state = "connected";
-          this.error = undefined;
-          this.onTools(this);
-          this.changed();
-        } catch (error) {
-          if (assigned && this.client === client) this.client = undefined;
-          await client.close().catch(() => {});
-          const wrapped = this.connectFailed(error);
-          this.error = wrapped.message;
-          this.changed();
-        }
-      },
-      (error) => {
-        const wrapped = this.connectFailed(error);
-        this.error = wrapped.message;
-        this.changed();
-      },
-    );
-    return this.readyPromise;
-  }
-
-  private changed() {
-    this.onChange?.(this);
-  }
-
-  private needsSignIn(error: unknown): boolean {
-    return (
-      error instanceof McpOAuthAuthorizationRequiredError ||
-      (this.authProvider !== undefined && error instanceof McpAuthRequiredError) ||
-      (this.providerName !== undefined &&
-        error instanceof Error &&
-        error.message.includes("requires sign-in"))
-    );
-  }
-
-  private async open(): Promise<McpClient> {
-    this.state = "connecting";
-    this.changed();
-    const retries = "url" in this.entry.config ? CONNECT_RETRY_DELAYS_MS : [];
-    const configured = this.entry.config.protocol;
-    let protocol: McpProtocolMode = configured ?? "auto";
-    let rejected: McpInitializeRejectedError | undefined;
-    for (let attempt = 0; ; ) {
-      this.stderrTail = undefined;
-      try {
-        return await this.connectOnce(protocol, rejected ? RESTART_CONNECT_TIMEOUT_MS : undefined);
-      } catch (error) {
-        const restart =
-          configured === undefined &&
-          !rejected &&
-          !("url" in this.entry.config) &&
-          error instanceof McpInitializeRejectedError &&
-          !(error.discoverError instanceof McpTimeoutError);
-        if (restart && !this.shutdown.signal.aborted) {
-          rejected = error;
-          protocol = STATELESS_PROTOCOL_VERSION;
-          continue;
-        }
-        const reported = rejected ?? error;
-        const delay = retries[attempt++];
-        if (this.shutdown.signal.aborted || delay === undefined || !isTransientError(error))
-          throw reported;
-        await sleep(delay, undefined, { signal: this.shutdown.signal }).catch(() => undefined);
-        if (this.shutdown.signal.aborted) throw reported;
-      }
-    }
-  }
-
-  private async connectOnce(
-    protocol: McpProtocolMode,
-    connectTimeoutMs?: number,
-  ): Promise<McpClient> {
-    const client = new McpClient({
-      name: "wu",
-      version: manifest.version,
-      protocol,
-      requestTimeoutMs: this.timeoutMs,
-      ...(connectTimeoutMs === undefined
-        ? {}
-        : { connectTimeoutMs: Math.min(connectTimeoutMs, this.timeoutMs) }),
-      roots: [{ uri: pathToFileURL(this.cwd).href, name: basename(this.cwd) }],
-    });
-    let closing: Promise<void> | undefined;
-    const closeClient = () => {
-      closing ??= client.close().catch(() => undefined);
-      return closing;
-    };
-    this.shutdown.signal.addEventListener("abort", closeClient, { once: true });
-    let transport: McpTransport | undefined;
-    try {
-      transport = this.createTransport(this.entry, this.cwd, this.authProvider);
-      await client.connect(transport);
-      client.onNotification("notifications/tools/list_changed", () => {
-        void this.refreshTools(client);
-      });
-      const stdio = transport instanceof StdioTransport ? transport : undefined;
-      client.onClose(() => this.handleClientClose(client, stdio));
-      if (
-        client.protocolVersion === STATELESS_PROTOCOL_VERSION &&
-        client.serverCapabilities?.tools?.listChanged
-      ) {
-        void this.watchToolChanges(client);
-      }
-      return client;
-    } catch (error) {
-      await closeClient();
-      if (transport instanceof StdioTransport)
-        this.stderrTail = transport.stderr.trim().slice(-STDERR_TAIL_CHARS) || undefined;
-      throw error;
-    } finally {
-      this.shutdown.signal.removeEventListener("abort", closeClient);
-    }
-  }
-
-  private connectFailed(error: unknown): Error {
-    if (this.needsSignIn(error) && !this.shutdown.signal.aborted) {
-      this.state = "needs-auth";
-      this.error = undefined;
-      return new Error(signInRequiredMessage(this.entry));
-    }
-    this.state = this.shutdown.signal.aborted ? "closed" : "failed";
-    const detail = this.stderrTail
-      ? `${errorMessage(error)}\n${this.stderrTail}`
-      : errorMessage(error);
-    this.error = detail;
-    return new Error(`MCP server "${this.entry.name}" failed to connect: ${detail}`);
-  }
-
-  private handleClientClose(client: McpClient, stdio: StdioTransport | undefined) {
-    if (this.client !== client || this.shutdown.signal.aborted) return;
-    this.client = undefined;
-    this.state = "disconnected";
-    const stderr = stdio ? stdio.stderr.trim().slice(-STDERR_TAIL_CHARS) : "";
-    this.error = stderr ? `Connection closed\n${stderr}` : "Connection closed";
-    this.changed();
-  }
-
-  private async watchToolChanges(client: McpClient) {
-    const current = () =>
-      this.client === client &&
-      !this.shutdown.signal.aborted &&
-      client.connectionState === "connected";
-    const lastDelay = LISTEN_RETRY_DELAYS_MS[LISTEN_RETRY_DELAYS_MS.length - 1] ?? 0;
-    let ends = 0;
-    for (let opened = 0; current(); opened++) {
-      const openedAt = Date.now();
-      try {
-        const subscription = await client.listen(
-          { toolsListChanged: true },
-          { signal: this.shutdown.signal },
-        );
-        if (!subscription.notifications.toolsListChanged) {
-          subscription.close();
-          return;
-        }
-        if (opened > 0) void this.refreshTools(client);
-        await subscription.closed;
-      } catch {
-        /* reopened below */
-      }
-      ends = Date.now() - openedAt > lastDelay ? 1 : ends + 1;
-      const delay = LISTEN_RETRY_DELAYS_MS[ends - 1];
-      if (delay === undefined || !current()) return;
-      await sleep(delay, undefined, { signal: this.shutdown.signal }).catch(() => undefined);
-    }
-  }
-
-  private async refreshTools(client: McpClient) {
-    try {
-      const tools = await client.listTools();
-      if (this.client !== client || this.shutdown.signal.aborted) return;
-      this.tools = tools;
-      this.onTools(this);
-    } catch (error) {
-      this.error = `Failed to refresh tools: ${errorMessage(error)}`;
-    }
-    this.changed();
-  }
-
-  private async getClient(): Promise<McpClient> {
-    if (this.shutdown.signal.aborted) throw Error(`MCP server "${this.entry.name}" is closed`);
-    if (this.client?.connectionState === "connected") return this.client;
-    this.opening ??= this.open().finally(() => {
-      this.opening = undefined;
-    });
-    let client: McpClient | undefined;
-    try {
-      client = await this.opening;
-      if (this.shutdown.signal.aborted) {
-        await client.close().catch(() => undefined);
-        throw Error(`MCP server "${this.entry.name}" is closed`);
-      }
-      const tools = client.serverCapabilities?.tools ? await client.listTools() : [];
-      if (this.shutdown.signal.aborted) {
-        await client.close().catch(() => undefined);
-        throw Error(`MCP server "${this.entry.name}" is closed`);
-      }
-      this.client = client;
-      this.tools = tools;
-      this.instructions = client.instructions?.trim() || undefined;
-      this.state = "connected";
-      this.error = undefined;
-      this.onTools(this);
-      this.changed();
-      return client;
-    } catch (error) {
-      await client?.close().catch(() => undefined);
-      const wrapped = this.connectFailed(error);
-      this.error = wrapped.message;
-      this.changed();
-      throw wrapped;
-    }
-  }
-
-  private async withClient<T>(
-    run: (client: McpClient) => Promise<T>,
-    readOnly = false,
-  ): Promise<T> {
-    for (let attempt = 1; ; attempt++) {
-      const client = await this.getClient();
-      try {
-        return await run(client);
-      } catch (error) {
-        if (readOnly && attempt === 1 && isTransientError(error)) {
-          await sleep(CONNECT_RETRY_DELAYS_MS[0] ?? 250);
-          continue;
-        }
-        if (error instanceof McpSessionExpiredError && attempt === 1) {
-          if (this.client === client) this.client = undefined;
-          await client.close().catch(() => undefined);
-          continue;
-        }
-        if (!this.needsSignIn(error)) throw error;
-        if (this.client === client) this.client = undefined;
-        await client.close().catch(() => undefined);
-        this.state = "needs-auth";
-        this.error = undefined;
-        this.changed();
-        throw new Error(signInRequiredMessage(this.entry));
-      }
-    }
-  }
-
-  callTool(
-    name: string,
-    args: Record<string, unknown>,
-    options: McpRequestOptions,
-  ): Promise<CallToolResult> {
-    return this.withClient((client) => client.callTool(name, args, options));
-  }
-
-  async reconnect() {
-    await this.readyPromise?.catch(() => undefined);
-    await this.opening?.catch(() => undefined);
-    if (this.shutdown.signal.aborted) throw Error(`MCP server "${this.entry.name}" is closed`);
-    if (this.client) {
-      const client = this.client;
-      this.client = undefined;
-      await client.close().catch(() => undefined);
-    }
-    const late = (this as unknown as { client: McpClient | undefined }).client;
-    if (late) {
-      this.client = undefined;
-      await late.close().catch(() => undefined);
-    }
-    this.state = "connecting";
-    this.error = undefined;
-    this.changed();
-    this.readyPromise = undefined;
-    await this.start();
-  }
-
-  async close() {
-    this.shutdown.abort();
-    this.state = "closed";
-    this.changed();
-    const client = this.client;
-    this.client = undefined;
-    await Promise.all([
-      client?.close().catch(() => undefined),
-      this.opening?.catch(() => undefined),
-      this.readyPromise?.catch(() => undefined),
-    ]);
-    const late = (this as unknown as { client: McpClient | undefined }).client;
-    this.client = undefined;
-    if (late) await late.close().catch(() => undefined);
-    if (this.authProvider && "settled" in this.authProvider) {
-      await (this.authProvider as { settled(): Promise<void> }).settled().catch(() => undefined);
-    }
-  }
-}
-
 export interface McpManagerOptions {
   configPath?: string;
   loaded?: LoadedMcpConfig;
@@ -566,7 +101,7 @@ export class McpManager {
   private readonly connections = new Map<string, McpServerConnection>();
   private readonly listeners = new Set<() => void>();
   private readonly toolOwners = new Map<string, string>();
-  private closed = false;
+  private closing: Promise<void> | undefined;
 
   constructor(options: McpManagerOptions) {
     this.cwd = options.cwd;
@@ -600,11 +135,12 @@ export class McpManager {
   }
 
   start() {
-    if (this.closed) return;
+    if (this.closing) return;
     for (const entry of this.enabledEntries()) this.ensureConnection(entry);
   }
 
   private ensureConnection(entry: McpServerEntry): McpServerConnection {
+    if (this.closing) throw Error("MCP manager is closed");
     let connection = this.connections.get(entry.name);
     if (connection) return connection;
     connection = new McpServerConnection({
@@ -708,7 +244,7 @@ export class McpManager {
         used.add(name);
         this.toolOwners.set(name, owner);
         const deferred = exposure === "codemode" || exposure === "deferred";
-        const registration = this.createToolRegistration({
+        const registration = createToolRegistration(this, {
           entry,
           tool,
           name,
@@ -723,72 +259,6 @@ export class McpManager {
       namespaces: declared,
       toolNames: registrations.map((item) => item.registration.name),
     };
-  }
-
-  private createToolRegistration(options: {
-    entry: McpServerEntry;
-    tool: McpTool;
-    name: string;
-    namespace: ToolNamespace;
-    deferred?: true;
-  }): ToolRegistration {
-    const manager = this;
-    const { entry, tool, name, namespace } = options;
-    const server = entry.name;
-    const label = `${server}/${tool.name}`;
-    const description =
-      tool.description?.trim() || tool.title || `MCP tool ${tool.name} from server ${server}`;
-    const parameters = normalizeMcpInputSchema(tool.inputSchema) as ToolRegistration["parameters"];
-    return {
-      name,
-      description,
-      parameters,
-      namespace,
-      replay: "unsafe",
-      ...(options.deferred ? { deferred: true as const } : {}),
-      async execute(args, api, context) {
-        const current = managerEntry(server);
-        if (!current || current.config.enabled === false)
-          throw Error(`MCP server "${server}" is disabled.`);
-        const live = managerConnection(server);
-        if (!live) throw Error(`MCP server "${server}" is not connected.`);
-        if (getMcpToolExposure(current.config, tool.name) === "hidden")
-          throw Error(`MCP tool "${label}" is hidden.`);
-        const result = await live.callTool(tool.name, (args ?? {}) as Record<string, unknown>, {
-          ...(context.abortSignal ? { signal: context.abortSignal } : {}),
-          timeoutMs: live.timeoutMs,
-        });
-        const converted = await toMcpModelContent(server, result, {
-          saveOutput: saveMcpOutput,
-        });
-        if (result.isError && converted.filter((part) => part.type === "text").length === 0)
-          converted.push({ type: "text", text: `MCP tool ${label} returned an error` });
-        const limited = await limitMcpContent(converted, saveMcpOutput);
-        if (limited.fullOutputPath) {
-          api.diagnostic({
-            severity: "info",
-            code: "full_output",
-            message: `Full output: ${limited.fullOutputPath}`,
-          });
-        }
-        const details: Record<string, JsonValue> = {
-          server,
-          tool: tool.name,
-          ...(limited.fullOutputPath ? { fullOutputPath: limited.fullOutputPath } : {}),
-        };
-        return {
-          output: limited.content,
-          details: details as JsonValue,
-          ...(result.isError ? { isError: true as const } : {}),
-        };
-      },
-    };
-    function managerEntry(name: string) {
-      return manager.entry(name);
-    }
-    function managerConnection(name: string) {
-      return manager.connection(name);
-    }
   }
 
   status(): McpServerStatus[] {
@@ -840,7 +310,7 @@ export class McpManager {
       throw Error(
         `MCP server "${name}" does not use OAuth (it has an Authorization header or auth provider).`,
       );
-    const config = entry.config as McpHttpServerConfig;
+    const config = entry.config;
     await signInMcpServer({
       name: entry.name,
       serverUrl: config.url,
@@ -888,16 +358,17 @@ export class McpManager {
     this.emit();
   }
 
-  async close() {
-    this.closed = true;
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     const connections = [...this.connections.values()];
     this.connections.clear();
-    await Promise.all(connections.map((connection) => connection.close()));
+    // Publish shutdown before connection.close() can notify subscribers.
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    this.closing = promise;
+    void Promise.all(connections.map((connection) => connection.close())).then(
+      () => resolve(),
+      reject,
+    );
+    return this.closing;
   }
-}
-
-async function saveMcpOutput(data: string | Uint8Array, extension: string): Promise<string> {
-  const path = join(tmpdir(), `wu-mcp-${randomBytes(8).toString("hex")}${extension}`);
-  await writeFile(path, data, { mode: OUTPUT_FILE_MODE, flag: "wx" });
-  return path;
 }

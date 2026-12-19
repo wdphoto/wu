@@ -9,8 +9,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { openAI, piLogin } from "../dist/models.js";
-import { openSession } from "../dist/session.js";
-import { childEnv, runCli, workspace } from "./fixtures.ts";
+import { openTestSession as openSession, childEnv, runCli, workspace } from "./fixtures.ts";
 
 async function connect() {
   const { models, authorize } = openAI();

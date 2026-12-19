@@ -3,6 +3,7 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { McpServerConnection } from "../dist/mcp.js";
 import { IdentityEnv } from "../dist/identity-env.js";
 import { live, hasQueuedWrite } from "../dist/session.js";
 import { defaultToolNames } from "../dist/preferences.js";
@@ -23,7 +24,18 @@ const session = await open(
     ? { defaultTools: [...defaultToolNames, "codemode"] }
     : {},
 );
-if (phase === "tool-aborted") {
+if (phase === "mcp") {
+  const run = McpServerConnection.prototype.callTool;
+  // The server logged the effect but Durable has no committed result yet.
+  McpServerConnection.prototype.callTool = async function (...args) {
+    await run.call(this, ...args);
+    return crash();
+  };
+  fake.setResponses([
+    reply(fauxToolCall("mcp__fixture__echo", { text: "once" }), { stopReason: "toolUse" }),
+  ]);
+  await session.send("call once");
+} else if (phase === "tool-aborted") {
   session.watch.start(async (call) => {
     if (call.kind === "value" && live(call.value).tools?.[0]?.status === "done") crash();
   });

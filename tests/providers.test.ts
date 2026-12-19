@@ -6,10 +6,10 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { openProviders } from "../dist/providers.js";
 import { piLogin } from "../dist/models.js";
-import { guardedModels, openSession } from "../dist/session.js";
+import { guardedModels } from "../dist/session.js";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { fixture, workspace } from "./fixtures.ts";
+import { openTestSession as openSession, fixture, workspace } from "./fixtures.ts";
 
 const realFetch = globalThis.fetch;
 

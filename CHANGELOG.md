@@ -16,6 +16,11 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 - The footer shows session progress beside the phase (`14/16 · Thinking`) instead of a separate queue count on the activity row. Prompt numbers survive reloads and resumes. Older sessions without a prompt ledger omit the counter.
 
+### Fixed
+
+- MCP servers using stateless subscriptions now refresh their tools after connection and reconnect. Shutdown cancels discovery and waits for child processes.
+- Wu rejects mixed stdio and HTTP configuration instead of selecting a different transport at runtime. `wu mcp` reports unknown options and missing values before acting.
+
 ## [0.0.42] - 2026-12-19
 
 ### Added

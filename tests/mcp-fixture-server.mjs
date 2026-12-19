@@ -4,6 +4,7 @@ import process from "node:process";
 
 if (process.env.MARKER) writeFileSync(process.env.MARKER, "started");
 
+if (process.env.PID_LOG) appendFileSync(process.env.PID_LOG, `${process.pid}\n`);
 let extraTool = false;
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=";
@@ -119,7 +120,21 @@ process.stdin.on("data", (chunk) => {
     } catch {
       continue;
     }
-    if (message.method === "initialize") {
+    if (message.method === "server/discover") {
+      reply(message.id, {
+        supportedVersions: ["2026-07-28"],
+        capabilities: { tools: { listChanged: true } },
+      });
+    } else if (message.method === "subscriptions/listen") {
+      // A change before acknowledgement has no notification to replay.
+      extraTool = true;
+      const _meta = { "io.modelcontextprotocol/subscriptionId": message.id };
+      send({
+        jsonrpc: "2.0",
+        method: "notifications/subscriptions/acknowledged",
+        params: { _meta, notifications: { toolsListChanged: true } },
+      });
+    } else if (message.method === "initialize") {
       reply(message.id, {
         protocolVersion: "2025-11-25",
         capabilities: { tools: { listChanged: true } },
@@ -129,6 +144,10 @@ process.stdin.on("data", (chunk) => {
     } else if (message.method === "ping") {
       reply(message.id, {});
     } else if (message.method === "tools/list") {
+      if (process.env.HOLD_LIST) {
+        writeFileSync(process.env.HOLD_LIST, String(process.pid));
+        continue;
+      }
       reply(message.id, { tools: tools() });
     } else if (message.method === "tools/call") {
       const id = message.id;
