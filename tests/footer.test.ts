@@ -199,6 +199,21 @@ test("status row names every phase in solid phase ink", () => {
   }
 });
 
+test("session progress shares the status row and yields to the phase at narrow widths", () => {
+  const footer = new Footer();
+  footer.progress = "14/16";
+  footer.phase = "thinking";
+  footer.setStatus("Copied last answer");
+  const [dash, status] = footer.render(60).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(dash, "■ 0/0");
+  assert.equal(status, "14/16 · Thinking  Copied last answer");
+  assert.equal(
+    stripVTControlCharacters(footer.render(18, true)[1] ?? "").trim(),
+    "14/16 · Thinking",
+  );
+  assert.equal(stripVTControlCharacters(footer.render(10, true)[1] ?? "").trim(), "Thinking");
+});
+
 test("status term stays solid while a note pulses/fades and truncates", () => {
   const footer = new Footer();
   footer.theme = "dark";

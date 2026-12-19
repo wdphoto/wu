@@ -1171,6 +1171,7 @@ async function edit(
             attachingShell = false;
           }
           admitted = true;
+          render();
         });
         if (session.lastOutcome?.incomplete)
           note = "Reply stopped at the output limit; output is incomplete.";

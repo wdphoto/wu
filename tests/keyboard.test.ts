@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { cli, workspace, fauxSession, withHome } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 import { project } from "../dist/storage.js";
+import { live } from "../dist/session.js";
 
 const script = join(import.meta.dirname, "interactive.ts");
 const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };
@@ -208,6 +209,7 @@ test("clearing a newer draft during preflight prevents restoration", async (t) =
     await expect("login failed");
     tty.write("replacement\r");
     await expect("Accepted.");
+    await expect("1/1");
     tty.write("/quit\r");
     await expect(leave);
   });
@@ -271,7 +273,7 @@ test("queued prompts stay in Durable order across an interrupted turn", async (t
       await expect("Queued 1: second");
       tty.write("third\r");
       await expect("Queued 2: third");
-      await expect("2 queued");
+      await expect("1/3");
       process.kill(tty.pid, "SIGUSR2");
     },
     [],
@@ -279,6 +281,7 @@ test("queued prompts stay in Durable order across an interrupted turn", async (t
   );
   const session = await fauxSession(cwd).open();
   try {
+    assert.doesNotMatch(session.recoveryFooter ?? "", /2 queued/);
     assert.deepEqual(
       session.queued?.flatMap((item) => (item.mode === "write" ? [] : [item.content])),
       ["second", "third"],
@@ -286,10 +289,19 @@ test("queued prompts stay in Durable order across an interrupted turn", async (t
   } finally {
     await session.close();
   }
+  // Closing the paused inspector must not forget the active submission.
+  const again = await fauxSession(cwd).open();
+  try {
+    const active = live(again.watch.value).run?.inputs.at(-1);
+    assert.ok(active);
+    assert.equal(again.promptNumber(active), 1);
+  } finally {
+    await again.close();
+  }
   await runTerminal(cwd, script, {}, async (tty, expect) => {
     await expect("Queued 1: second");
     await expect("Queued 2: third");
-    await expect("2 queued");
+    await expect("1/3");
     tty.write("\x1b");
     await expect("aborted");
     tty.write("/quit\r");
@@ -318,13 +330,15 @@ test("one queued follow-up does not consume the next draft", async (t) => {
     tty.write("first\r");
     await expect("[waiting]");
     tty.write("second\r");
-    await expect("1 queued");
+    await expect("1/2");
     tty.write("third draft");
     await expect("third draft");
     process.kill(tty.pid, "SIGUSR2");
     await expect("Follow-up done.");
+    await expect("2/2");
     tty.write("\r");
     await expect("Draft done.");
+    await expect("3/3");
     tty.write("/quit\r");
     await expect(leave);
   });

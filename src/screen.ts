@@ -592,6 +592,7 @@ export class Footer {
   tool = "";
   location = "";
   quota = "";
+  progress = "";
   phase: LightPhase = "idle";
   theme: Theme = "terminal";
   still = false;
@@ -739,11 +740,18 @@ export class Footer {
     const age = now - this.statusAt;
     const noteVisible = Boolean(this.statusText) && age < STATUS_NOTE_TOTAL_MS;
     const term = lightTerm(this.phase);
-    const termWidth = visibleWidth(term);
-    const termShown = this.light.paint(term, this.phase, 1, {
-      theme: this.theme,
-      reduced: this.still,
-    });
+    // Keep the whole phase on narrow panes rather than clipping it for a counter.
+    const prefix =
+      this.progress && visibleWidth(this.progress + " · " + term) <= space
+        ? this.progress + " · "
+        : "";
+    const termWidth = visibleWidth(prefix + term);
+    const termShown =
+      dim(prefix) +
+      this.light.paint(term, this.phase, 1, {
+        theme: this.theme,
+        reduced: this.still,
+      });
     let status: string;
     if (noteVisible) {
       const noteSpace = space - termWidth - 2;
@@ -1305,7 +1313,15 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const agent = view.docs["pi.agent"] as AgentState;
     const ref = agent.model;
     const model = ref && models.getModel(ref.provider, ref.modelId);
-    const queued = pending.length;
+    // Esc may empty the inbox before the running input finishes stopping.
+    // Prefer its committed sequence; only count queued user inputs (not
+    // compaction writes) when there is no active submission to identify.
+    const total = session.promptTotal;
+    const active = state.run?.inputs.at(-1);
+    // Earlier versions could drop a placed input on reopen. Don't guess its number.
+    const position = active === undefined ? total - pending.length : session.promptNumber(active);
+    status.progress =
+      total > 0 && position !== undefined && position >= 0 ? `${position}/${total}` : "";
     let compactionEntries = 0;
     for (const item of view.items)
       if (item.kind === "entry" && CompactionEntry.is(item.entry)) compactionEntries++;
@@ -1394,10 +1410,9 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         : "";
     status.important = [
       failureReason,
-      queued && !session.recovery && queued + " queued",
       hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
       session.readOnly && "read-only",
-      session.recovery,
+      session.recoveryFooter,
       state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
       !model && (ref ? clean(modelRefText(ref)) : "Model") + " unavailable · choose /model",
       session.warning,

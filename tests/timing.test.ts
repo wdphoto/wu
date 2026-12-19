@@ -120,8 +120,25 @@ test("the live row replaces a pending call and committed rows keep long duration
       assert.equal((live.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(live, /■ /);
       assert.match(live, /\d\.\ds/);
-      assert.match(live, /■ 0\/0[\s\S]* · bash\s*\n\s*Tool\s*$/);
+      assert.match(live, /■ 0\/0[\s\S]* · bash\s*\n\s*1\/1 · Tool\s*$/);
       assert.doesNotMatch(live, /↑|t\/s/);
+
+      // An earlier Wu could drop a placed input from the ledger on reopen.
+      // The total alone can't identify which prompt is still running.
+      const oldLive = liveView.docs["pi.live"];
+      panel.render(
+        {
+          ...liveView,
+          docs: {
+            ...liveView.docs,
+            "pi.live": { ...oldLive, run: { ...oldLive.run, inputs: [42] } },
+          },
+        },
+        "",
+        new Set(),
+        new Map(),
+      );
+      assert.equal(stripVTControlCharacters(panel.ui.render(60).at(-1) ?? "").trim(), "Tool");
 
       const result = view.items.find(
         (item) => item.kind === "entry" && item.entry.kind === "pi.tool-result",

@@ -41,10 +41,30 @@ test("withdrawn follow-ups are durable, ordered and keep the primary failure", a
     const second = session.send("second prompt", () => admitted[1]?.resolve());
     const third = session.send("third prompt", () => admitted[2]?.resolve());
     await Promise.all(admitted.map((item) => item.promise));
-    gate.release();
+    // During cancellation the inbox can empty before the active run stops.
+    const active = await viewOf(session);
+    const panel = screen(session, (cause) => {
+      throw cause;
+    });
+    let progress = "";
+    try {
+      panel.ui.requestRender = () => {};
+      Object.defineProperty(panel.ui.terminal, "rows", { value: 24 });
+      panel.render(
+        { ...active, docs: { ...active.docs, "pi.inbox": { items: [] } } },
+        "",
+        new Set(),
+        new Map(),
+      );
+      progress = stripVTControlCharacters(panel.ui.render(60).at(-1) ?? "").trim();
+    } finally {
+      panel.dispose();
+      gate.release();
+    }
     await assert.rejects(first, /model_error|permanent|error/);
     await assert.rejects(second, /run_failed/);
     await assert.rejects(third, /run_failed/);
+    assert.match(progress, /^1\/3 · /);
     const notes = withdrawn(await viewOf(session));
     assert.deepEqual(
       notes.map((item) => ({ text: item.text, reason: item.reason })),
@@ -58,6 +78,7 @@ test("withdrawn follow-ups are durable, ordered and keep the primary failure", a
   }
   const reopened = await open();
   try {
+    assert.equal(reopened.promptTotal, 3);
     const transcript = new ConversationTranscript((q, n, c) =>
       reopened.root.entries(q, n, undefined, c),
     );

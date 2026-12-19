@@ -55,6 +55,7 @@ test("reload reexecs the exact session and picks up new files", async (t) => {
     assert.equal(tty.pid, pid);
     await expect("Hello");
     await expect("Wu reloaded · " + manifest.version);
+    await expect("1/1");
     tty.write("/session\r");
     await expect("Session: ");
     await new Promise((resolve) => setTimeout(resolve, 100));

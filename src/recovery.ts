@@ -82,7 +82,7 @@ async function unfinishedCodemodeChildren(
   return false;
 }
 
-function describe({ tasks, submissions }: HarnessInspection, live: LiveState, cancelling: boolean) {
+function describe({ tasks }: HarnessInspection, live: LiveState, cancelling: boolean) {
   const parts = new Set<string>();
   for (const slot of live.tools ?? []) {
     // During cancellation, "done" can mean the abort result committed
@@ -103,8 +103,6 @@ function describe({ tasks, submissions }: HarnessInspection, live: LiveState, ca
   }
   if (!parts.size && live.run) parts.add(live.tools ? "tool round" : "model response");
   if (live.compactions?.length) parts.add("compaction");
-  const queued = submissions.filter((item) => item.status === "queued").length;
-  if (queued) parts.add(queued + " queued");
   return [...parts].join(" · ") || "unfinished tasks";
 }
 
@@ -123,14 +121,27 @@ export async function inspectRecovery(harness: Harness, root: Conversation, live
     }
   }
 
-  function status() {
-    return (cancelling ? "Cancellation pending: " : "Interrupted work: ") + description;
+  const queued = submissions.filter((item) => item.status === "queued").length;
+  function status(includeQueue = true) {
+    return (
+      (cancelling ? "Cancellation pending: " : "Interrupted work: ") +
+      description +
+      (includeQueue && queued ? ` · ${queued} queued` : "")
+    );
+  }
+  function message(includeQueue: boolean) {
+    if (!pending) return undefined;
+    return (
+      status(includeQueue) + (cancelling ? " · Esc to finish" : " · /continue or Esc to discard")
+    );
   }
 
   return {
     get message() {
-      if (!pending) return undefined;
-      return status() + (cancelling ? " · Esc to finish" : " · /continue or Esc to discard");
+      return message(true);
+    },
+    get footer() {
+      return message(false);
     },
     get queued() {
       return pending ? inbox?.items : undefined;

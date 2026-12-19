@@ -1865,10 +1865,15 @@ async function openSessionAttempt(
         }, ctx);
       }
 
+      // Durable mounts only its built-in docs in the watch. Mirror the last
+      // committed sequence, not a count of rows in the windowed transcript.
+      let promptTotal = 0;
+      const promptNumbers = new Map<SubmissionId, number>();
       async function reconcilePendingPrompts() {
-        if (inspectOnly) return;
         const pending = await pendingPrompts();
-        if (!pending.prompts.length) return;
+        promptTotal = pending.nextSeq - 1;
+        for (const prompt of pending.prompts) promptNumbers.set(prompt.id, prompt.seq);
+        if (inspectOnly || !pending.prompts.length) return;
         const keep: PendingPrompt[] = [];
         const withdrawnPrompts: { prompt: PendingPrompt; reason: string; detail?: string }[] = [];
         for (const prompt of pending.prompts) {
@@ -1878,7 +1883,9 @@ async function openSessionAttempt(
             withdrawnPrompts.push({ prompt, reason: "missing" });
             continue;
           }
-          if (record.status === "done" || record.status === "placed") continue;
+          // Placed inputs may still be running. Keep their sequence available
+          // across repeated opens of an interrupted run until they settle.
+          if (record.status === "done") continue;
           if (record.status === "unanswered") {
             if (record.entry === undefined) {
               const detail = detailText(record.detail);
@@ -2295,6 +2302,15 @@ async function openSessionAttempt(
         get recovery() {
           return recovery.message;
         },
+        get recoveryFooter() {
+          return recovery.footer;
+        },
+        promptNumber(id: SubmissionId) {
+          return promptNumbers.get(id);
+        },
+        get promptTotal() {
+          return promptTotal;
+        },
         get queued() {
           return recovery.queued;
         },
@@ -2494,17 +2510,19 @@ async function openSessionAttempt(
           });
         },
         async send(content: string, onAdmitted?: () => void) {
-          let admittedPrompt: PendingPrompt | undefined;
-          const submissionId = await admit(async () => {
-            return await root.commit(async (tx) => {
+          const prompt = await admit(async () => {
+            const accepted = await root.commit(async (tx) => {
               const id = await root.admit(tx, { type: "input", content });
               const doc = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
               const prompt: PendingPrompt = { seq: doc.nextSeq++, id, text: content };
               doc.prompts.push(prompt);
-              admittedPrompt = prompt;
-              return id;
+              return prompt;
             }, ctx);
+            promptTotal = accepted.seq;
+            promptNumbers.set(accepted.id, accepted.seq);
+            return accepted;
           });
+          const submissionId = prompt.id;
           admittedInput = true;
           // The prompt is durable even if looking up its submission fails.
           onAdmitted?.();
@@ -2526,15 +2544,6 @@ async function openSessionAttempt(
           }
           if (result.type === "input" && result.entry === undefined) {
             const detail = detailText(result.detail);
-            const prompt = admittedPrompt ?? {
-              seq: 0,
-              id: submissionId,
-              text: content,
-            };
-            if (!prompt.seq) {
-              const pending = await pendingPrompts();
-              prompt.seq = pending.nextSeq++;
-            }
             await recordWithdrawnPrompt(prompt, result.reason, detail);
             throw new WithdrawnPromptError(content, result.reason, detail);
           }

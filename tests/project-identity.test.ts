@@ -96,6 +96,7 @@ test("old history is inspect-only in a replacement checkout", async (t) => {
     const session = await replacement.open();
     try {
       assert.equal(session.inspectOnly, "checkout-changed");
+      assert.equal(session.promptTotal, 1);
       assert.match(session.notice ?? "", /inspect-only/);
       await assert.rejects(session.send("write?"), /inspect-only/i);
       await assert.rejects(session.compact(), /inspect-only/i);
@@ -153,9 +154,9 @@ test("a legacy path-only session is inspect-only and never grants writes", async
     try {
       db.exec("BEGIN");
       db.prepare(
-        "DELETE FROM document_revisions WHERE document_id IN (SELECT id FROM documents WHERE kind = 'wu.project')",
+        "DELETE FROM document_revisions WHERE document_id IN (SELECT id FROM documents WHERE kind IN ('wu.project','wu.pending'))",
       ).run();
-      db.prepare("DELETE FROM documents WHERE kind = 'wu.project'").run();
+      db.prepare("DELETE FROM documents WHERE kind IN ('wu.project','wu.pending')").run();
       db.exec("COMMIT");
     } finally {
       db.close();
@@ -168,6 +169,7 @@ test("a legacy path-only session is inspect-only and never grants writes", async
     const session = await reopened.open();
     try {
       assert.equal(session.inspectOnly, "legacy");
+      assert.equal(session.promptTotal, 0, "no lifetime estimate without a prompt ledger");
       await assert.rejects(session.send("change files"), /inspect-only/i);
       await assert.rejects(session.compact(), /inspect-only/i);
       await assert.rejects(session.abort(), /inspect-only/i);
