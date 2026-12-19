@@ -29,6 +29,7 @@ type ToolRow = {
   callId?: string;
   preview: string;
   meta?: string;
+  command?: string;
   text: string;
   pages?: string[];
   spill?: string;
@@ -113,6 +114,20 @@ function label(value: unknown, limit = 96) {
         .slice(0, limit)
         .replace(/[\ud800-\udbff]$/, "")
     : "";
+}
+
+function commandPreview(value: unknown) {
+  if (typeof value !== "string") return "";
+  const text = clean(value).replace(/\r\n?/g, "\n").trim();
+  if (!text) return "";
+  const lines = text.split("\n");
+  const first = (lines[0] ?? "").replace(/\s+/g, " ").trim();
+  const head =
+    first.length > 120 ? first.slice(0, 119).replace(/[\ud800-\udbff]$/, "") + "…" : first;
+  const rest = lines.length - 1;
+  if (rest <= 0) return head;
+  const heredoc = /<<-?\s*['"]?[\w-]+/.test(text);
+  return head + ` (+${rest} line${rest === 1 ? "" : "s"}${heredoc ? ", heredoc" : ""})`;
 }
 
 function firstCodeLine(code: string) {
@@ -299,8 +314,9 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
   const notes = diagnostics
     .filter((d) => d.code !== "full_output" && d.code !== "exit_code")
     .map((d) => clean(d.message));
+  const action = row.name === "bash" && row.command ? "$ " + row.command : "";
   row.pages = pages(
-    [nested?.length ? nested.map(nestedCallText).join("\n") : "", content, ...notes]
+    [action, nested?.length ? nested.map(nestedCallText).join("\n") : "", content, ...notes]
       .filter(Boolean)
       .join("\n"),
   );
@@ -449,11 +465,15 @@ export function rows(view: TranscriptView) {
             part.name === "codemode" && typeof part.arguments?.code === "string"
               ? label(firstCodeLine(part.arguments.code), 80)
               : "";
+          const command =
+            part.name === "bash" && typeof target === "string" ? clean(target) : undefined;
           const display =
             script ||
-            (typeof target === "string" && (file || part.name === "bash")
-              ? clean(target)
-              : label(target));
+            (part.name === "bash"
+              ? commandPreview(target)
+              : typeof target === "string" && file
+                ? clean(target)
+                : label(target));
           const preview = [label(part.name) || "tool", display].filter(Boolean).join(" ");
           const row: ToolRow = {
             kind: "tool",
@@ -462,6 +482,7 @@ export function rows(view: TranscriptView) {
             callId: part.id,
             preview,
             text: preview,
+            ...(command === undefined ? {} : { command }),
             ...(executedCalls ? { pending: true } : {}),
           };
           if (executedCalls) tools.set(part.id, { row, name: part.name, target });

@@ -18,6 +18,10 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 - The footer's single status light replaces the `Working`, `Retrying…` and `Compacting…` words: one working blue blinks according to token speed (bounded to ≤3 flashes/sec, with slow fades for slow/crawling output), violet triple-pulse for compaction, amber double-pulse for retries, amber pulse when paused, and solid green/amber-orange/red when finished/stopped/failed. A finished turn stays solid until the next prompt. Light theme inks are contrast-checked (≥5:1) and dark theme keeps the pastels; `WU_REDUCED_MOTION=1` keeps the light steady.
 - Wu-owned `$WU_HOME/preferences.json` accepts Pi-style `defaultTools`; `["+codemode"]` adds Durable's codemode tool alongside `read`, `write`, `edit` and `bash`. Scripts run in a QuickJS sandbox and call enabled tools as nested calls through Wu's existing guard and checkout identity. Codemode rows preview the script, count and list nested calls in folded pages, and keep truncated full-output paths visible; read-only sessions ignore `defaultTools` and never register codemode.
 
+### Changed
+
+- Tool headings stay bounded to one line: long commands preview with an ellipsis, multiline and heredoc commands show the first line plus a line summary, and the exact command is available when opened. Exit codes, failure reasons, truncation, durations and paging hints stay visible at narrow widths, while read/edit/write paths keep their identity and paging hints wrap.
+
 ### Fixed
 
 - Width and theme changes repaint the whole frame instead of reusing painted rows from an earlier geometry; canceling a pending prompt with Escape no longer shows `Error: aborted`.

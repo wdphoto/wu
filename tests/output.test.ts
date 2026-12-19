@@ -257,8 +257,8 @@ test("a repeated call ID across a gap cannot overwrite a completed tool", async 
       (r) => r.kind === "tool",
     );
     assert.deepEqual(
-      tools.map((r) => r.pages?.join("").trim()),
-      ["old", "new"],
+      tools.map((r) => r.pages?.join("\n").trim()),
+      ["$ echo old\nold", "new"],
     );
   } finally {
     await restored.close();

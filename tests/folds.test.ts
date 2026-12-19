@@ -198,7 +198,12 @@ test("edit totals count repeated operations, never conceal writes or shell comma
     blocks.some((b) => b.kind === "note" && /2 edits · 1 path · cumulative \+2 −2/.test(b.text)),
   );
   assert.ok(tools[2]?.text.includes(path));
-  assert.ok(tools[3]?.text.includes(command));
+  const bash = tools[3];
+  assert.ok(bash);
+  assert.match(bash.preview, /^bash echo z/);
+  assert.match(bash.preview, /\(\+1 line\)/);
+  assert.ok(!bash.preview.includes("\n"));
+  assert.ok((bash.pages?.join("\n") ?? "").includes("$ " + command));
   const last = view.items.filter((i) => i.kind === "entry" && i.entry.kind === "pi.tool-result")[1];
   assert.ok(last?.kind === "entry");
   const msg = last.entry.model?.[0];
