@@ -6,7 +6,12 @@ import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { fixture } from "./fixtures.ts";
 import { observeMeter } from "../dist/tui.js";
-import { contextWindowLabel, Footer, footerThinkingLabel } from "../dist/screen.js";
+import {
+  contextWindowLabel,
+  Footer,
+  footerThinkingLabel,
+  statusNoteOpacity,
+} from "../dist/screen.js";
 import { modelAbbreviation, modelChoices, shortName } from "../dist/names.js";
 import { Tokometer } from "../dist/tokometer.js";
 
@@ -68,7 +73,7 @@ test("footer model abbreviations and thinking labels are compact and general", (
   assert.equal(contextWindowLabel(512), "512");
 });
 
-test("top line puts path left and provider · model · thinking right; dash puts stats and tool left with quota right", () => {
+test("top line puts path left and model right; dash stats + quota sit over the status row", () => {
   const footer = new Footer();
   footer.location = "~/Code/wu/ (main)";
   footer.details = ["openai", "luna", "Low"];
@@ -92,13 +97,39 @@ test("top line puts path left and provider · model · thinking right; dash puts
   footer.phase = "tool";
   footer.tool = "bash npm test";
   footer.radius = "Used 40% ↻15d";
+  footer.setStatus("Thinking set: high · radius/luna");
   const raw = footer.render(60);
-  const plain = stripVTControlCharacters(raw[0] ?? "").trim();
-  assert.match(plain, /^■ 0\/0 · 7% · 128k · bash npm test\s+Used 40% ↻15d$/);
-  assert.ok(raw[0]?.includes("38;2;137;180;250m"), "tool call is not colored as the light");
-  assert.doesNotMatch(plain, /\d\.\ds/);
+  assert.equal(raw.length, 2);
+  const [row1, row2] = raw.map((line) => stripVTControlCharacters(line).trim());
+  assert.match(row1 ?? "", /^■ 0\/0 · 7% · 128k\s+Used 40% ↻15d$/);
+  assert.match(row2 ?? "", /^bash npm test {2}Thinking set: high · radius\/luna$/);
+  assert.ok(raw[1]?.includes("38;2;137;180;250m"), "status is not painted solid in the light ink");
+  assert.ok(raw[1]?.includes("38;2;255;221;51m"), "status output is not painted in accent");
+  assert.doesNotMatch(row2 ?? "", /\d\.\ds/);
 });
 
+test("status output pulses for two seconds, holds for one, then fades in 400ms", () => {
+  assert.equal(statusNoteOpacity(0), 1);
+  assert.ok(statusNoteOpacity(500) < 0.6 && statusNoteOpacity(500) > 0.5);
+  assert.equal(statusNoteOpacity(2000), 1);
+  assert.equal(statusNoteOpacity(2900), 1);
+  assert.ok(statusNoteOpacity(3200) < 0.6 && statusNoteOpacity(3200) > 0.4);
+  assert.equal(statusNoteOpacity(3400), 0);
+  assert.equal(statusNoteOpacity(500, true), 1);
+  assert.equal(statusNoteOpacity(3500, true), 0);
+
+  const footer = new Footer();
+  footer.phase = "tool";
+  footer.tool = "bash npm test";
+  footer.setStatus("Thinking set: high · radius/luna");
+  footer.setStatus("Thinking set: high · radius/luna", performance.now() - 3400);
+  const faded = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(faded.length, 2);
+  assert.equal(faded[1], "bash npm test");
+  footer.tool = "";
+  footer.phase = "idle";
+  assert.equal(footer.render(80).length, 1);
+});
 test("alerts stay visible and the quota label drops first at narrow widths", () => {
   const footer = new Footer();
   footer.location = "~/Code/wu/ (main)";
@@ -109,13 +140,15 @@ test("alerts stay visible and the quota label drops first at narrow widths", () 
   footer.tool = "bash npm test";
   footer.radius = "Used 40% ↻15d";
   footer.important = ["1 queued", "read-only"];
-  const narrow = stripVTControlCharacters(footer.render(47)[0] ?? "").trim();
-  assert.match(narrow, /■/);
-  assert.match(narrow, /1 queued · read-only/);
-  assert.match(narrow, /40% ↻15d/);
-  assert.doesNotMatch(narrow, /Used 40%/);
-  const wide = stripVTControlCharacters(footer.render(80)[0] ?? "").trim();
-  assert.match(wide, /^■ 0\/0 · 7% · 128k · bash npm test · 1 queued · read-only\s+Used 40% ↻15d$/);
+  const narrow = footer.render(47).map((line) => stripVTControlCharacters(line).trim());
+  assert.match(narrow[0] ?? "", /■/);
+  assert.match(narrow[0] ?? "", /1 queued · read-only/);
+  assert.match(narrow[0] ?? "", /40% ↻15d/);
+  assert.doesNotMatch(narrow[0] ?? "", /Used 40%/);
+  assert.equal(narrow[1], "bash npm test");
+  const wide = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
+  assert.match(wide[0] ?? "", /^■ 0\/0 · 7% · 128k · 1 queued · read-only\s+Used 40% ↻15d$/);
+  assert.equal(wide[1], "bash npm test");
 });
 
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {

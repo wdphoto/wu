@@ -267,7 +267,13 @@ async function edit(
     tick,
     refreshBranch,
     dispose,
+    setStatus,
+    clearStatus,
   } = screen(session, exit.reject);
+  function statusNote(text: string) {
+    note = "";
+    setStatus(text);
+  }
   function remember(text: string) {
     if (!text.trimStart().startsWith("/") && clean(text) === text) editor.addToHistory(text);
   }
@@ -292,7 +298,7 @@ async function edit(
     const text = lastReplyText();
     if (!text) throw Error("No committed reply to copy.");
     await (options.clipboard ?? copyToClipboard)(text);
-    note = "Copied last answer";
+    statusNote("Copied last answer");
   }
   let editorAbort: AbortController | undefined;
   let editorWork: Promise<void> | undefined;
@@ -316,7 +322,7 @@ async function edit(
       if (stopped || controller.signal.aborted) return;
       if (result.status === "complete") {
         editor.setText(result.content);
-        note = "Draft updated from external editor.";
+        statusNote("Draft updated from external editor.");
       } else note = result.message;
       ui.start();
       render();
@@ -878,18 +884,19 @@ async function edit(
       const result = await session.cycleThinking();
       const modelText = modelRefText(result.ref);
       if (result.levels.length === 0) {
-        note = `Thinking options: none · no cycle · ${modelText}`;
+        statusNote(`Thinking options: none · no cycle · ${modelText}`);
         return;
       }
       if (result.levels.length === 1) {
-        note = `Thinking options: ${result.levels[0]} · only one level · ${modelText}`;
+        statusNote(`Thinking options: ${result.levels[0]} · only one level · ${modelText}`);
         return;
       }
-      note = `Thinking set: ${result.thinkingLevel} · ${modelText}`;
+      statusNote(`Thinking set: ${result.thinkingLevel} · ${modelText}`);
     });
   }
   async function command(text: string) {
     note = "";
+    clearStatus();
     const [cmd] = text.split(/\s+/, 1);
     if (!cmd) return;
     const rest = text.slice(cmd.length).trim();
@@ -917,7 +924,7 @@ async function edit(
         }
         colors = arg;
       }
-      note = "Theme: " + colors + " · /theme dark | light | terminal";
+      statusNote("Theme: " + colors + " · /theme dark | light | terminal");
     } else if (cmd === "/help") note = help;
     else if (cmd === "/hotkeys") note = hotkeys;
     else if (cmd === "/copy") await copyReply();
@@ -975,17 +982,17 @@ async function edit(
       if (editor.getText())
         throw Error("Draft not empty; clear it before restoring a withdrawn prompt.");
       editor.setText(item.text);
-      note = "Restored withdrawn prompt #" + index + " to the editor (not sent).";
+      statusNote("Restored withdrawn prompt #" + index + " to the editor (not sent).");
     } else if (cmd === "/dismiss") {
       if (arg) {
         const index = positiveIndex(arg);
         const item = withdrawn(view).find((prompt) => prompt.seq === index);
         if (!item) throw Error("Use /dismiss N with a withdrawn prompt number.");
         await session.dismiss([item.id]);
-        note = "Dismissed withdrawn prompt #" + index + ".";
+        statusNote("Dismissed withdrawn prompt #" + index + ".");
       } else {
         if (!(await session.dismiss())) throw Error("No withdrawn prompts to dismiss.");
-        note = "Dismissed withdrawn prompts.";
+        statusNote("Dismissed withdrawn prompts.");
       }
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");
@@ -1009,7 +1016,7 @@ async function edit(
       if (arg) {
         if ("unsupported" in result && result.unsupported)
           note = "Unsupported level: " + arg + ". Thinking options: " + result.levels.join(" · ");
-        else note = "Thinking set: " + thinkingText(result.thinkingLevel);
+        else statusNote("Thinking set: " + thinkingText(result.thinkingLevel));
       } else {
         note = [
           "Thinking: " + thinkingText(result.thinkingLevel),
@@ -1063,6 +1070,7 @@ async function edit(
     const ticket = revision;
     if (text.startsWith("/")) return run(() => command(text));
     note = "";
+    clearStatus();
     run(async () => {
       // Only restore rejected input. Once Durable accepts a prompt, putting
       // it back in the editor could replay tools on the next Enter.
@@ -1123,7 +1131,7 @@ async function edit(
     }
     if (matchesKey(data, "ctrl+t")) {
       showThinking = !showThinking;
-      note = "Thinking: " + (showThinking ? "visible" : "collapsed");
+      statusNote("Thinking: " + (showThinking ? "visible" : "collapsed"));
       render();
       return { consume: true };
     }

@@ -106,3 +106,26 @@ export function paintLine(line: string, width: number, name: Theme) {
   });
   return base + body + " ".repeat(Math.max(0, width - visibleWidth(line))) + "\x1b[0m";
 }
+
+const rgbBytes = (value: string) => value.split(";").map(Number);
+
+/** Paint transient status output in the accent ink, blended toward paper for
+ * the pulse/hold/fade opacity. Terminal theme has no truecolor mix, so it
+ * steps between accent and dim before clearing. */
+export function paintAccent(text: string, opacity: number, name: Theme) {
+  if (!text) return "";
+  const level = Math.max(0, Math.min(1, opacity));
+  if (name === "terminal") {
+    if (level >= 0.999) return "\x1b[36m" + text + "\x1b[0m";
+    if (level > 0.4) return "\x1b[2;36m" + text + "\x1b[0m";
+    return "\x1b[2m" + text + "\x1b[0m";
+  }
+  const p = palettes[name];
+  const accent = rgbBytes(p.accent);
+  const paper = rgbBytes(p.paper);
+  const mixed = accent.map((value, index) => {
+    const base = paper[index] ?? 0;
+    return Math.round(base + (value - base) * level);
+  });
+  return "\x1b[38;2;" + mixed.join(";") + "m" + text + "\x1b[0m";
+}

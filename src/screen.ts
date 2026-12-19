@@ -30,7 +30,7 @@ import {
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
-import { paintLine, type Theme } from "./theme.js";
+import { paintAccent, paintLine, type Theme } from "./theme.js";
 import { StatusLight, reducedMotion, type LightPhase } from "./status-light.js";
 import { formatDuration, formatElapsed, WorkTimer } from "./timing.js";
 import { rows, clean } from "./transcript.js";
@@ -549,6 +549,30 @@ export function footerThinkingLabel(level: string | null | undefined) {
   return labels[level] ?? level;
 }
 
+export const STATUS_NOTE_PULSE_MS = 2000;
+export const STATUS_NOTE_HOLD_MS = 1000;
+export const STATUS_NOTE_FADE_MS = 400;
+export const STATUS_NOTE_TOTAL_MS =
+  STATUS_NOTE_PULSE_MS + STATUS_NOTE_HOLD_MS + STATUS_NOTE_FADE_MS;
+
+/** Opacity of the transient status output: two gentle breaths over 2s, hold
+ * for 1s, then a smoothstep fade over 400ms. Reduced motion holds steady and
+ * clears when the lifetime ends. */
+export function statusNoteOpacity(age: number, reduced = false) {
+  if (reduced) return age < STATUS_NOTE_TOTAL_MS ? 1 : 0;
+  if (age <= 0) return 1;
+  if (age < STATUS_NOTE_PULSE_MS) {
+    const phase = (age / STATUS_NOTE_PULSE_MS) * 2 * Math.PI * 2;
+    return 1 - 0.45 * (0.5 - 0.5 * Math.cos(phase));
+  }
+  if (age < STATUS_NOTE_PULSE_MS + STATUS_NOTE_HOLD_MS) return 1;
+  const t = Math.min(
+    1,
+    Math.max(0, (age - STATUS_NOTE_PULSE_MS - STATUS_NOTE_HOLD_MS) / STATUS_NOTE_FADE_MS),
+  );
+  return 1 - t * t * (3 - 2 * t);
+}
+
 export function contextWindowLabel(tokens: number) {
   if (tokens >= 1_000_000) {
     const value = Math.round((tokens / 1_000_000) * 10) / 10;
@@ -583,8 +607,22 @@ export class Footer {
   meter = new Tokometer();
   light = new StatusLight();
   ticking = false;
+  statusText = "";
+  statusAt = 0;
 
   invalidate() {}
+
+  setStatus(text: string, now = performance.now()) {
+    const cleaned = clean(text).replace(/\s+/g, " ").trim();
+    if (!cleaned) return;
+    this.statusText = cleaned;
+    this.statusAt = now;
+  }
+
+  clearStatus() {
+    this.statusText = "";
+    this.statusAt = 0;
+  }
 
   nextDelay(now = performance.now()) {
     const meter = this.meter.read(now);
@@ -592,10 +630,19 @@ export class Footer {
       theme: this.theme,
       reduced: this.still,
     });
-    const delays = [light.delay, meter.delay, this.ticking ? 100 : undefined].filter(
-      (delay): delay is number => delay !== undefined,
-    );
-    return delays.length ? Math.min(...delays) : undefined;
+    const delays = [light.delay, meter.delay, this.ticking ? 100 : undefined];
+    if (this.statusText) {
+      const age = now - this.statusAt;
+      if (age < STATUS_NOTE_TOTAL_MS) {
+        if (this.still) delays.push(STATUS_NOTE_TOTAL_MS - age);
+        else if (age < STATUS_NOTE_PULSE_MS) delays.push(40);
+        else if (age < STATUS_NOTE_PULSE_MS + STATUS_NOTE_HOLD_MS)
+          delays.push(STATUS_NOTE_PULSE_MS + STATUS_NOTE_HOLD_MS - age);
+        else delays.push(40);
+      }
+    }
+    const active = delays.filter((delay): delay is number => delay !== undefined);
+    return active.length ? Math.min(...active) : undefined;
   }
 
   /** Above the input: path/branch left, provider · model · thinking right. */
@@ -633,7 +680,7 @@ export class Footer {
     return [padLine(truncateToWidth(rightStyled, space, "…"), width)];
   }
 
-  /** Below the input: the car dash. Light · toks · context/size · status, quota right. */
+  /** Below the input: the car dash row, plus the status row when active. */
   render(width: number, compact = false) {
     const space = Math.max(1, width - 2);
     const alerts = this.important
@@ -663,15 +710,8 @@ export class Footer {
     const baseWidth =
       1 + 1 + visibleWidth(numbers) + (contextPlain ? 3 + visibleWidth(contextPlain) : 0);
     const base = light + " " + dim(numbers) + (contextPlain ? dim(" · ") + contextStyled : "");
-    const toolPlain = clean(this.tool).replace(/\s+/g, " ").trim();
-    const toolWidth = visibleWidth(toolPlain);
-    const paintTool = (plain: string) =>
-      this.light.paint(plain, this.phase, Math.max(0.55, sampled.level), {
-        theme: this.theme,
-        reduced: this.still,
-      });
     const alertWidth = visibleWidth(alerts);
-    const wantedWidth = baseWidth + (toolPlain ? 3 + toolWidth : 0) + (alerts ? 3 + alertWidth : 0);
+    const wantedWidth = baseWidth + (alerts ? 3 + alertWidth : 0);
     const quotaFull = clean(this.radius).replace(/\s+/g, " ").trim();
     const quotaShort = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
     let quota = quotaFull;
@@ -681,34 +721,10 @@ export class Footer {
     const leftMax = Math.max(0, space - (quota ? quotaWidth + 1 : 0));
     let left: string;
     if (alerts) {
-      if (toolPlain) {
-        const bothWidth = baseWidth + 3 + toolWidth + 3 + alertWidth;
-        const alertPartWidth = 3 + alertWidth;
-        if (bothWidth <= leftMax) {
-          left = base + dim(" · ") + paintTool(toolPlain) + dim(" · ") + alerts;
-        } else {
-          const roomForTool = leftMax - baseWidth - 3 - alertPartWidth;
-          if (roomForTool >= 4) {
-            const shown = truncateToWidth(toolPlain, roomForTool, "…");
-            left = base + dim(" · ") + paintTool(shown) + dim(" · ") + alerts;
-          } else if (baseWidth + alertPartWidth <= leftMax) {
-            left = base + dim(" · ") + alerts;
-          } else {
-            left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
-          }
-        }
-      } else if (baseWidth + 3 + alertWidth <= leftMax) {
+      if (baseWidth + 3 + alertWidth <= leftMax) {
         left = base + dim(" · ") + alerts;
       } else {
         left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
-      }
-    } else if (toolPlain) {
-      const room = leftMax - baseWidth - 3;
-      if (room >= 4) {
-        const shown = truncateToWidth(toolPlain, room, "…");
-        left = base + dim(" · ") + paintTool(shown);
-      } else {
-        left = leftMax > 0 ? truncateToWidth(base, leftMax, "…") : "";
       }
     } else {
       left = leftMax > 0 ? truncateToWidth(base, leftMax, "…") : "";
@@ -717,7 +733,40 @@ export class Footer {
     const gap = quota
       ? Math.max(1, space - leftWidth - quotaWidth)
       : Math.max(0, space - leftWidth);
-    return [padLine(left + " ".repeat(gap) + quota, width)];
+    const dash = padLine(left + " ".repeat(gap) + quota, width);
+    if (compact) return [dash];
+
+    const operation = clean(this.tool).replace(/\s+/g, " ").trim();
+    const age = now - this.statusAt;
+    const noteVisible = Boolean(this.statusText) && age < STATUS_NOTE_TOTAL_MS;
+    if (!operation && !noteVisible) return [dash];
+    let status: string;
+    if (!noteVisible) {
+      const op = operation ? truncateToWidth(operation, space, "…") : "";
+      status = op
+        ? this.light.paint(op, this.phase, 1, { theme: this.theme, reduced: this.still })
+        : "";
+    } else if (!operation) {
+      const shown = truncateToWidth(this.statusText, space, "…");
+      status = paintAccent(shown, statusNoteOpacity(age, this.still), this.theme);
+    } else {
+      const reserve = Math.min(4, Math.max(1, space - 2));
+      const op = truncateToWidth(operation, Math.max(1, space - 2 - reserve), "…");
+      const noteRoom = space - visibleWidth(op) - 2;
+      if (noteRoom >= 4) {
+        const shown = truncateToWidth(this.statusText, noteRoom, "…");
+        status =
+          this.light.paint(op, this.phase, 1, { theme: this.theme, reduced: this.still }) +
+          "  " +
+          paintAccent(shown, statusNoteOpacity(age, this.still), this.theme);
+      } else {
+        status = this.light.paint(truncateToWidth(operation, space, "…"), this.phase, 1, {
+          theme: this.theme,
+          reduced: this.still,
+        });
+      }
+    }
+    return status ? [dash, padLine(status, width)] : [dash];
   }
 }
 
@@ -790,7 +839,7 @@ class BottomDock implements Component {
     this.sync();
     const input = this.editor.render(width);
     const pickerOpen = this.editor.pickerOpen?.() ?? false;
-    const compact = height <= 10 || input.length + 3 > height;
+    const compact = height <= 5 || input.length + 3 > height;
     let top = this.status.renderTop(width);
     let footer = this.status.render(width, compact);
     if (height <= 1) {
@@ -1365,5 +1414,26 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     return tools.map((row) => ({ key: row.key, type: row.name, count: row.pages?.length ?? 0 }));
   }
 
-  return { ui, editor, render, meter: status.meter, tick, refreshBranch, dispose };
+  function setStatus(text: string) {
+    status.setStatus(text);
+    tick();
+    ui.requestRender();
+  }
+
+  function clearStatus() {
+    status.clearStatus();
+    tick();
+  }
+
+  return {
+    ui,
+    editor,
+    render,
+    meter: status.meter,
+    tick,
+    refreshBranch,
+    dispose,
+    setStatus,
+    clearStatus,
+  };
 }
