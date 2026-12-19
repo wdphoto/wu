@@ -77,7 +77,7 @@ test("Shift+Tab cycles thinking, ignores repeat/release, and reports one/zero le
     tty.write("\x1b[9;2:1u\x1b[9;2:2u\x1b[9;2:3u");
     await expect("Thinking set: medium · openai/gpt-5.4");
     assert.doesNotMatch(stripVTControlCharacters(output), /Thinking set: (high|xhigh|off|low)/);
-    await expect("Medium");
+    assert.match(stripVTControlCharacters(output), /\bMedium\b/);
     tty.write("/session\r");
     await expect("Thinking: medium");
     tty.write("/quit\r");

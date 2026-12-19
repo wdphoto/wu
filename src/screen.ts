@@ -680,7 +680,7 @@ export class Footer {
     return [padLine(truncateToWidth(rightStyled, space, "…"), width)];
   }
 
-  /** Below the input: the car dash row, plus the status row when active. */
+  /** Below the input: the car dash row and the always-reserved status row. */
   render(width: number, compact = false) {
     const space = Math.max(1, width - 2);
     const alerts = this.important
@@ -696,51 +696,55 @@ export class Footer {
     });
     const light = sampled.text;
     const numbers = speed + "/" + peak;
-    if (compact && alerts)
-      return [padLine(truncateToWidth(light + " " + alerts, space, "…"), width)];
-
-    const contextPlain =
-      this.usage && this.size ? this.usage + " · " + this.size : this.usage || this.size;
-    const contextStyled =
-      this.usage && this.size
-        ? this.usage + dim(" · ") + dim(this.size)
-        : this.usage
-          ? this.usage
-          : dim(this.size);
-    const baseWidth =
-      1 + 1 + visibleWidth(numbers) + (contextPlain ? 3 + visibleWidth(contextPlain) : 0);
-    const base = light + " " + dim(numbers) + (contextPlain ? dim(" · ") + contextStyled : "");
-    const alertWidth = visibleWidth(alerts);
-    const wantedWidth = baseWidth + (alerts ? 3 + alertWidth : 0);
-    const quotaFull = clean(this.radius).replace(/\s+/g, " ").trim();
-    const quotaShort = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
-    let quota = quotaFull;
-    if (quotaFull && wantedWidth + 1 + visibleWidth(quotaFull) > space && quotaShort !== quotaFull)
-      quota = quotaShort;
-    const quotaWidth = visibleWidth(quota);
-    const leftMax = Math.max(0, space - (quota ? quotaWidth + 1 : 0));
-    let left: string;
-    if (alerts) {
-      if (baseWidth + 3 + alertWidth <= leftMax) {
-        left = base + dim(" · ") + alerts;
-      } else {
-        left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
-      }
+    let dash: string;
+    if (compact && alerts) {
+      dash = padLine(truncateToWidth(light + " " + alerts, space, "…"), width);
     } else {
-      left = leftMax > 0 ? truncateToWidth(base, leftMax, "…") : "";
+      const contextPlain =
+        this.usage && this.size ? this.usage + " · " + this.size : this.usage || this.size;
+      const contextStyled =
+        this.usage && this.size
+          ? this.usage + dim(" · ") + dim(this.size)
+          : this.usage
+            ? this.usage
+            : dim(this.size);
+      const baseWidth =
+        1 + 1 + visibleWidth(numbers) + (contextPlain ? 3 + visibleWidth(contextPlain) : 0);
+      const base = light + " " + dim(numbers) + (contextPlain ? dim(" · ") + contextStyled : "");
+      const alertWidth = visibleWidth(alerts);
+      const wantedWidth = baseWidth + (alerts ? 3 + alertWidth : 0);
+      const quotaFull = clean(this.radius).replace(/\s+/g, " ").trim();
+      const quotaShort = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
+      let quota = quotaFull;
+      if (
+        quotaFull &&
+        wantedWidth + 1 + visibleWidth(quotaFull) > space &&
+        quotaShort !== quotaFull
+      )
+        quota = quotaShort;
+      const quotaWidth = visibleWidth(quota);
+      const leftMax = Math.max(0, space - (quota ? quotaWidth + 1 : 0));
+      let left: string;
+      if (alerts) {
+        if (baseWidth + 3 + alertWidth <= leftMax) {
+          left = base + dim(" · ") + alerts;
+        } else {
+          left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
+        }
+      } else {
+        left = leftMax > 0 ? truncateToWidth(base, leftMax, "…") : "";
+      }
+      const leftWidth = visibleWidth(left);
+      const gap = quota
+        ? Math.max(1, space - leftWidth - quotaWidth)
+        : Math.max(0, space - leftWidth);
+      dash = padLine(left + " ".repeat(gap) + quota, width);
     }
-    const leftWidth = visibleWidth(left);
-    const gap = quota
-      ? Math.max(1, space - leftWidth - quotaWidth)
-      : Math.max(0, space - leftWidth);
-    const dash = padLine(left + " ".repeat(gap) + quota, width);
-    if (compact) return [dash];
 
     const operation = clean(this.tool).replace(/\s+/g, " ").trim();
     const age = now - this.statusAt;
     const noteVisible = Boolean(this.statusText) && age < STATUS_NOTE_TOTAL_MS;
-    if (!operation && !noteVisible) return [dash];
-    let status: string;
+    let status = "";
     if (!noteVisible) {
       const op = operation ? truncateToWidth(operation, space, "…") : "";
       status = op
@@ -766,7 +770,7 @@ export class Footer {
         });
       }
     }
-    return status ? [dash, padLine(status, width)] : [dash];
+    return [dash, padLine(status, width)];
   }
 }
 
@@ -1401,11 +1405,14 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       );
       const child = nested.at(-1);
       if (child) {
-        currentTool = [child.name, liveArg(child.arguments, 60)].filter(Boolean).join(" ");
+        currentTool = clean(child.name).replace(/\s+/g, " ").trim() || "tool";
         break;
       }
       const match = byCallId.get(slot.callId);
-      currentTool = match?.row.preview ?? slot.name;
+      currentTool =
+        clean(match?.row.name ?? slot.name)
+          .replace(/\s+/g, " ")
+          .trim() || "tool";
       break;
     }
     status.tool = currentTool;

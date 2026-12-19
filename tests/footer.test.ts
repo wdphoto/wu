@@ -81,15 +81,16 @@ test("top line puts path left and model right; dash stats + quota sit over the s
   footer.size = "128k";
   footer.important = ["1 queued"];
   const compact = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.deepEqual(compact, ["■ 1 queued"]);
+  assert.deepEqual(compact, ["■ 1 queued", ""]);
 
   footer.important = [];
   const top = footer.renderTop(60).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(top.length, 1);
   assert.match(top[0] ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · Low$/);
   const dash = footer.render(60).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(dash.length, 1);
+  assert.equal(dash.length, 2);
   assert.match(dash[0] ?? "", /^■ 0\/0 · 7% · 128k$/);
+  assert.equal(dash[1], "");
   assert.doesNotMatch(dash.join(" "), /↓|↑|t\/s/);
 
   footer.theme = "dark";
@@ -128,7 +129,9 @@ test("status output pulses for two seconds, holds for one, then fades in 400ms",
   assert.equal(faded[1], "bash npm test");
   footer.tool = "";
   footer.phase = "idle";
-  assert.equal(footer.render(80).length, 1);
+  const empty = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(empty.length, 2);
+  assert.equal(empty[1], "");
 });
 test("alerts stay visible and the quota label drops first at narrow widths", () => {
   const footer = new Footer();
@@ -262,7 +265,8 @@ for (const width of [40, 60, 100])
     const [activity] = dash();
     assert.match(activity ?? "", /^■ 0\/0 · 36% · 128k$/);
     const lines = [...top(), ...dash()];
-    assert.equal(lines.length, 2);
+    assert.equal(lines.length, 3);
+    assert.equal(dash()[1], "");
     status.radius = "Used 40% ↻15d";
     assert.match(dash()[0] ?? "", /40% ↻15d$/);
     status.location = "~/a\n" + "界".repeat(100) + "/ (main)";

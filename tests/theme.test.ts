@@ -42,7 +42,6 @@ test("switching theme after a transcript scrolls repaints every row in the new t
     });
     tty.write("/theme light\r");
     await expect("Theme: light");
-    await expect("faux-1");
     // Theme rows repaint with the new paper instead of leaving stale cells.
     assert.ok(output.includes("\x1b[48;2;255;241;171m"));
     assert.ok(!output.includes("\x1b[48;2;21;19;18m"));

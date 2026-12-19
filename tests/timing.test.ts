@@ -117,11 +117,10 @@ test("the live row replaces a pending call and committed rows keep long duration
       };
       panel.render(liveView, "", new Set(), new Map(), "terminal");
       const live = stripVTControlCharacters(panel.ui.render(60).join("\n"));
-      assert.equal((live.match(/bash echo hi/g) ?? []).length, 2);
+      assert.equal((live.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(live, /■ /);
       assert.match(live, /\d\.\ds/);
-      assert.match(live, /■ 0\/0/);
-      assert.match(live, /■ 0\/0[\s\S]*bash echo hi/);
+      assert.match(live, /■ 0\/0[\s\S]*\n\s*bash\s*$/);
       assert.doesNotMatch(live, /↑|t\/s/);
 
       const result = view.items.find(

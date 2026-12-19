@@ -460,7 +460,13 @@ await tools.bash({ command: "sleep 5" });`,
     assert.match(text, /2 nested/);
     assert.match(text, /…\s+bash\s+\{"command":"sleep 5"\}\s+\d\.\ds/);
     assert.match(text, /■ 0\/0/);
-    assert.match(text, /■ 0\/0[\s\S]*bash \{"command":"sleep 5"\}/);
+    const footer = text
+      .split("\n")
+      .slice(-2)
+      .map((line) => line.trim());
+    assert.match(footer[0] ?? "", /^■ 0\/0/);
+    assert.equal(footer[1], "bash");
+    assert.doesNotMatch(footer.join("\n"), /sleep 5/);
     assert.doesNotMatch(text, /↑|t\/s/);
     await session.abort();
     await turn;
