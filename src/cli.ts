@@ -18,6 +18,7 @@ import { print, PrintInterrupted } from "./print.js";
 import { clean } from "./transcript.js";
 import { interactive, positiveIndex, type Exit } from "./tui.js";
 import { loadPreferences, preparePreferences } from "./preferences.js";
+import { runMcpCommand } from "./mcp-cli.js";
 
 const help = `wu ${manifest.version} — a local Durable coding agent
 
@@ -27,11 +28,17 @@ const help = `wu ${manifest.version} — a local Durable coding agent
   wu -c              continue the latest prompt (use -r if ambiguous)
   wu -r              pick a project session
   wu --model REF     choose a provider/modelId or unambiguous alias (default: openai/${defaultModel}, low thinking)
+  wu mcp ...         configure and inspect Wu-owned MCP servers (see wu mcp --help)
 
 Use only in trusted projects. The agent can run shell commands and edit files
 with your account's permissions. In Wu, type /help for controls.`;
 
 async function main() {
+  const rawArgs = process.argv.slice(2);
+  if (rawArgs[0] === "mcp") {
+    process.exitCode = await runMcpCommand(rawArgs.slice(1));
+    return;
+  }
   const { values } = parseArgs({
     options: {
       help: { type: "boolean", short: "h" },

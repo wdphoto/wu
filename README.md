@@ -15,6 +15,7 @@ wu -r              # Pick a saved session
 wu -p "question"   # Stream one answer to stdout
 wu --model REF     # Choose an exact provider/modelId or an unambiguous alias
 wu --read-only     # Read project text only (supported macOS systems)
+wu mcp ...         # Configure, inspect and sign in to Wu-owned MCP servers
 wu -v              # Show the version
 ```
 
@@ -75,6 +76,12 @@ New sessions can use Wu-owned models in `$WU_HOME/preferences.json` (default `~/
 
 `defaultTools` opts built-in tools in or out with Pi-style names. Absent keeps `read`, `write`, `edit` and `bash`; `["+codemode"]` adds the codemode tool for JavaScript scripts that call other tools as nested `tools.<name>()` calls in a sandbox; plain names replace the default list and `-name` removes one. Valid recognized subsets and deltas apply; malformed or mixed lists, unknown removals and all-unknown lists warn and enable no built-in tools. `--read-only` ignores the field and never registers codemode.
 
+Wu can connect to Model Context Protocol servers configured in Wu-owned `$WU_HOME/mcp.json` (default `~/.wu/mcp.json`); it never reads Pi `mcp.json` or project MCP files. Use the shared `mcpServers` shape with stdio (`command`, `args`, `env`, `cwd`) or Streamable HTTP (`url`, `headers`, `oauth`, `auth`) entries, plus optional `enabled`, `timeout`, `description`, `exposure` and `toolExposure`. Values in `env`, `headers` and `oauth.clientSecret` can use `${VAR}`/`$VAR` or a whole-value `!command`; commands run with your account permissions. Invalid entries are reported and skipped. `wu mcp add <server> ... -- <command> [args...]` or `--url` writes the user-level file; `wu mcp list [--json]`, `wu mcp remove <server>`, `wu mcp login <server>`, `wu mcp logout <server>` and `wu mcp reconnect <server>` manage and check servers. HTTP servers without an Authorization header or `auth` use MCP OAuth stored in Wu-owned `$WU_HOME/mcp-auth.json`; `auth: { "provider": "..." }` sends an existing Wu/Pi provider login as a bearer token (HTTPS or loopback only). Tokens are never printed.
+
+Connected server tools are named `mcp__<server>__<tool>`. Exposure defaults to `codemode`: tools are callable from codemode scripts through their server namespace and are not declared to the model; Wu enables codemode when such a server is configured unless `autoEnableCodemode` is false. `deferred` tools are loaded by `tool_search`; `direct` tools are declared to the model; `hidden` tools are unreachable. Every call passes Wu's allowlist, checkout-identity guard and replay policy (MCP calls are unsafe to replay), and read-only/inspect-only sessions never connect servers or run them. Large MCP results keep their start and end within the model limit and spill full text to a private temporary file; images are passed through. MCP resource tools and project-level MCP configuration are not implemented yet.
+
+Use `/mcp` in the interactive terminal to show configured servers, state, tools and errors; `/mcp login|logout|reconnect|enable|disable <server>` manages the running session. Configuration and connection errors are reported without blocking unrelated work. Use `/mcp login` for loopback-browser sign-in, or run `wu mcp login <server>` in a shell when you need to paste a redirect URL.
+
 Sessions created by Wu 0.0.39 or earlier lack checkout identity tracking. Wu excludes them from `wu -c` and shows them as inspect-only history in `wu -r`; editing, prompting, discarding and `/continue` are refused, and the original session is left untouched. Start a new session to work in that directory.
 
 Withdrawn queued prompts are recorded compactly in the conversation with their reason and order after a failed or aborted turn. `/restore N` puts the full prompt back in the editor without sending it or overwriting a non-empty draft. `/dismiss N` clears one withdrawn note, and `/dismiss` clears all of them without rewriting durable history. Output-limit replies are marked incomplete in history; print mode exits nonzero with an actionable stderr notice after writing any committed partial answer once.
@@ -97,4 +104,4 @@ On macOS, building with Apple Command Line Tools enables both searches. `grep` r
 - **Tested on:** macOS 27.2.1 (Apple Silicon) with Node.js 26.15.0
 - **Other platforms:** Linux with Bash is expected to work but untested. Native Windows is unsupported.
 - **Development:** npm 11.21.3, TypeScript 7.0.2, Biome 2.6.11
-- **[Dependencies](package.json):** `chord`, `pi-ai`, `pi-durable`, `pi-tui` (all `@earendil-works` 1.10.0) and `@smithy/core` 3.42.1
+- **[Dependencies](package.json):** `chord`, `pi-ai`, `pi-codemode`, `pi-durable`, `pi-mcp`, `pi-tui` (all `@earendil-works` 1.10.0) and `@smithy/core` 3.42.1

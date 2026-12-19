@@ -67,7 +67,16 @@ import { resolveHttpProxyUrlForTarget } from "@earendil-works/pi-ai/utils/node-h
 import { loadSharedConfigFiles } from "@smithy/core/config";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { codemodeToolsFor, codingToolsFor, readOnlyTools, type ToolGuard } from "./tools.js";
+import {
+  codemodeToolsFor,
+  codingToolsFor,
+  readOnlyTools,
+  withToolGuard,
+  type ToolGuard,
+} from "./tools.js";
+import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
+import { loadMcpConfig, mcpAuthPath, mcpConfigPath, type LoadedMcpConfig } from "./mcp-config.js";
+import { entriesRequireCodemode, McpManager } from "./mcp.js";
 import type { ProjectReader } from "./project-read.js";
 import { defaultToolNames, type ToolName } from "./preferences.js";
 import { projectIdentity, projectIdentitySync } from "./project-identity.js";
@@ -1308,6 +1317,10 @@ export interface OpenSessionOptions {
   userSelectedModel?: boolean;
   /** Exact session file identity captured before a reload re-exec. */
   expectedFile?: { dev: number; ino: number };
+  /** Wu-owned MCP configuration path; tests pass an isolated path. */
+  mcpConfigPath?: string;
+  mcpAuthPath?: string;
+  mcpStartupWaitMs?: number;
 }
 
 class RestartInspectOnly extends Error {
@@ -1478,6 +1491,10 @@ async function openSessionAttempt(
     return undefined;
   }
   const toolGuard: ToolGuard = async () => checkoutProblem();
+  const loadedMcpConfig: LoadedMcpConfig =
+    readOnly || projectState.inspectOnly
+      ? { servers: [], errors: [] }
+      : loadMcpConfig(options.mcpConfigPath ?? mcpConfigPath());
   let instructions: Awaited<ReturnType<typeof projectInstructions>>;
   let warning = "";
   let instructionStatus = "not loaded (inspect only)";
@@ -1492,9 +1509,18 @@ async function openSessionAttempt(
     instructionStatus = instructions?.status ?? "unreadable";
   }
   const registry = createRegistry();
-  const selectedTools: readonly ToolName[] = reader
-    ? []
-    : (options.defaultTools ?? defaultToolNames);
+  const baseTools: readonly ToolName[] = reader ? [] : (options.defaultTools ?? defaultToolNames);
+  const autoCodemode =
+    !reader &&
+    !projectState.inspectOnly &&
+    loadedMcpConfig.autoEnableCodemode !== false &&
+    entriesRequireCodemode(loadedMcpConfig.servers);
+  const selectedTools: readonly ToolName[] =
+    autoCodemode && !baseTools.includes("codemode") ? [...baseTools, "codemode"] : baseTools;
+  const extraAllowed = new Set<string>();
+  let mcp: McpManager | undefined;
+  let mcpToolSearchInstalled = false;
+  let registeredMcpToolNames: string[] = [];
   let codemodeSandbox: CodemodeSandbox | undefined;
   let sandboxClosed = false;
   async function closeSandbox() {
@@ -1503,7 +1529,9 @@ async function openSessionAttempt(
     await codemodeSandbox.close().catch(() => {});
   }
   registry.install(
-    reader ? readOnlyTools(reader, toolGuard) : codingToolsFor(toolGuard, selectedTools),
+    reader
+      ? readOnlyTools(reader, toolGuard)
+      : codingToolsFor(toolGuard, selectedTools, () => [...extraAllowed]),
   );
   registry.install(
     defineExtension({
@@ -1576,7 +1604,38 @@ async function openSessionAttempt(
   );
   if (!reader && selectedTools.includes("codemode")) {
     codemodeSandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
-    registry.install(codemodeToolsFor(codemodeSandbox, toolGuard, selectedTools));
+    registry.install(
+      codemodeToolsFor(codemodeSandbox, toolGuard, () => [...selectedTools, ...extraAllowed]),
+    );
+  }
+  function syncMcpTools() {
+    if (!mcp) return;
+    if (mcp.requiresToolSearch() && !mcpToolSearchInstalled) {
+      const raw = createToolSearchExtension();
+      mcpToolSearchInstalled = true;
+      extraAllowed.add("tool_search");
+      registry.install({
+        ...raw,
+        tools: withToolGuard(raw, toolGuard, () => [...extraAllowed]) ?? [],
+      });
+    }
+    const snapshot = mcp.toolsForRegistrations();
+    for (const old of registeredMcpToolNames) extraAllowed.delete(old);
+    registeredMcpToolNames = snapshot.toolNames;
+    for (const name of snapshot.toolNames) extraAllowed.add(name);
+    const extension = defineExtension({
+      name: "mcp",
+      namespaces: snapshot.namespaces,
+      tools: snapshot.tools.map((item) => item.registration),
+    });
+    if ((extension.tools?.length ?? 0) > 0 || (extension.namespaces?.length ?? 0) > 0) {
+      registry.install({
+        ...extension,
+        tools: withToolGuard(extension, toolGuard, () => [...extraAllowed]) ?? [],
+      });
+    } else {
+      registry.uninstall(extension);
+    }
   }
 
   let unlock = () => {};
@@ -1721,6 +1780,7 @@ async function openSessionAttempt(
         : CHANGED_INSPECT
     : undefined;
   const creationNotices = [...(options.startupNotices ?? [])];
+  if (!readOnly && !inspectOnly) creationNotices.push(...loadedMcpConfig.errors);
   try {
     let guardOpenCommits = !inspectOnly;
     let openWrites = 0;
@@ -1980,6 +2040,40 @@ async function openSessionAttempt(
       }
       if (!inspectOnly && checkoutProblem()) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);
       guardOpenCommits = false;
+      if (
+        !readOnly &&
+        !inspectOnly &&
+        (loadedMcpConfig.servers.length > 0 || loadedMcpConfig.errors.length > 0)
+      ) {
+        mcp = new McpManager({
+          loaded: loadedMcpConfig,
+          configPath: options.mcpConfigPath ?? mcpConfigPath(),
+          cwd,
+          authPath: options.mcpAuthPath ?? mcpAuthPath(),
+          ...(options.mcpStartupWaitMs === undefined
+            ? {}
+            : { startupWaitMs: options.mcpStartupWaitMs }),
+          providerToken: async (provider) => {
+            try {
+              const result = await models.getAuth(provider);
+              if (typeof result?.auth.apiKey === "string" && result.auth.apiKey)
+                return result.auth.apiKey;
+              const headers = result?.auth.headers ?? {};
+              for (const [name, value] of Object.entries(headers)) {
+                if (name.toLowerCase() !== "authorization" || typeof value !== "string") continue;
+                const match = /^Bearer\s+(\S+)$/i.exec(value);
+                if (match?.[1]) return match[1];
+              }
+            } catch {
+              return undefined;
+            }
+            return undefined;
+          },
+        });
+        mcp.subscribe(syncMcpTools);
+        syncMcpTools();
+        mcp.start();
+      }
       await reconcilePendingPrompts();
       const watch = await root.watch(ctx);
 
@@ -2157,6 +2251,11 @@ async function openSessionAttempt(
         if (warning) throw Error(warning);
         assertInspectable();
         cancel?.check();
+        if (mcp) {
+          await raced(mcp.waitForDirect(), cancel);
+          if (mcp.requiresToolSearch()) await raced(mcp.waitForAll(), cancel);
+        }
+        cancel?.check();
         const state = await raced(rawAgentState(), cancel);
         cancel?.check();
         assertInspectable();
@@ -2292,6 +2391,25 @@ async function openSessionAttempt(
         modelScope: options.scope ?? [],
         preferencesPath: options.preferencesPath,
         preferenceDefault: options.preferenceDefault,
+        mcp: {
+          path: options.mcpConfigPath ?? mcpConfigPath(),
+          available: () => mcp !== undefined,
+          status: () => mcp?.status() ?? [],
+          errors: () => mcp?.errors ?? [],
+          reconnect: (name: string) =>
+            mcp
+              ? mcp.reconnect(name)
+              : Promise.reject(Error("MCP is unavailable in this session.")),
+          login: (name: string, loginOptions: Parameters<McpManager["login"]>[1]) =>
+            mcp
+              ? mcp.login(name, loginOptions)
+              : Promise.reject(Error("MCP is unavailable in this session.")),
+          logout: (name: string) => (mcp ? mcp.logout(name) : false),
+          setEnabled: (name: string, enabled: boolean) =>
+            mcp
+              ? mcp.setEnabled(name, enabled)
+              : Promise.reject(Error("MCP is unavailable in this session.")),
+        },
         warning,
         notice: startupNotice,
         get inspectOnly() {
@@ -2592,6 +2710,7 @@ async function openSessionAttempt(
             } finally {
               try {
                 await closeSandbox();
+                await mcp?.close().catch(() => {});
                 // A fresh session closed without ever admitting input is just
                 // scaffolding. Remove its database only if the path still holds
                 // the database Wu opened; keep the lock file in place.
@@ -2625,6 +2744,7 @@ async function openSessionAttempt(
       };
     } catch (err) {
       await harness.close(ctx).catch(() => {});
+      await mcp?.close().catch(() => {});
       if (err instanceof CheckoutChangedDuringOpen) throw Error(err.message);
       if (projectState.inspectOnly || checkoutProblem()) {
         return await openInspectOnlyFromHere();
@@ -2632,6 +2752,7 @@ async function openSessionAttempt(
       throw err;
     }
   } catch (err) {
+    await mcp?.close().catch(() => {});
     await closeSandbox();
     unlock();
     if (inspectionDir) await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});

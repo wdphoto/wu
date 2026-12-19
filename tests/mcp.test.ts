@@ -1,0 +1,636 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  fauxAssistantMessage as reply,
+  fauxToolCall as call,
+} from "@earendil-works/pi-ai/providers/faux";
+import {
+  addMcpServerConfig,
+  loadMcpConfig,
+  mcpConfigPath,
+  removeMcpServerConfig,
+  resolveMcpConfigValue,
+  updateMcpServerConfig,
+  validateMcpServerConfig,
+} from "../dist/mcp-config.js";
+import { McpOAuthCredentialStore } from "../dist/mcp-oauth.js";
+import { McpManager } from "../dist/mcp.js";
+import { runMcpCommand } from "../dist/mcp-cli.js";
+import manifest from "../package.json" with { type: "json" };
+import { cli, fauxSession, runCli, workspace } from "./fixtures.ts";
+import { runTerminal } from "./terminal.ts";
+
+const fixtureServer = join(import.meta.dirname, "mcp-fixture-server.mjs");
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function writeConfig(dir: string, servers: Record<string, unknown>, extra: object = {}) {
+  const path = join(dir, "mcp.json");
+  await writeFile(path, JSON.stringify({ mcpServers: servers, ...extra }, null, 2));
+  return path;
+}
+
+function stdio(_name: string, extra: Record<string, unknown> = {}) {
+  return {
+    command: process.execPath,
+    args: [fixtureServer],
+    ...extra,
+  };
+}
+
+async function waitUntil(condition: () => boolean, description: string) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() > deadline) assert.fail(`Timed out waiting for ${description}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+test("mcp config validates entries, exposures, auth and Wu-owned path", async (t) => {
+  const dir = await workspace(t);
+  const path = await writeConfig(dir, {
+    fixture: stdio("fixture", { exposure: "direct" }),
+    deferred: stdio("deferred", {
+      toolExposure: { "read_*": "codemode" },
+      exposure: "codemode-deferred",
+    }),
+    remote: { url: "http://localhost:9999/mcp", auth: { provider: "openai" }, exposure: "hidden" },
+    badExposure: stdio("bad", { exposure: "public" }),
+    badAuth: { url: "http://example.com/mcp", auth: { provider: "openai" } },
+    "../../escape": stdio("escape"),
+  });
+  const loaded = loadMcpConfig(path);
+  assert.deepEqual(
+    loaded.servers.map((server) => server.name),
+    ["fixture", "deferred", "remote"],
+  );
+  assert.equal(loaded.errors.length, 3, loaded.errors.join("\n"));
+  assert.equal(
+    validateMcpServerConfig("x", stdio("x", { exposure: "nope" })),
+    'server "x": exposure must be one of "codemode", "deferred", "direct", "hidden"',
+  );
+  assert.match(
+    validateMcpServerConfig("x", {
+      url: "http://example.com/mcp",
+      auth: { provider: "openai" },
+    }) as string,
+    /auth requires an https URL/,
+  );
+
+  await writeConfig(dir, {
+    good: stdio("good", { exposure: "direct" }),
+    bad: { command: "x", exposure: "nope" },
+  });
+  const parsed = loadMcpConfig(path);
+  assert.deepEqual(
+    parsed.servers.map((server) => server.name),
+    ["good"],
+  );
+  assert.match(parsed.errors[0] ?? "", /exposure must be one of/);
+
+  await writeFile(path, "{broken");
+  assert.match(loadMcpConfig(path).errors[0] ?? "", /invalid JSON/);
+
+  // Editing preserves other top-level fields and servers.
+  await writeFile(
+    path,
+    JSON.stringify({ autoEnableCodemode: false, notes: "keep", mcpServers: { a: stdio("a") } }),
+  );
+  assert.equal(addMcpServerConfig(path, "b", { command: "b" }), false);
+  updateMcpServerConfig(path, "a", { enabled: false, exposure: "hidden" });
+  const saved = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+  assert.equal(saved.autoEnableCodemode, false);
+  assert.equal(saved.notes, "keep");
+  assert.equal(
+    record(saved.mcpServers) && record(saved.mcpServers.a) ? saved.mcpServers.a.enabled : undefined,
+    false,
+  );
+  assert.equal(removeMcpServerConfig(path, "b"), true);
+  assert.equal((await stat(path)).mode & 0o077, 0);
+});
+
+test("mcp config resolves env templates and commands without leaking secrets", () => {
+  assert.equal(
+    resolveMcpConfigValue("Bearer $" + "{TOKEN}", "header", { TOKEN: "value" }),
+    "Bearer value",
+  );
+  assert.equal(resolveMcpConfigValue("$TOKEN!", "header", { TOKEN: "value" }), "value!");
+  assert.throws(
+    () => resolveMcpConfigValue("$" + "{MISSING}", "header", {}),
+    /Missing environment variable MISSING/,
+  );
+  assert.equal(resolveMcpConfigValue("!printf fixture", "header", {}), "fixture");
+  assert.throws(() => resolveMcpConfigValue("!exit 3", "header", {}), /did not produce a value/);
+});
+
+function fixtureConfig(extra: Record<string, unknown>) {
+  return {
+    fixture: stdio("fixture", {
+      env: { FIXTURE_VALUE: "from-config" },
+      ...extra,
+    }),
+  };
+}
+
+test("direct MCP tools are declared to the model and use resolved env", async (t) => {
+  const dir = await workspace(t);
+  const path = await writeConfig(dir, fixtureConfig({ exposure: "direct" }));
+  const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
+  let toolContent = "";
+  fake.setResponses([
+    reply(
+      [
+        call("mcp__fixture__echo", { text: "hello" }),
+        call("mcp__fixture__env", { name: "FIXTURE_VALUE" }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    ({ messages }) => {
+      toolContent = JSON.stringify(
+        messages
+          .filter((message) => message.role === "toolResult")
+          .map((message) => message.content),
+      );
+      return reply("done");
+    },
+  ]);
+  const session = await open(undefined, false, { mcpConfigPath: path, mcpStartupWaitMs: 5000 });
+  try {
+    assert.equal(await session.send("use mcp"), "done");
+    assert.deepEqual(
+      (await session.agent()).tools
+        .map((tool) => tool.name)
+        .filter((name) => name.startsWith("mcp__"))
+        .sort(),
+      [
+        "mcp__fixture__big",
+        "mcp__fixture__change",
+        "mcp__fixture__echo",
+        "mcp__fixture__env",
+        "mcp__fixture__fail",
+        "mcp__fixture__image",
+        "mcp__fixture__wait",
+      ],
+    );
+    assert.match(toolContent, /echo:hello/);
+    assert.match(toolContent, /from-config/);
+    const status = session.mcp.status()[0];
+    assert.equal(status?.state, "connected");
+    assert.equal(status?.exposure, "direct");
+    assert.ok(status?.tools.includes("echo"));
+  } finally {
+    await session.close();
+  }
+});
+
+test("MCP output limits, errors, images and tools/list changes", async (t) => {
+  const dir = await workspace(t);
+  const path = await writeConfig(dir, fixtureConfig({ exposure: "direct" }));
+  const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
+  let bigResult = "";
+  let failError = false;
+  let imageSeen = false;
+  fake.setResponses([
+    reply(
+      [
+        call("mcp__fixture__big", {}),
+        call("mcp__fixture__fail", {}),
+        call("mcp__fixture__image", {}),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    ({ messages }) => {
+      const results = messages.filter((message) => message.role === "toolResult") as unknown as {
+        content: unknown;
+        isError?: boolean;
+      }[];
+      const big = results.find((item) => JSON.stringify(item.content).includes("wu-mcp-"));
+      bigResult = JSON.stringify(big?.content ?? "");
+      const fail = results.find((item) => JSON.stringify(item.content).includes("fixture failure"));
+      failError = fail?.isError === true;
+      imageSeen = results.some(
+        (item) =>
+          Array.isArray(item.content) &&
+          item.content.some((part: { type?: string }) => part.type === "image"),
+      );
+      return reply(call("mcp__fixture__change", {}), { stopReason: "toolUse" });
+    },
+    reply("done"),
+  ]);
+  const session = await open(undefined, false, { mcpConfigPath: path, mcpStartupWaitMs: 5000 });
+  try {
+    assert.equal(await session.send("exercise mcp"), "done");
+    assert.ok(bigResult.length < 22_000, "large output is bounded");
+    assert.match(bigResult, /wu-mcp-/);
+    assert.equal(failError, true);
+    assert.equal(imageSeen, true);
+    await waitUntil(
+      () => session.mcp.status()[0]?.tools.includes("extra") === true,
+      "tools/list_changed refresh",
+    );
+    const after = await session.agent();
+    assert.ok(after.tools.some((tool) => tool.name === "mcp__fixture__extra"));
+  } finally {
+    await session.close();
+  }
+});
+
+test("codemode exposure activates codemode and waits for pending MCP namespaces", async (t) => {
+  const dir = await workspace(t);
+  const path = await writeConfig(dir, fixtureConfig({}));
+  const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
+  let scriptResult = "";
+  fake.setResponses([
+    reply(
+      call("codemode", {
+        code: `const result = await tools.mcp__fixture__echo({ text: "from-script" });
+text(result);`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+    ({ messages }) => {
+      const result = messages.find((message) => message.role === "toolResult");
+      scriptResult = JSON.stringify(result?.content ?? []);
+      return reply("done");
+    },
+  ]);
+  const session = await open(undefined, false, { mcpConfigPath: path, mcpStartupWaitMs: 5000 });
+  try {
+    const agent = await session.agent();
+    assert.ok(
+      agent.tools.some((tool) => tool.name === "codemode"),
+      "codemode auto-enabled",
+    );
+    assert.ok(
+      !agent.tools.some((tool) => tool.name === "mcp__fixture__echo"),
+      "codemode tool not declared",
+    );
+    assert.equal(await session.send("script it"), "done");
+    assert.match(scriptResult, /echo:from-script/);
+  } finally {
+    await session.close();
+  }
+});
+
+test("deferred MCP exposure installs tool_search and loads a tool", async (t) => {
+  const dir = await workspace(t);
+  const path = await writeConfig(dir, fixtureConfig({ exposure: "deferred" }));
+  const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
+  let resultText = "";
+  fake.setResponses([
+    reply(call("tool_search", { query: "echo text" }), { stopReason: "toolUse" }),
+    reply(call("mcp__fixture__echo", { text: "loaded" }), { stopReason: "toolUse" }),
+    ({ messages }) => {
+      resultText = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
+      return reply("done");
+    },
+  ]);
+  const session = await open(undefined, false, { mcpConfigPath: path, mcpStartupWaitMs: 5000 });
+  try {
+    const before = await session.agent();
+    assert.ok(before.tools.some((tool) => tool.name === "tool_search"));
+    assert.ok(!before.tools.some((tool) => tool.name === "mcp__fixture__echo"));
+    assert.equal(await session.send("find and use"), "done");
+    assert.match(resultText, /echo:loaded/);
+    assert.ok((await session.agent()).tools.some((tool) => tool.name === "mcp__fixture__echo"));
+    const snapshot = session.mcp.status()[0];
+    assert.equal(snapshot?.exposure, "deferred");
+  } finally {
+    await session.close();
+  }
+});
+
+test("read-only sessions never load MCP config or start servers", async (t) => {
+  const dir = await workspace(t);
+  const marker = join(dir, "started");
+  const path = await writeConfig(dir, {
+    fixture: stdio("fixture", {
+      exposure: "direct",
+      env: { MARKER: marker },
+    }),
+  });
+  const previous = process.cwd();
+  process.chdir(dir);
+  t.after(() => process.chdir(previous));
+  const { open } = await fauxSession(dir, join(dir, "readonly.sqlite"));
+  const session = await open(undefined, true, { mcpConfigPath: path });
+  try {
+    assert.deepEqual(
+      (await session.agent()).tools.map((tool) => tool.name),
+      ["read", "find", "grep"],
+    );
+    assert.equal(session.mcp.available(), false);
+    assert.equal(session.mcp.status().length, 0);
+    assert.equal(existsSync(marker), false);
+  } finally {
+    await session.close();
+  }
+});
+
+test("changing checkout blocks MCP tool execution", {
+  timeout: 10000,
+}, async (t) => {
+  const dir = await workspace(t);
+  const cwd = join(dir, "project");
+  await mkdir(cwd);
+  await writeFile(join(cwd, "AGENTS.md"), "original");
+  const started = join(dir, "started");
+  const go = join(dir, "go");
+  const callLog = join(dir, "mcp-calls.log");
+  const path = await writeConfig(dir, {
+    fixture: stdio("fixture", { exposure: "codemode", env: { CALL_LOG: callLog } }),
+  });
+  const file = join(dir, "session.sqlite");
+  const { fake, open } = await fauxSession(cwd, file);
+  fake.setResponses([
+    reply(
+      call("codemode", {
+        code: `await tools.bash({ command: \`touch ${JSON.stringify(started)}; while [ ! -f ${JSON.stringify(go)} ]; do sleep 0.05; done\` });
+return await tools.mcp__fixture__echo({ text: "must-not-run" });`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+    ({ messages }) => {
+      const results = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
+      assert.match(results, /checkout at this path changed/i);
+      assert.doesNotMatch(results, /echo:must-not-run/);
+      return reply("blocked");
+    },
+  ]);
+  const session = await open(undefined, false, { mcpConfigPath: path, mcpStartupWaitMs: 5000 });
+  try {
+    const turn = session.send("move checkout");
+    for (let i = 0; i < 200 && !existsSync(started); i++)
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(existsSync(started), true);
+    await rename(cwd, join(dir, "moved"));
+    await mkdir(cwd);
+    await writeFile(join(cwd, "AGENTS.md"), "replacement");
+    await writeFile(go, "go");
+    assert.equal(await turn, "blocked");
+    assert.equal(existsSync(callLog), false);
+  } finally {
+    await session.close();
+  }
+});
+
+function httpRpc(body: unknown) {
+  const message = body as { id?: number; method?: string; params?: Record<string, unknown> };
+  const id = message.id;
+  if (message.method === "initialize") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: "2025-11-25",
+        capabilities: { tools: {} },
+        serverInfo: { name: "wu-http-fixture", version: "1.0.0" },
+      },
+    };
+  }
+  if (message.method === "tools/list") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        tools: [
+          {
+            name: "echo",
+            description: "HTTP echo",
+            inputSchema: {
+              type: "object",
+              properties: { text: { type: "string" } },
+              required: ["text"],
+            },
+          },
+        ],
+      },
+    };
+  }
+  if (message.method === "tools/call") {
+    const args = message.params?.arguments as { text?: string } | undefined;
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { content: [{ type: "text", text: `http:${String(args?.text ?? "")}` }] },
+    };
+  }
+  return { jsonrpc: "2.0", id, result: {} };
+}
+
+async function httpServer(
+  options: { requireBearer?: string; capture?: (headers: IncomingMessage["headers"]) => void } = {},
+) {
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    options.capture?.(req.headers);
+    if (options.requireBearer && req.headers.authorization !== `Bearer ${options.requireBearer}`) {
+      res.writeHead(401, { "www-authenticate": 'Bearer realm="wu-fixture"' });
+      res.end(JSON.stringify({ error: "invalid_token" }));
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      const response = httpRpc(JSON.parse(body));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(response));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw Error("no server address");
+  return {
+    url: `http://127.0.0.1:${address.port}/mcp`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+test("streamable HTTP transport uses headers, Wu-owned OAuth tokens and reports auth needs", async (t) => {
+  const dir = await workspace(t);
+  const seen: IncomingMessage["headers"][] = [];
+  const server = await httpServer({ capture: (headers) => seen.push(headers) });
+  t.after(() => server.close());
+  const path = await writeConfig(dir, {
+    remote: {
+      url: server.url,
+      headers: { "X-Wu-Test": "$" + "{MCP_TEST_HEADER}" },
+      exposure: "direct",
+    },
+  });
+  const previous = process.env.MCP_TEST_HEADER;
+  process.env.MCP_TEST_HEADER = "header-value";
+  t.after(() => {
+    if (previous === undefined) delete process.env.MCP_TEST_HEADER;
+    else process.env.MCP_TEST_HEADER = previous;
+  });
+  const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
+  fake.setResponses([
+    reply(call("mcp__remote__echo", { text: "over-http" }), { stopReason: "toolUse" }),
+    ({ messages }) => {
+      const result = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
+      assert.match(result, /http:over-http/);
+      return reply("done");
+    },
+  ]);
+  const session = await open(undefined, false, { mcpConfigPath: path, mcpStartupWaitMs: 5000 });
+  try {
+    assert.equal(await session.send("http"), "done");
+    assert.ok(seen.some((headers) => headers["x-wu-test"] === "header-value"));
+  } finally {
+    await session.close();
+  }
+
+  const authServer = await httpServer({ requireBearer: "oauth-token" });
+  t.after(() => authServer.close());
+  const authPath = join(dir, "mcp-auth.json");
+  const store = new McpOAuthCredentialStore(authPath);
+  store.forServer("remote", authServer.url).save({
+    serverUrl: authServer.url,
+    tokens: { access_token: "oauth-token", token_type: "Bearer", expires_in: 3600 },
+    tokensExpireAt: Date.now() + 3_600_000,
+  });
+  assert.equal((await stat(authPath)).mode & 0o077, 0);
+  const authConfig = join(dir, "mcp-auth.json.config");
+  await writeFile(
+    authConfig,
+    JSON.stringify({
+      mcpServers: { remote: { url: authServer.url, exposure: "direct" } },
+    }),
+  );
+  const direct = new McpManager({
+    loaded: loadMcpConfig(authConfig),
+    configPath: authConfig,
+    authPath,
+    cwd: dir,
+  });
+  try {
+    direct.start();
+    await direct.waitForAll();
+    assert.equal(direct.status()[0]?.state, "connected");
+    assert.equal(store.tokens("remote", authServer.url)?.access_token, "oauth-token");
+    assert.equal(direct.toolsForRegistrations().tools[0]?.registration.replay, "unsafe");
+  } finally {
+    await direct.close();
+  }
+
+  const needsAuthServer = await httpServer({ requireBearer: "missing" });
+  t.after(() => needsAuthServer.close());
+  const needsConfig = join(dir, "needs-auth.json");
+  await writeFile(
+    needsConfig,
+    JSON.stringify({ mcpServers: { remote: { url: needsAuthServer.url, exposure: "direct" } } }),
+  );
+  const needs = new McpManager({
+    loaded: loadMcpConfig(needsConfig),
+    configPath: needsConfig,
+    authPath: join(dir, "empty-auth.json"),
+    cwd: dir,
+  });
+  try {
+    needs.start();
+    await needs.waitForAll();
+    assert.equal(needs.status()[0]?.state, "needs-auth");
+  } finally {
+    await needs.close();
+  }
+});
+
+test("wu mcp CLI adds, lists, reconnects and removes a stdio server", async (t) => {
+  const dir = await workspace(t);
+  const output: string[] = [];
+  const errors: string[] = [];
+  const run = (args: string[]) =>
+    runMcpCommand(args, {
+      cwd: dir,
+      stdout: (line) => output.push(line),
+      stderr: (line) => errors.push(line),
+    });
+  const previousHome = process.env.WU_HOME;
+  process.env.WU_HOME = dir;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.WU_HOME;
+    else process.env.WU_HOME = previousHome;
+  });
+  assert.equal(mcpConfigPath(), join(dir, "mcp.json"));
+  assert.equal(
+    await run([
+      "add",
+      "fixture",
+      "--exposure",
+      "direct",
+      "--env",
+      "A=B",
+      "--description",
+      "Fixture",
+      "--",
+      process.execPath,
+      fixtureServer,
+    ]),
+    0,
+    errors.join("\n"),
+  );
+  assert.ok(output.at(-1)?.includes("Added MCP server"));
+  assert.equal(await run(["list", "--json"]), 0, errors.join("\n"));
+  const listed = JSON.parse(output.at(-1) ?? "{}") as {
+    servers: { name: string; state: string; tools: string[] }[];
+  };
+  assert.equal(listed.servers[0]?.name, "fixture");
+  assert.equal(listed.servers[0]?.state, "connected");
+  assert.ok(listed.servers[0]?.tools.includes("echo"));
+  assert.equal(await run(["reconnect", "fixture"]), 0, errors.join("\n"));
+  assert.equal(await run(["logout", "fixture"]), 1);
+  assert.match(errors.at(-1) ?? "", /stdio server/);
+  assert.equal(await run(["remove", "fixture"]), 0, errors.join("\n"));
+  const saved = JSON.parse(await readFile(mcpConfigPath(), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(saved.mcpServers, {});
+});
+
+test("wu mcp CLI list exits 1 on invalid config", async (t) => {
+  const dir = await workspace(t);
+  const previousHome = process.env.WU_HOME;
+  process.env.WU_HOME = dir;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.WU_HOME;
+    else process.env.WU_HOME = previousHome;
+  });
+  await writeFile(mcpConfigPath(), '{ "mcpServers": { "bad": { "exposure": "direct" } } }');
+  const result = runCli(dir, ["mcp", "list"], { WU_HOME: dir });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /needs "command" or "url"|error:/);
+});
+
+test("interactive /mcp reports connected servers and commands", async (t) => {
+  const dir = await workspace(t);
+  await writeConfig(dir, fixtureConfig({ exposure: "direct" }));
+  await runTerminal(
+    dir,
+    cli,
+    {
+      NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+      WU_AUTH: "api-key",
+      OPENAI_API_KEY: "unused",
+    },
+    async (tty, expect) => {
+      await expect("\u{1F450} " + manifest.version);
+      tty.write("hi\r");
+      await expect("Hello");
+      tty.write("/mcp\r");
+      await expect("MCP config:");
+      await expect("fixture: connected");
+      tty.write("/mcp reconnect fixture\r");
+      await expect("Reconnected MCP server");
+      tty.write("/quit\r");
+    },
+  );
+});

@@ -7,6 +7,11 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+### Added
+
+- Wu-owned MCP support through `$WU_HOME/mcp.json` (stdio and Streamable HTTP servers, exposures `codemode`/`deferred`/`direct`/`hidden`, env/header interpolation, OAuth credentials in `$WU_HOME/mcp-auth.json`, provider-token auth). Connected tools use `mcp__<server>__<tool>` names behind Wu's guard, checkout identity and unsafe replay policy; codemode namespaces, automatic `tool_search` for deferred tools, bounded results with full-output spill, images, read-only exclusion and clean shutdown are included. Added `wu mcp add|remove|list|login|logout|reconnect` and `/mcp` session controls.
+- Offline MCP fixture tests cover config validation, stdio/HTTP transports, headers, OAuth tokens, direct/codemode/deferred tools, tool-list changes, output limits, errors, images, checkout blocking, read-only isolation, CLI commands and the interactive `/mcp` view.
+
 ### Changed
 
 - The footer shows session progress beside the phase (`14/16 · Thinking`) instead of a separate queue count on the activity row. Prompt numbers survive reloads and resumes. Older sessions without a prompt ledger omit the counter.

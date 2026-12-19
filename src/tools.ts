@@ -34,11 +34,19 @@ const bash = createBashTool({
   },
 });
 
+export type AllowedTools = readonly string[] | Set<string> | (() => readonly string[]);
+
+export function toolAllowed(allowed: AllowedTools, name: string) {
+  if (typeof allowed === "function") return allowed().includes(name);
+  if (allowed instanceof Set) return allowed.has(name);
+  return allowed.includes(name);
+}
+
 // Durable checks both model calls and executeTool() here, before recording intent.
-function allow(...names: string[]) {
+function allow(allowed: AllowedTools) {
   return hook(ToolTask, {
     beforeTool({ name }) {
-      if (!names.includes(name)) return { block: name + " is not allowed" };
+      if (!toolAllowed(allowed, name)) return { block: name + " is not allowed" };
     },
   });
 }
@@ -62,16 +70,12 @@ function blocked(name: string) {
 // Durable's beforeTool hook runs before committed intent and is skipped on
 // recovery of committed work. Keep the same allowlist in the tool wrapper so
 // every execute path stays inside the current registry's allowed tool set.
-function guarded<T extends ToolRegistration>(
-  tool: T,
-  guard: ToolGuard,
-  allowed: readonly string[],
-): T {
+function guarded<T extends ToolRegistration>(tool: T, guard: ToolGuard, allowed: AllowedTools): T {
   const execute = tool.execute.bind(tool);
   const wrapped: ToolRegistration = {
     ...tool,
     async execute(args, api, context) {
-      if (!allowed.includes(tool.name)) return blocked(tool.name);
+      if (!toolAllowed(allowed, tool.name)) return blocked(tool.name);
       const reason = await guard(tool.name, args, api, context);
       if (reason !== undefined) {
         return {
@@ -89,7 +93,7 @@ function guarded<T extends ToolRegistration>(
 export function withToolGuard<T extends ToolRegistration>(
   extension: { tools?: readonly T[] },
   guard: ToolGuard,
-  allowed: readonly string[],
+  allowed: AllowedTools,
 ) {
   return extension.tools?.map((tool) => guarded(tool, guard, allowed));
 }
@@ -97,13 +101,15 @@ export function withToolGuard<T extends ToolRegistration>(
 export function codingToolsFor(
   guard: ToolGuard,
   tools: readonly string[] = ["read", "write", "edit", "bash"],
+  extraAllowed?: () => readonly string[],
 ) {
   const selected = new Set(tools);
-  // The hook also covers codemode, which this extension does not register;
-  // the codemode extension wraps its own tool with the same guard below.
-  const allowed = ["read", "write", "edit", "bash", "codemode"].filter((name) =>
+  // The hook also covers codemode and other extensions (MCP/tool_search), which
+  // this extension does not register; those wrappers keep their own guards.
+  const baseAllowed = ["read", "write", "edit", "bash", "codemode"].filter((name) =>
     selected.has(name),
   );
+  const allowed = () => [...baseAllowed, ...(extraAllowed?.() ?? [])];
   const registered = [
     ["read", createReadTool()],
     ["write", createWriteTool()],
@@ -113,15 +119,15 @@ export function codingToolsFor(
   const base = defineExtension({
     name: "coding-tools",
     tools: registered.filter(([name]) => selected.has(name)).map(([, tool]) => tool),
-    hooks: [allow(...allowed)],
+    hooks: [allow(allowed)],
   });
-  return { ...base, tools: withToolGuard(base, guard, allowed) };
+  return { ...base, tools: withToolGuard(base, guard, baseAllowed) };
 }
 
 export function codemodeToolsFor(
   sandbox: CodemodeSandbox,
   guard: ToolGuard,
-  allowed: readonly string[],
+  allowed: AllowedTools,
 ) {
   // Wu has no classifier or image model controls yet; keep models.* off.
   const base = createCodemodeExtension({ sandbox, models: false });
@@ -131,7 +137,7 @@ export function codemodeToolsFor(
 export const codingTools = defineExtension({
   name: "coding-tools",
   tools: [createReadTool(), createWriteTool(), createEditTool(), bash],
-  hooks: [allow("read", "write", "edit", "bash")],
+  hooks: [allow(["read", "write", "edit", "bash"])],
 });
 
 // Recovery can skip the hook after intent was committed. Do not register
@@ -141,7 +147,7 @@ export function readOnlyTools(reader: ProjectReader, guard?: ToolGuard) {
   const base = defineExtension({
     name: "coding-tools",
     tools: [projectRead(reader.read), projectSearch(reader, "find"), projectSearch(reader, "grep")],
-    hooks: [allow(...allowed)],
+    hooks: [allow(allowed)],
   });
   return guard ? { ...base, tools: withToolGuard(base, guard, allowed) } : base;
 }

@@ -1,6 +1,7 @@
 /** Share the recipe, not the state. Each test gets its own files and model queue. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,13 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { projectReader } from "../dist/project-read.js";
 import { openSession } from "../dist/session.js";
+
+// Isolate Wu-owned config (including MCP servers) from the developer's ~/.wu.
+if (!process.env.WU_HOME) {
+  const home = mkdtempSync(join(tmpdir(), "wu-test-home-"));
+  process.env.WU_HOME = home;
+  process.once("exit", () => rmSync(home, { recursive: true, force: true }));
+}
 
 export async function workspace(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "wu-test-"));
@@ -42,7 +50,11 @@ export function fauxSession(
       { provider: "faux", modelId: "faux-1" },
       authorize,
       readOnly ? projectReader(cwd) : undefined,
-      options,
+      {
+        mcpConfigPath: join(cwd, ".wu-test-mcp.json"),
+        mcpAuthPath: join(cwd, ".wu-test-mcp-auth.json"),
+        ...options,
+      },
     );
   return { cwd, file, fake, open };
 }

@@ -46,12 +46,13 @@ import {
 import { loadPlanUsage, planProvider, PlanUsageError, type UsageDisplay } from "./plan-usage.js";
 import type { Tokometer } from "./tokometer.js";
 import { accent, dim, screen } from "./screen.js";
+import { spawn } from "node:child_process";
 import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
 import { userShell } from "./user-shell.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
 const hotkeys =
   "Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -932,11 +933,18 @@ async function edit(
     const next = exitCommands.get(cmd);
     if (
       cmd.startsWith("/") &&
-      (extra ||
+      ((extra && cmd !== "/mcp") ||
         (arg &&
-          !["/fold", "/more", "/restore", "/dismiss", "/model", "/thinking", "/theme"].includes(
-            cmd,
-          )))
+          ![
+            "/fold",
+            "/more",
+            "/restore",
+            "/dismiss",
+            "/model",
+            "/thinking",
+            "/theme",
+            "/mcp",
+          ].includes(cmd)))
     )
       throw Error("Unexpected argument. See /help.");
     if (next) {
@@ -972,6 +980,65 @@ async function edit(
           render();
         });
       }
+    } else if (cmd === "/mcp") {
+      const [action, target] = arg ? [arg, extra] : [undefined, undefined];
+      if (!action) {
+        const statuses = session.mcp.status();
+        const errors = session.mcp.errors();
+        note = [
+          "",
+          `MCP config: ${session.mcp.path}`,
+          ...(session.mcp.available() ? [] : ["MCP is unavailable in this session."]),
+          ...statuses.map((status) => {
+            const tools = status.tools.length
+              ? ` · ${status.tools.length} tool${status.tools.length === 1 ? "" : "s"}`
+              : "";
+            const auth = status.authProvider ? ` · auth ${status.authProvider}` : "";
+            return `${status.name}: ${status.state} · ${status.transport} · exposure ${status.exposure}${tools}${auth}${status.error ? `\n  ${status.error}` : ""}`;
+          }),
+          ...errors.map((error) => `error: ${error}`),
+          ...(statuses.length || errors.length ? [] : ["No MCP servers configured."]),
+        ].join("\n");
+      } else {
+        if (!["login", "logout", "reconnect", "enable", "disable"].includes(action))
+          throw Error("Use /mcp [login|logout|reconnect|enable|disable <server>].");
+        if (!target || target.includes(" ")) throw Error("Use /mcp " + action + " <server>.");
+        if (action === "login") {
+          await session.mcp.login(target, {
+            openUrl: (url) => {
+              statusNote("Open: " + url.href);
+              const opener = process.platform === "darwin" ? "open" : "xdg-open";
+              try {
+                const child = spawn(opener, [url.href], { stdio: "ignore", detached: true });
+                child.on("error", () => {});
+                child.unref();
+              } catch {}
+            },
+          });
+          statusNote(`Signed in to MCP server "${target}".`);
+        } else if (action === "logout") {
+          const removed = session.mcp.logout(target);
+          statusNote(
+            removed
+              ? `Signed out of MCP server "${target}".`
+              : `No stored OAuth credentials for MCP server "${target}".`,
+          );
+        } else if (action === "reconnect") {
+          await session.mcp.reconnect(target);
+          statusNote(`Reconnected MCP server "${target}".`);
+        } else {
+          await session.mcp.setEnabled(target, action === "enable");
+          statusNote(`${action === "enable" ? "Enabled" : "Disabled"} MCP server "${target}".`);
+        }
+        const status = session.mcp.status().find((item) => item.name === target);
+        if (status) {
+          note = [
+            "",
+            `${status.name}: ${status.state} · ${status.transport} · exposure ${status.exposure}`,
+            ...(status.error ? [`  ${status.error}`] : []),
+          ].join("\n");
+        }
+      }
     } else if (cmd === "/session") {
       const state = await session.settings();
       const auth = await authInfo(state.ref);
@@ -990,6 +1057,9 @@ async function edit(
         ...(session.preferenceDefault
           ? ["Preference default: " + modelRefText(session.preferenceDefault)]
           : []),
+        "MCP: " +
+          (session.mcp.available() ? session.mcp.status().length + " configured" : "unavailable"),
+        ...(session.mcp.path ? ["MCP config: " + session.mcp.path] : []),
       ].join("\n");
     } else if (cmd === "/more") {
       const index = positiveIndex(arg ?? "");
