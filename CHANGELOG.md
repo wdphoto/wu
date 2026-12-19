@@ -7,6 +7,10 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+### Added
+
+- Run `!command` in the idle terminal to attach its result to the next prompt, or `!!command` to keep it local. Esc stops a running command.
+
 ## [0.0.41] - 2026-12-18
 
 ### Added

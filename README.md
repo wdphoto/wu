@@ -18,6 +18,8 @@ wu --read-only     # Read project text only (supported macOS systems)
 wu -v              # Show the version
 ```
 
+In the idle editor, `!command` runs `/bin/sh` in the launch directory and attaches the command and output to your next prompt. `!!command` runs locally without attaching either. Use `\!` to start a normal prompt with a literal `!`. Both shell forms use the same limited environment as the Bash tool. Esc stops a running command. Ctrl+O expands long results; output is capped at 16 KiB per command. Pending results are discarded when you leave the session. Shell shortcuts are unavailable in read-only mode and are not interpreted by `wu -p`.
+
 Ctrl+P and Ctrl+N browse recent prompts in this conversation. Move past the newest prompt to restore your draft and cursor.
 
 `/model` opens the in-pane model picker; `/model provider/modelId` switches models (exact IDs may contain `/`, `:`, or spaces), and `/thinking [level]` sets or inspects thinking. Ctrl+L also opens the picker and Shift+Tab cycles thinking levels; Ctrl+P/N still browse prompt history. The default is `openai/luna` with `low` thinking when available; other models start with no Wu thinking override (`no override`, distinct from explicit `off`). Switching models keeps a requested level only when the new model supports it; otherwise Wu resets to the new model's default with a note. Unsupported levels are rejected before sending, never silently clamped upward.

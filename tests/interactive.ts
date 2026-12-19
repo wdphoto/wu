@@ -138,6 +138,15 @@ if (process.env.FOLD_TEST === "reopen") {
   };
 }
 if (process.env.PREFLIGHT_TEST) fake.setResponses([reply("Accepted.")]);
+if (process.env.SHELL_FIXTURE)
+  fake.setResponses(
+    ["context.json", "second.json"].map(
+      (file) => async (context: import("@earendil-works/pi-ai").Context) => {
+        await writeFile(file, JSON.stringify(context.messages));
+        return reply(`Recorded ${file}`);
+      },
+    ),
+  );
 if (process.env.LIGHT_TEST)
   fake.setResponses([
     reply("First done."),

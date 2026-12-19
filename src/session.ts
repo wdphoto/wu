@@ -2506,9 +2506,10 @@ async function openSessionAttempt(
             }, ctx);
           });
           admittedInput = true;
+          // The prompt is durable even if looking up its submission fails.
+          onAdmitted?.();
           const submission = await harness.submission(submissionId, ctx);
           if (!submission) throw Error("Missing submission");
-          onAdmitted?.();
           const result = await submission.wait(ctx);
           if (result.status === "done" && result.type === "input") {
             await removePendingPrompt(submissionId);

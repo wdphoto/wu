@@ -47,9 +47,10 @@ import type { Tokometer } from "./tokometer.js";
 import { accent, dim, screen } from "./screen.js";
 import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
+import { userShell } from "./user-shell.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
 const hotkeys =
   "Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -86,9 +87,10 @@ export async function interactive(
   function shutdown(signal: NodeJS.Signals) {
     if (shuttingDown) return;
     shuttingDown = true;
-    process.exitCode = signal === "SIGINT" ? 130 : 143;
+    process.exitCode = signal === "SIGINT" ? 130 : signal === "SIGHUP" ? 129 : 143;
     exit.resolve("quit");
   }
+  process.on("SIGHUP", shutdown);
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
   try {
@@ -100,6 +102,7 @@ export async function interactive(
     }
     return shuttingDown ? "quit" : next;
   } finally {
+    process.off("SIGHUP", shutdown);
     process.off("SIGINT", shutdown);
     process.off("SIGTERM", shutdown);
   }
@@ -255,6 +258,10 @@ async function edit(
   let note: string | { kind: "context" } = session.notice ?? "";
   if (options.reloaded)
     note = [note, "Wu reloaded · " + manifest.version].filter(Boolean).join("\n");
+  let shell: AbortController | undefined;
+  let shellWork: Promise<void> | undefined;
+  let pendingShell = "";
+  let attachingShell = false;
   let showThinking = false;
   let colors = loadTheme();
   const expandedTypes = new Set<string>();
@@ -263,6 +270,7 @@ async function edit(
     ui,
     editor,
     render: paint,
+    shellOutput,
     meter,
     tick,
     refreshBranch,
@@ -274,8 +282,14 @@ async function edit(
     note = "";
     setStatus(text);
   }
+  // History and /restore contain prose, including prompts from print mode or
+  // older sessions. Quote the prefix so Enter cannot turn them into actions.
+  function promptDraft(text: string) {
+    return text.replace(/^(\s*)(\\*!)/, "$1\\$2");
+  }
   function remember(text: string) {
-    if (!text.trimStart().startsWith("/") && clean(text) === text) editor.addToHistory(text);
+    if (!text.trimStart().startsWith("/") && clean(text) === text)
+      editor.addToHistory(promptDraft(text));
   }
   function lastReplyText() {
     for (let i = view.items.length - 1; i >= 0; i--) {
@@ -447,7 +461,9 @@ async function edit(
     try {
       tools = paint(
         view,
-        note,
+        pendingShell && typeof note === "string"
+          ? [note, "Shell context pending · next prompt"].filter(Boolean).join("\n")
+          : note,
         expandedTypes,
         offsets,
         colors,
@@ -981,7 +997,7 @@ async function edit(
       if (!item) throw Error("Use /restore N with a withdrawn prompt number.");
       if (editor.getText())
         throw Error("Draft not empty; clear it before restoring a withdrawn prompt.");
-      editor.setText(item.text);
+      editor.setText(promptDraft(item.text));
       statusNote("Restored withdrawn prompt #" + index + " to the editor (not sent).");
     } else if (cmd === "/dismiss") {
       if (arg) {
@@ -1056,12 +1072,70 @@ async function edit(
   editor.onChange = () => {
     revision++;
   };
+  async function runShell(text: string, controller: AbortController) {
+    const local = text.startsWith("!!");
+    const command = text.slice(local ? 2 : 1);
+    try {
+      const { status, output } = await userShell(session, command, controller.signal);
+      if (controller.signal.aborted) return;
+      const header = `${text} · ${local ? "Local only" : "Included in next turn"} · ${status}`;
+      shellOutput.setText(header + "\n" + output);
+      if (!local) pendingShell += `\n\nUser shell (${status}): ${command}\n${output}`;
+      note = "";
+    } catch (error) {
+      note = String(error);
+    } finally {
+      if (controller.signal.aborted) note = "Shell stopped";
+      shell = undefined;
+      render();
+    }
+  }
+  // Pi expands paste markers and clears the editor before onSubmit. Require
+  // the exact shell action to have been visible, not supplied by a marker
+  // that a recalled prompt might share with an unrelated draft.
+  let explicitShell = "";
   editor.onSubmit = (value) => {
-    const text = value.trim();
-    if (!text) return;
+    const input = value.trim();
+    if (!input) return;
+    if (input.startsWith("!") && input !== explicitShell) {
+      editor.setText(promptDraft(input));
+      note = "Shell command must be explicit. Draft quoted; nothing ran or was sent.";
+      render();
+      return;
+    }
+    const text = input.replace(/^\\(?=\\*!)/, "");
+    if (shell || attachingShell) {
+      editor.setText(value);
+      note = "Draft kept. Esc to stop work first.";
+      render();
+      return;
+    }
     if (session.recovery && !text.startsWith("/")) {
       editor.setText(value);
       note = "Draft kept. Esc to abort interrupted work.";
+      render();
+      return;
+    }
+    shellOutput.setText("");
+    if (input.startsWith("!")) {
+      if (
+        running.size ||
+        busy() ||
+        (!text.startsWith("!!") && pendingShell.length + text.length > 48000)
+      ) {
+        editor.setText(value);
+        note =
+          running.size || busy()
+            ? "Shell unavailable while busy."
+            : "Send pending shell context first.";
+        render();
+        return;
+      }
+      editor.setText("");
+      clearStatus();
+      shell = new AbortController();
+      note = "Shell running · Esc to stop";
+      shellWork = runShell(text, shell);
       render();
       return;
     }
@@ -1071,17 +1145,26 @@ async function edit(
     if (text.startsWith("/")) return run(() => command(text));
     note = "";
     clearStatus();
+    // Reserve the context synchronously so rapid Enter cannot attach it twice.
+    // A rejected admission leaves it available for the next attempt.
+    const attachment = pendingShell;
+    if (attachment) attachingShell = true;
     run(async () => {
       // Only restore rejected input. Once Durable accepts a prompt, putting
       // it back in the editor could replay tools on the next Enter.
       let admitted = false;
       try {
-        await session.send(text, () => {
+        await session.send(text + attachment, () => {
+          if (attachment) {
+            pendingShell = "";
+            attachingShell = false;
+          }
           admitted = true;
         });
         if (session.lastOutcome?.incomplete)
           note = "Reply stopped at the output limit; output is incomplete.";
       } catch (error) {
+        if (attachment && !admitted) attachingShell = false;
         if (!admitted && ticket === revision && !editor.getText()) editor.setText(value);
         throw error;
       }
@@ -1091,6 +1174,7 @@ async function edit(
   editor.pickerLines = (width, available) =>
     picker ? pickerPanelLines(width, available) : undefined;
   ui.addInputListener((data) => {
+    explicitShell = matchesKey(data, "enter") ? editor.getText().trim() : "";
     // Pi filters releases for the editor after calling input listeners.
     if (isKeyRelease(data)) return { consume: true };
     if (
@@ -1106,6 +1190,19 @@ async function edit(
         matchesKey(data, "enter"))
     )
       return { consume: true };
+    if (shell && (matchesKey(data, "escape") || matchesKey(data, "ctrl+c"))) {
+      shell.abort();
+      return { consume: true };
+    }
+    if (
+      shell &&
+      (matchesKey(data, "ctrl+l") || matchesKey(data, "ctrl+g") || matchesKey(data, "shift+tab"))
+    )
+      return { consume: true };
+    if (matchesKey(data, "ctrl+o") && shellOutput.toggle()) {
+      render();
+      return { consume: true };
+    }
     if (picker) {
       if (matchesKey(data, "ctrl+c")) closePicker();
       else {
@@ -1154,6 +1251,7 @@ async function edit(
         });
       else if (matchesKey(data, "ctrl+c")) exit.resolve("quit");
       else {
+        shellOutput.setText("");
         note = "";
         render();
       }
@@ -1202,6 +1300,8 @@ async function edit(
     stopped = true;
     if (radiusTimer) clearInterval(radiusTimer);
     radiusUsage.pending?.abort();
+    shell?.abort();
+    if (shellWork) await shellWork;
     editorAbort?.abort();
     if (editorWork) await editorWork.catch(() => {});
     dispose();

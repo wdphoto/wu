@@ -19,13 +19,18 @@ import {
 
 // An overlay on process.env would still expose keys and Bash startup hooks.
 // Give commands a small working environment without changing provider auth.
+export function shellEnvironment() {
+  const env: Record<string, string> = {};
+  for (const name of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ"]) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
 const bash = createBashTool({
   prepare(execution) {
     execution.inheritEnv = false;
-    for (const name of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ"]) {
-      const value = process.env[name];
-      if (value !== undefined) execution.env[name] = value;
-    }
+    Object.assign(execution.env, shellEnvironment());
   },
 });
 

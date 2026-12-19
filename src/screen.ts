@@ -826,6 +826,29 @@ class ThemeWrap implements Component {
   }
 }
 
+class ShellOutput extends Text {
+  private expanded = false;
+  private foldable = false;
+  private hint = new Text(dim("… Ctrl+O to expand"), 1, 0);
+
+  override setText(value: string) {
+    this.expanded = false;
+    this.foldable = false;
+    super.setText(value ? dim(clean(value)) : "");
+  }
+  toggle() {
+    if (!this.foldable) return false;
+    this.expanded = !this.expanded;
+    return true;
+  }
+  override render(width: number) {
+    const rows = super.render(width);
+    this.foldable = rows.length > 12;
+    if (this.expanded || !this.foldable) return rows;
+    return [...rows.slice(0, 5), ...this.hint.render(width), ...rows.slice(-5)];
+  }
+}
+
 class BottomDock implements Component {
   constructor(
     private readonly editor: CommandEditor,
@@ -981,6 +1004,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   const terminal = new ProcessTerminal();
   const ui = new Screen(terminal, fail);
   const body = new Container();
+  const shellOutput = new ShellOutput("", 1, 0);
   const message = new Text("", 1, 0);
   const status = new Footer();
   const timing = new WorkTimer();
@@ -1054,6 +1078,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   const transcript = new Container();
   transcript.addChild(intro);
   transcript.addChild(body);
+  transcript.addChild(shellOutput);
   transcript.addChild(message);
   const transcriptTheme = new ThemeWrap(transcript, () => colors);
   const transcriptMouse = new MouseRegion(transcriptTheme, (event) => {
@@ -1435,6 +1460,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     ui,
     editor,
     render,
+    shellOutput,
     meter: status.meter,
     tick,
     refreshBranch,
