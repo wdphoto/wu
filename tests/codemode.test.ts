@@ -215,6 +215,16 @@ test("preferences defaultTools +codemode enables the tool and prompt section fro
   const requestText = await readFile(capture, "utf8");
   assert.match(requestText, /"name":"codemode"/);
   assert.match(requestText, /<codemode>/);
+  const request = JSON.parse(requestText) as {
+    input?: ({ type?: string; tools?: { name?: string }[] } | string)[];
+  };
+  const offered = (request.input ?? [])
+    .flatMap((item) =>
+      typeof item === "object" && item.type === "additional_tools" ? (item.tools ?? []) : [],
+    )
+    .map((tool) => tool.name)
+    .sort();
+  assert.deepEqual(offered, ["bash", "codemode", "edit", "read", "write"]);
 });
 
 test("unknown defaultTools entries warn while valid deltas still apply", async (t) => {
