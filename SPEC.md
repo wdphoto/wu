@@ -50,7 +50,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Paging a tool result confirms the selected page without jumping to the tool.
   Expansion and page selection belong to the individual call, not its type.
   Opening a group of successful reads or shell commands reveals numbered calls
-  before their output. Failed calls, edits and writes remain individually visible.
+  before their output. Paging alone does not break a group. Long single-line
+  shell headings wrap the command before showing status and paging hints.
+  Failed calls, edits and writes remain individually visible.
 
 ## Identity, access and context
 

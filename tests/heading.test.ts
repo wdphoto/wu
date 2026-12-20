@@ -13,14 +13,17 @@ import { fixture } from "./fixtures.ts";
 
 const plain = (line: string) => stripVTControlCharacters(line);
 
-test("long command headings stay one line and keep their status visible", () => {
-  const heading = new ToolHeading("› 1  ", "bash " + "x".repeat(200), "exit 0", (text) => text);
-  const lines = heading.render(40);
-  assert.equal(lines.length, 1);
-  const text = plain(lines[0] ?? "");
-  assert.ok(visibleWidth(lines[0] ?? "") <= 40);
-  assert.match(text, /bash x+…/);
-  assert.match(text, /exit 0$/);
+test("long single-line commands wrap in full before their paging metadata", () => {
+  const command =
+    "git status -sb; git log -5 --oneline; ls .kaiju; wc -l SPEC.md; cat SPEC.md | head -80; head -35 CHANGELOG.md";
+  const meta = "exit 0  page 3/3 · /more 1";
+  const heading = new ToolHeading("1  ", "bash " + command, meta, (text) => text, "command");
+  for (const width of [43, 80, 116]) {
+    const lines = heading.render(width).map(plain);
+    assert.ok(lines.every((line) => visibleWidth(line) <= width));
+    assert.equal(lines.pop()?.trim(), meta);
+    assert.equal(lines.map((line) => line.trimStart()).join(""), "1  bash " + command);
+  }
 });
 
 test("read paths stay intact while paging hints wrap, and failure reasons are not dropped", () => {
@@ -29,7 +32,7 @@ test("read paths stay intact while paging hints wrap, and failure reasons are no
     "read example-file-7.txt",
     "page 2/2 · /more 7",
     (text) => text,
-    true,
+    "path",
   );
   const readLines = read.render(40).map(plain);
   assert.match(readLines[0] ?? "", /⌄ 7\s+read example-file-7\.txt/);

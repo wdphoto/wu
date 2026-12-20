@@ -508,7 +508,7 @@ function wrapPlain(text: string, width: number) {
   return lines;
 }
 
-/** Keep action previews on one bounded line, but never truncate the status,
+/** Wrap literal shell commands, and never truncate the status,
  * failure reason or duration off the end of a narrow heading. */
 export class ToolHeading implements Component {
   constructor(
@@ -516,7 +516,7 @@ export class ToolHeading implements Component {
     private readonly preview: string,
     private readonly meta: string,
     private readonly color: (text: string) => string,
-    private readonly preservePreview = false,
+    private readonly layout: "compact" | "path" | "command" = "compact",
     private readonly hovered: () => boolean = () => false,
   ) {}
   invalidate() {}
@@ -525,7 +525,11 @@ export class ToolHeading implements Component {
     const prefix = this.prefix;
     const preview = this.preview;
     const meta = this.meta;
-    const plain = prefix + preview + (meta ? "  " + meta : "");
+    let plain = prefix + preview + (meta ? "  " + meta : "");
+    // Try tighter separators before spending another row in a short viewport.
+    if (this.layout === "command" && meta && visibleWidth(plain) > available) {
+      plain = prefix + preview + " " + meta.replaceAll("  ", " ");
+    }
     let lines: string[];
     if (visibleWidth(plain) <= available) lines = [plain];
     else {
@@ -536,7 +540,13 @@ export class ToolHeading implements Component {
       const indent = "    ";
       const wrappedMeta = () =>
         wrapPlain(meta, Math.max(1, available - visibleWidth(indent))).map((line) => indent + line);
-      if (this.preservePreview && previewFits && meta) {
+      if (this.layout === "command") {
+        const room = Math.max(1, available - prefixWidth);
+        lines = wrapPlain(preview, room).map(
+          (part, i) => (i ? " ".repeat(prefixWidth) : prefix) + part,
+        );
+        if (meta) lines.push(...wrappedMeta());
+      } else if (this.layout === "path" && previewFits && meta) {
         lines = [prefixPreview, ...wrappedMeta()];
       } else if (meta && prefixWidth + metaWidth + 2 + 8 <= available) {
         const room = available - prefixWidth - metaWidth - 2;
@@ -1380,12 +1390,18 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
               ? formatDuration(row.durationMs)
               : "";
       const meta = [row.meta, duration, more].filter(Boolean).join("  ");
+      // Live previews stay compact. Disclosed commands need the original, not the capped preview.
+      const command = row.command && !/[\n\t]/.test(row.command) ? row.command : undefined;
       const heading = new ToolHeading(
         index + "  ",
-        row.preview,
+        command ? "bash " + command : row.preview,
         meta,
         row.failed ? red : toolColor,
-        row.name === "read" || row.name === "edit" || row.name === "write",
+        command
+          ? "command"
+          : row.name === "read" || row.name === "edit" || row.name === "write"
+            ? "path"
+            : "compact",
         () => hoveredKey === row.key,
       );
       body.addChild(interactive(heading, row.key, () => onToggle?.(row.key)));

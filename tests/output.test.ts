@@ -122,7 +122,9 @@ test("/more acknowledges the selected page without leaving the latest answer", a
   }
   fake.setResponses([
     reply(call("bash", { command: "cat build.log" }), { stopReason: "toolUse" }),
-    reply(call("bash", { command: "cat retry.log" }), { stopReason: "toolUse" }),
+    reply(call("bash", { command: "true; ".repeat(24) + "cat retry.log" }), {
+      stopReason: "toolUse",
+    }),
     reply("Retry succeeded."),
   ]);
   const session = await open();
@@ -132,8 +134,7 @@ test("/more acknowledges the selected page without leaving the latest answer", a
     await session.close();
   }
   await runTerminal(cwd, join(import.meta.dirname, "interactive.ts"), {}, async (tty, expect) => {
-    await expect("page 5/5");
-    await expect("page 2/2");
+    await expect("1–2  2 commands · bash");
     await expect("faux-1");
     tty.resize(43, 24);
     await expect("\x1b[2J");
@@ -147,6 +148,7 @@ test("/more acknowledges the selected page without leaving the latest answer", a
     await expect("2 · page 1/2 · bash");
     tty.resize(100, 110);
     await expect("\x1b[2J");
+    await expect("cat retry.log");
     await expect("retry.log-1");
     await expect("Retry succeeded.");
     assert.ok(!segment.includes("build.log-245"));

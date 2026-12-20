@@ -619,8 +619,6 @@ export function rows(view: TranscriptView) {
           }
         }
         finishTool(row, msg, diagnostics);
-        // Keep paging controls visible for long shell results.
-        if (row.completed?.kind === "bash" && row.pages?.length !== 1) delete row.completed;
       }
     }
   }
