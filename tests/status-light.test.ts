@@ -3,11 +3,17 @@ import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { join } from "node:path";
+import { writeFile } from "node:fs/promises";
+import {
+  fauxAssistantMessage as reply,
+  fauxToolCall as call,
+} from "@earendil-works/pi-ai/providers/faux";
 import { LIGHT_INKS, StatusLight, reducedMotion, speedBand } from "../dist/status-light.js";
 import { runTerminal } from "./terminal.ts";
 import { fixture, workspace } from "./fixtures.ts";
 import { ConversationTranscript, type JsonObject } from "@earendil-works/pi-durable";
 import { Footer, screen } from "../dist/screen.js";
+import { paintLine } from "../dist/theme.js";
 
 function luminance(rgb: readonly number[]) {
   const [r = 0, g = 0, b = 0] = rgb;
@@ -58,6 +64,128 @@ test("crossing speed bands cannot add flashes in any one-second window", () => {
     const inWindow = pulses.filter((time) => time >= start && time < start + 1000).length;
     assert.ok(inWindow <= 3, `${inWindow} pulses in [${start}, ${start + 1000})`);
   }
+});
+
+test("confirmed provider waits breathe slowly without implying a user action", () => {
+  for (const theme of ["dark", "light", "terminal"] as const) {
+    const lamp = new StatusLight();
+    const low = lamp.sample("waiting", 0, 0, { theme });
+    const peak = lamp.sample("waiting", 900, 1500, { theme });
+    if (theme === "terminal") {
+      assert.equal(low.text, "\x1b[2;34m■\x1b[0m");
+      assert.equal(peak.text, "\x1b[34m■\x1b[0m");
+    }
+    assert.ok(low.level >= 0.2 && low.level < 0.3);
+    assert.ok(peak.level > 0.55 && peak.level < 0.65);
+    assert.equal(lamp.sample("waiting", 0, 3000, { theme }).level, low.level);
+    const still = lamp.sample("waiting", 0, 3500, { theme, reduced: true });
+    assert.equal(still.delay, undefined);
+    assert.equal(still.level, 1);
+  }
+});
+
+test("scheduling a frame does not spend or expire the rendered light budget", () => {
+  const footer = new Footer();
+  footer.phase = "compact";
+  const frames = (at: number) => footer.light.sample(footer.phase, 0, at, { theme: "dark" }).level;
+  footer.nextDelay(1400);
+  assert.deepEqual([1414, 1520, 1641, 1761, 1881, 2020].map(frames), [1, 0, 1, 0, 1, 0]);
+  footer.phase = "tool";
+  footer.nextDelay(2400);
+  assert.equal(frames(2403), 0);
+  assert.equal(frames(2414), 1);
+});
+
+test("switching between deferred waits and active work respects the rolling light limit", () => {
+  const lamp = new StatusLight();
+  const pulses: number[] = [];
+  let previous = false;
+  for (let t = 0; t < 6000; t += 20) {
+    const phase = t % 200 < 100 ? "waiting" : "thinking";
+    const lit = lamp.sample(phase, 0, t, { theme: "dark" }).level >= 0.5;
+    if (lit && !previous) pulses.push(t);
+    previous = lit;
+  }
+  assert.ok(pulses.length > 3);
+  for (const start of pulses)
+    assert.ok(pulses.filter((t) => t >= start && t < start + 1000).length <= 3);
+});
+
+test("the themed square bounds rapid waits alternating with both lit and off phases", () => {
+  for (const theme of ["light", "dark"] as const) {
+    for (const [phase, start, end] of [
+      ["thinking", 1100, 1400],
+      ["tool", 400, 850],
+    ] as const) {
+      const lamp = new StatusLight();
+      let rises = 0;
+      let prior = luminance(LIGHT_INKS[theme].paper);
+      // An off frame is painted with the theme's muted ink, not its paper.
+      for (let at = start; at <= end; at += 50) {
+        const { text } = lamp.sample(at % 100 === 0 ? phase : "waiting", 0, at, { theme });
+        const rgb = /38;2;(\d+);(\d+);(\d+)m■/.exec(paintLine(text, 1, theme));
+        assert.ok(rgb);
+        const current = luminance(rgb.slice(1).map(Number));
+        if ((theme === "dark" ? current - prior : prior - current) >= 0.1) rises++;
+        prior = current;
+      }
+      assert.ok(rises <= 3, `${theme} ${phase}: ${rises} rises`);
+    }
+  }
+});
+
+test("a wait after three compact pulses stays faint blue in the terminal", () => {
+  const lamp = new StatusLight();
+  for (const t of [7000, 7120, 7240, 7360, 7480, 7600])
+    lamp.sample("compact", 0, t, { theme: "terminal" });
+  assert.equal(lamp.sample("waiting", 0, 7800, { theme: "terminal" }).text, "\x1b[2;34m■\x1b[0m");
+});
+
+test("a limited animation cannot carry a settled red light into new work", () => {
+  const lamp = new StatusLight();
+  for (const t of [0, 120, 240, 360, 480, 600]) lamp.sample("compact", 0, t, { theme: "dark" });
+  const failed = lamp.sample("failed", 0, 610, { theme: "dark" });
+  assert.notEqual(lamp.sample("thinking", 0, 660, { theme: "dark" }).text, failed.text);
+});
+
+test("deferred responses show an automatic wait across resizes, then finish", async (t) => {
+  const { cwd, open, fake } = await fixture(t);
+  await writeFile(join(cwd, "report.txt"), "line\n".repeat(75));
+  fake.setResponses([
+    reply(call("read", { path: "report.txt" }), { stopReason: "toolUse" }),
+    reply("Report loaded."),
+  ]);
+  const session = await open();
+  try {
+    await session.send("load");
+  } finally {
+    await session.close();
+  }
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { DEFERRED_TEST: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("check\r");
+      await expect("Waiting on provider · auto-check");
+      for (const width of [40, 43, 67, 100, 160]) {
+        tty.resize(width, 24);
+        await expect("\x1b[2J");
+        await expect("Waiting on provider · auto-check");
+      }
+      tty.resize(32, 24);
+      await expect("\x1b[2J");
+      await expect("Provider wait");
+      tty.write("/more 1\r");
+      await expect("1 · page 1/2");
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("Deferred answer ready.");
+      await expect("Done");
+      tty.write("/quit\r");
+      await expect("cooked");
+    },
+  );
 });
 
 test("settled lights are solid semantic colors and idle is off", () => {
@@ -166,6 +294,23 @@ test("screen phases render their status-row terms before settling", async (t) =>
       return stripVTControlCharacters(panel.ui.render(40).join("\n"));
     };
     assert.match(render({}), /Idle/);
+    const run = { taskId: 1, turns: 0, inputs: [] };
+    const generation = { attempt: 1, deferred: { pollAt: 1234 } };
+    assert.match(render({ run, generation }), /Waiting on provider · auto-check/);
+    assert.doesNotMatch(render({ generation }), /Waiting on provider/);
+    assert.match(render({ run, generation: { ...generation, retry: { attempt: 1 } } }), /Retry/);
+    assert.match(
+      render({ run, generation, compactions: [{ taskId: 2, trigger: "compact" }] }),
+      /Compact/,
+    );
+    assert.match(
+      render({
+        run,
+        generation,
+        tools: [{ callId: "a", name: "read", status: "running", taskId: 3 }],
+      }),
+      /Tool/,
+    );
     assert.match(render({ generation: { retry: { attempt: 1 } } }), /Retry/);
     assert.match(render({ run: { taskId: 1, turns: 0, inputs: [] } }), /Thinking/);
     assert.match(

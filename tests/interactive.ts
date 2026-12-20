@@ -18,6 +18,7 @@ const { fake, open } = fauxSession(
   undefined,
   undefined,
   process.env.METER_TEST ? 50 : undefined,
+  process.env.DEFERRED_TEST === "1",
 );
 fake.setResponses([
   async (_, options) => {
@@ -147,6 +148,16 @@ if (process.env.SHELL_FIXTURE)
       },
     ),
   );
+if (process.env.DEFERRED_TEST === "1") {
+  const release = once(process, "SIGUSR2");
+  fake.setResponses([
+    async () => {
+      await release;
+      assert.equal(fake.state.deferredFetchCount, 1);
+      return reply("Deferred answer ready.");
+    },
+  ]);
+}
 if (process.env.LIGHT_TEST)
   fake.setResponses([
     reply("First done."),

@@ -7,6 +7,7 @@ import type { Theme } from "./theme.js";
 export type LightPhase =
   | "idle"
   | "thinking"
+  | "waiting"
   | "tool"
   | "stream"
   | "retry"
@@ -21,6 +22,7 @@ export type LightPhase =
 export const LIGHT_TERMS: Record<LightPhase, string> = {
   idle: "Idle",
   thinking: "Thinking",
+  waiting: "Waiting on provider · auto-check",
   tool: "Tool",
   stream: "Reply",
   retry: "Retry",
@@ -123,9 +125,10 @@ function tone(theme: Theme, ink: Ink, opacity: number) {
   return "\x1b[38;2;" + mixed.join(";") + "m";
 }
 
-function square(theme: Theme, ink: Ink, opacity: number) {
-  if (theme === "terminal" && (ink === "neutral" || opacity < 0.5)) return OFF;
-  return tone(theme, ink, opacity) + "■\x1b[0m";
+function square(theme: Theme, phase: LightPhase, opacity: number) {
+  if (phase === "waiting" && theme === "terminal" && opacity < 0.5) return "\x1b[2;34m■\x1b[0m";
+  if (opacity === 0 || (theme === "terminal" && opacity < 0.5)) return OFF;
+  return tone(theme, inkFor(phase), opacity) + "■\x1b[0m";
 }
 
 function fade(now: number, period: number) {
@@ -149,10 +152,64 @@ function nextBoundary(position: number, boundaries: readonly number[]) {
   return boundaries[0] ?? 100;
 }
 
+function pattern(phase: LightPhase, now: number) {
+  let on = true;
+  let opacity = 1;
+  let delay: number | undefined;
+  if (phase === "stream") {
+    delay = FRAME_MS;
+  } else if (phase === "thinking") {
+    opacity = fade(now, 2200);
+    delay = FRAME_MS;
+  } else if (phase === "waiting") {
+    opacity = 0.22 + 0.38 * (0.5 - 0.5 * Math.cos((now / 3000) * Math.PI * 2));
+    delay = FRAME_MS;
+  } else if (phase === "tool") {
+    const position = now % 1100;
+    on = position < 340;
+    delay = nextBoundary(position, [340, 1100]);
+  } else if (phase === "retry") {
+    const position = now % 900;
+    on = position < 110 || (position >= 280 && position < 390);
+    delay = nextBoundary(position, [110, 280, 390, 900]);
+  } else if (phase === "compact") {
+    const position = now % 1400;
+    on =
+      position < 100 || (position >= 240 && position < 340) || (position >= 480 && position < 580);
+    delay = nextBoundary(position, [100, 240, 340, 480, 580, 1400]);
+  } else if (phase === "paused") {
+    const position = now % 1600;
+    on = position < 600;
+    delay = nextBoundary(position, [600, 1600]);
+  }
+  return { level: on ? opacity : 0, delay };
+}
+
 export class StatusLight {
   private phase: LightPhase = "idle";
   private streamPhase = 0;
   private lastNow: number | undefined;
+  private level = 0;
+  private displayed: LightPhase = "idle";
+  private risingAt: number | undefined;
+  private rises: number[] = [];
+
+  // Planning a wakeup must not advance the displayed wave or its flash budget.
+  nextDelay(phase: LightPhase, now: number, reduced: boolean) {
+    if (reduced) return undefined;
+    const { delay } = pattern(phase, now);
+    const oldest = this.rises[0];
+    if (
+      delay !== undefined &&
+      this.risingAt === undefined &&
+      this.rises.length >= 3 &&
+      oldest !== undefined &&
+      oldest + 1000 > now
+    ) {
+      return Math.min(delay, oldest + 1000 - now);
+    }
+    return delay;
+  }
 
   /** Color companion text with the same ink and fade as the light. */
   paint(
@@ -173,66 +230,61 @@ export class StatusLight {
     now: number,
     options: { theme: Theme; reduced?: boolean },
   ) {
-    if (phase === "idle") {
-      this.phase = phase;
-      this.lastNow = now;
-      return { text: OFF, delay: undefined, level: 0 };
-    }
-    const ink = inkFor(phase);
-    if (options.reduced) {
-      this.phase = phase;
-      this.lastNow = now;
-      return { text: square(options.theme, ink, 1), delay: undefined, level: 1 };
-    }
-    if (phase === "stream") {
-      const band = speedBand(speed);
+    let { level, delay } = pattern(phase, now);
+    if (phase === "idle") level = 0;
+    else if (options.reduced) {
+      level = 1;
+      delay = undefined;
+    } else if (phase === "stream") {
       if (this.phase === "stream" && this.lastNow !== undefined) {
         const dt = Math.max(0, now - this.lastNow);
-        this.streamPhase = (this.streamPhase + dt / band.period) % 1;
-      } else {
-        this.streamPhase = 0;
-      }
-      this.phase = phase;
-      this.lastNow = now;
-      const level = wave(this.streamPhase);
-      return {
-        text: square(options.theme, ink, level),
-        delay: FRAME_MS,
-        level,
-      };
+        this.streamPhase = (this.streamPhase + dt / speedBand(speed).period) % 1;
+      } else this.streamPhase = 0;
+      level = wave(this.streamPhase);
     }
     this.phase = phase;
     this.lastNow = now;
-    let on = true;
-    let opacity = 1;
-    let delay: number | undefined;
-    if (phase === "thinking") {
-      opacity = fade(now, 2200);
-      delay = FRAME_MS;
-    } else if (phase === "tool") {
-      const position = now % 1100;
-      on = position < 340;
-      delay = nextBoundary(position, [340, 1100]);
-    } else if (phase === "retry") {
-      const position = now % 900;
-      on = position < 110 || (position >= 280 && position < 390);
-      delay = nextBoundary(position, [110, 280, 390, 900]);
-    } else if (phase === "compact") {
-      const position = now % 1400;
-      on =
-        position < 100 ||
-        (position >= 240 && position < 340) ||
-        (position >= 480 && position < 580);
-      delay = nextBoundary(position, [100, 240, 340, 480, 580, 1400]);
-    } else if (phase === "paused") {
-      const position = now % 1600;
-      on = position < 600;
-      delay = nextBoundary(position, [600, 1600]);
+
+    // A phase switch can change the painted colour even at identical opacity
+    // (e.g. muted tool ink vs blue). Budget it like a new upward ramp and
+    // hold the actual displayed phase if necessary. Text stays immediate.
+    const changed = this.displayed !== phase;
+    if ((changed || level < this.level) && this.risingAt !== undefined) {
+      this.rises.push(this.risingAt);
+      this.risingAt = undefined;
     }
-    return {
-      text: on ? square(options.theme, ink, opacity) : OFF,
-      delay,
-      level: on ? opacity : 0,
-    };
+    while (this.rises.length && (this.rises[0] ?? now) <= now - 1000) this.rises.shift();
+    if (changed || level > this.level) {
+      const oldest = this.rises[0];
+      if (
+        delay !== undefined &&
+        this.risingAt === undefined &&
+        this.rises.length >= 3 &&
+        oldest !== undefined
+      ) {
+        // Never hold a previous turn's outcome into new work.
+        if (
+          this.displayed === "finished" ||
+          this.displayed === "failed" ||
+          this.displayed === "stopped"
+        ) {
+          this.displayed = "idle";
+          this.level = 0;
+        }
+        // ANSI's low step can keep the wait hue without a bright pulse.
+        if (options.theme === "terminal" && phase === "waiting" && this.level === 0)
+          this.displayed = phase;
+        return {
+          text: square(options.theme, this.displayed, this.level),
+          level: this.level,
+          delay: Math.min(delay, oldest + 1000 - now),
+        };
+      }
+      // Date the ramp at its last increase, not the first frame of a slow fade.
+      this.risingAt = now;
+    }
+    this.displayed = phase;
+    this.level = level;
+    return { text: square(options.theme, phase, level), level, delay };
   }
 }

@@ -32,13 +32,20 @@ export function fauxSession(
   file = join(cwd, "test.sqlite"),
   contextWindow = 128000,
   tokensPerSecond?: number,
+  deferred = false,
 ) {
   const models = createModels();
   const fake = fauxProvider({
     api: "faux",
     tokensPerSecond,
+    deferred: deferred ? { pollAfterMs: 50 } : undefined,
     models: [{ id: "faux-1", contextWindow }],
   });
+  if (deferred) {
+    const stream = fake.provider.streamSimple.bind(fake.provider);
+    fake.provider.streamSimple = (model, context, options) =>
+      stream(model, context, { ...options, deferred: true });
+  }
   models.setProvider(fake.provider);
   const open = (
     authorize?: () => Promise<void>,

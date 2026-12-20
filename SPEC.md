@@ -30,6 +30,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   answer appears once in history. A failed or interrupted turn is not success.
   Print mode keeps diagnostics off answer stdout and reports incomplete output
   with a nonzero exit status.
+- The footer distinguishes an automatic provider wait from recovery requiring
+  user input. Only Durable’s deferred response state signals a provider wait,
+  never silence or estimated token speed. The terminal does not start polls.
 - Reload and resume reopen the selected session. Pending work is not a new user
   prompt. Recovery must distinguish completed effects from uncertain ones. Never
   silently replay a potentially mutating call whose outcome is unknown.

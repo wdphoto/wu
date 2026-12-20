@@ -158,6 +158,7 @@ test("status row names every phase in solid phase ink", () => {
   const phases: Record<LightPhase, { term: string; ink: keyof typeof LIGHT_INKS.dark }> = {
     idle: { term: "Idle", ink: "neutral" },
     thinking: { term: "Thinking", ink: "work" },
+    waiting: { term: "Waiting on provider · auto-check", ink: "work" },
     tool: { term: "Tool", ink: "work" },
     stream: { term: "Reply", ink: "work" },
     retry: { term: "Retry", ink: "caution" },
@@ -212,6 +213,28 @@ test("session progress shares the status row and yields to the phase at narrow w
     "14/16 · Thinking",
   );
   assert.equal(stripVTControlCharacters(footer.render(10, true)[1] ?? "").trim(), "Thinking");
+});
+
+test("provider wait leaves room for the selected page and transient notes", () => {
+  const footer = new Footer();
+  footer.phase = "waiting";
+  footer.progress = "12/12";
+  footer.setStatus({ page: "123 · page 12/15", type: "bash" });
+  assert.equal(
+    stripVTControlCharacters(footer.render(40)[1] ?? "").trim(),
+    "Provider wait  123 · page 12/15 · bash",
+  );
+  assert.match(stripVTControlCharacters(footer.render(32)[1] ?? ""), /Waiting.*123 · page 12\/15/);
+  footer.setStatus("Copied last answer");
+  assert.match(
+    stripVTControlCharacters(footer.render(43)[1] ?? ""),
+    /Provider wait.*Copied last answer/,
+  );
+  footer.clearStatus();
+  assert.match(
+    stripVTControlCharacters(footer.render(43)[1] ?? ""),
+    /12\/12 · Waiting on provider · auto-check/,
+  );
 });
 
 test("a long progress counter yields to the page fraction on a narrow terminal", () => {

@@ -622,11 +622,8 @@ export class Footer {
 
   nextDelay(now = performance.now()) {
     const meter = this.meter.read(now);
-    const light = this.light.sample(this.phase, meter.speed, now, {
-      theme: this.theme,
-      reduced: this.still,
-    });
-    const delays = [light.delay, meter.delay, this.ticking ? 100 : undefined];
+    const lightDelay = this.light.nextDelay(this.phase, now, this.still);
+    const delays = [lightDelay, meter.delay, this.ticking ? 100 : undefined];
     if (this.statusText) {
       const age = now - this.statusAt;
       if (age < STATUS_NOTE_TOTAL_MS) {
@@ -743,9 +740,13 @@ export class Footer {
 
     const age = now - this.statusAt;
     const noteVisible = Boolean(this.statusText) && age < STATUS_NOTE_TOTAL_MS;
-    const term = lightTerm(this.phase);
+    const priorityNote = this.pageText || (this.phase === "waiting" ? this.statusText : "");
+    const reserved = noteVisible && priorityNote ? visibleWidth(priorityNote) + 2 : 0;
+    let term = lightTerm(this.phase);
+    if (this.phase === "waiting" && visibleWidth(term) + reserved > space) {
+      term = visibleWidth("Provider wait") + reserved <= space ? "Provider wait" : "Waiting";
+    }
     // Keep the whole phase on narrow panes rather than clipping it for a counter.
-    const reserved = noteVisible && this.pageText ? visibleWidth(this.pageText) + 2 : 0;
     const prefix =
       this.progress && visibleWidth(this.progress + " · " + term) + reserved <= space
         ? this.progress + " · "
@@ -1435,6 +1436,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     else if (state.compactions?.length) phase = "compact";
     else if (state.run) {
       if (workingTool) phase = "tool";
+      // Durable owns polling. A quiet stream alone never proves a provider wait.
+      else if (state.generation?.deferred) phase = "waiting";
       else if (state.generation?.message) phase = "stream";
       else phase = "thinking";
     } else if (state.runFailure) {
