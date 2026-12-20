@@ -16,6 +16,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- Sent prompts now wrap under a literal `>` gutter distinct from assistant quotes.
+
 - Clicking a tool, `/fold N` and `/more N` now affect one result instead of its entire tool type. Adjacent successful reads and short shell results group into summaries that open to numbered calls with output folded. Failures, edits and writes stay visible.
 
 - Live tool rows lead with the command number when known and use solid color instead of a second square. The footer shows observed turn time separately from each command’s elapsed time when space permits.

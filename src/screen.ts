@@ -112,6 +112,28 @@ const theme = {
   listBullet: dim,
 };
 
+function sentPrompt(text: string): Component {
+  // Let Pi wrap the literal draft inside the gutter, including explicit lines.
+  const content = new Text(bold(text), 0, 0);
+  return {
+    invalidate: () => content.invalidate(),
+    render(width) {
+      if (width < 1) return [];
+      const margin = width >= 6 ? " " : "";
+      const gutter = width >= 4 ? "> " : width >= 2 ? ">" : "";
+      const room = width - 2 * margin.length - gutter.length;
+      const blank = " ".repeat(width);
+      const lines = content
+        .render(room)
+        .map(
+          (line, index) =>
+            margin + (index ? " ".repeat(gutter.length) : bold(gutter)) + line + margin,
+        );
+      return [blank, ...lines, blank];
+    },
+  };
+}
+
 const commands = Object.entries({
   "/context": "Explain context estimate",
   "/copy": "Copy last answer",
@@ -1357,18 +1379,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
             0,
           ),
         );
-      } else
-        body.addChild(
-          new Text(
-            row.kind === "user"
-              ? colors === "dark"
-                ? accent("│ ") + bold(row.text)
-                : bold("› " + row.text)
-              : dim(row.text),
-            1,
-            1,
-          ),
-        );
+      } else if (row.kind === "user") body.addChild(sentPrompt(row.text));
+      else body.addChild(new Text(dim(row.text), 1, 1));
     }
     if (anchor) {
       for (const { key, bottom } of toolBottoms()) {

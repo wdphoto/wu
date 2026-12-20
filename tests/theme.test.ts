@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import { paintLine } from "../dist/theme.js";
 import { screen } from "../dist/screen.js";
@@ -114,7 +115,7 @@ test("theme is opt-in, immediately changes the editor, and survives reopening", 
     await expect("\x1b[48;2;21;19;18m");
     await expect("Theme: dark");
     tty.write("run\r");
-    await expect("│");
+    await expect("> ");
     await expect("\x1b[38;2;255;221;51m");
     await expect("bash echo hidden-output");
     await expect("Tool done.");
@@ -152,4 +153,49 @@ test("a corrupt theme preference cannot inject terminal text or prevent startup"
     tty.write("/quit\r");
     await expect("\x1b[?2004l");
   });
+});
+
+test("sent prompts wrap under a literal gutter distinct from assistant quotes", async (t) => {
+  const { open, fake } = await fixture(t);
+  fake.setResponses([reply("> An assistant quote")]);
+  const first = await open();
+  try {
+    await first.send(
+      "Check the footer and show me the narrow layout at 43 columns.\n## Literal prompt",
+    );
+  } finally {
+    await first.close();
+  }
+  const session = await open();
+  const panel = screen(session, (e) => {
+    throw e;
+  });
+  try {
+    const view = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    ).merge(session.watch.value);
+    panel.ui.requestRender = () => {};
+    Object.defineProperty(panel.ui.terminal, "rows", { value: 100 });
+    for (const theme of ["dark", "light", "terminal"] as const) {
+      panel.render(view, "", new Set(), new Map(), theme);
+      for (const width of [40, 43, 67, 100, 160]) {
+        const lines = panel.ui
+          .render(width)
+          .map((line) => stripVTControlCharacters(line).trimEnd());
+        const sent = lines.findIndex((line) => line.startsWith(" > Check"));
+        assert.ok(sent >= 0, lines.join("\n"));
+        const end = lines.indexOf("   ## Literal prompt");
+        assert.ok(end > sent);
+        assert.ok(lines.slice(sent + 1, end + 1).every((line) => line.startsWith("   ")));
+        if (width <= 43) assert.ok(end > sent + 1);
+        assert.ok(
+          lines.some((line) => line.trim() === "│ An assistant quote"),
+          lines.join("\n"),
+        );
+      }
+    }
+  } finally {
+    panel.dispose();
+    await session.close();
+  }
 });
