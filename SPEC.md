@@ -44,6 +44,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Preserve withdrawn prompts for deliberate recovery. Restoring a prompt puts it
   in the editor without sending it or overwriting a nonempty draft. On narrow
   terminals, prioritize the numbered recovery commands over preview text.
+- Ctrl+R inspects tool groups, calls and page controls in the transcript.
+  Up and Down move the pointer, Enter activates it and Esc returns to the
+  unchanged draft. Open paged results also offer a clickable page control.
 - Paging a tool result confirms the selected page without jumping to the tool.
   Expansion and page selection belong to the individual call, not its type.
   Opening a group of successful reads or shell commands reveals numbered calls

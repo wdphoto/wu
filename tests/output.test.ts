@@ -237,10 +237,14 @@ test("reopening at a result then loading /earlier keeps the selected page", asyn
       await expect("\x1b[2J");
       tty.write("/more 1\r");
       await expect("page one");
+      // Hold the pager while history replaces the orphan key and renumbers calls.
+      tty.write("\x1b[<0;7;8M");
       tty.write("/earlier\r");
       await expect("2  read second.txt");
       await expect("page 1/2 · /more 2");
       await expect("page one");
+      tty.write("\x1b[<0;7;8m");
+      await new Promise((r) => setTimeout(r, 120));
       tty.write("/fold 2\r");
       tty.resize(99, 90);
       await expect("\x1b[2J");
@@ -467,3 +471,84 @@ test("nonzero commands keep status when opened; /more reaches earlier retained o
     },
   );
 });
+
+for (const mouse of [true, false])
+  test(
+    mouse
+      ? "inline pager click pins the page control"
+      : "inspection never activates a hidden page control",
+    async (t) => {
+      const { cwd, open, fake } = await fixture(t);
+      await writeFile(join(cwd, "log"), "first row\n" + "data\n".repeat(76) + "last row");
+      fake.setResponses([
+        reply(call("bash", { command: "cat log" }), { stopReason: "toolUse" }),
+        reply("Done."),
+      ]);
+      const session = await open();
+      try {
+        await session.send("check");
+      } finally {
+        await session.close();
+      }
+      await runTerminal(
+        cwd,
+        join(import.meta.dirname, "interactive.ts"),
+        {},
+        async (tty, expect) => {
+          await expect("page 2/2");
+          await expect("faux-1");
+          if (mouse) {
+            tty.resize(100, 45);
+            await expect("\x1b[2J");
+            tty.write("/fold 1\r");
+            await expect("Earlier page");
+            await expect("last row");
+            tty.write("\x1b[<0;7;8M\x1b[<0;7;8m");
+            await expect("Latest page");
+            await expect("first row");
+            await expect("1 · page 1/2 · bash");
+            tty.write("/quit\r");
+            await expect("cooked");
+            return;
+          }
+          tty.resize(43, 16);
+          await expect("\x1b[2J");
+          tty.write("\x12");
+          await expect("▶");
+          tty.write("\r");
+          await expect("Earlier page");
+          tty.write("\x1b[B");
+          await expect("▶");
+          await expect("Earlier page");
+          tty.write("\r");
+          await expect("first row");
+          await expect("1 · page 1/2 · bash");
+          tty.write("\x1b[6~\x1b[6~");
+          await expect("data");
+          await new Promise((r) => setTimeout(r, 180));
+          tty.write("\r");
+          await expect("▶");
+          await expect("Latest page");
+          tty.write("\x1b[102;6u");
+          await new Promise((r) => setTimeout(r, 100));
+          tty.write("Done.");
+          await expect("1/1");
+          tty.write("\x1b");
+          await new Promise((r) => setTimeout(r, 180));
+          tty.write("\r");
+          await expect("▶");
+          await expect("Latest page");
+          tty.resize(100, 100);
+          await expect("\x1b[2J");
+          await expect("Latest page");
+          await expect("first row");
+          tty.write("\r");
+          await expect("last row");
+          tty.write("\x1b");
+          await new Promise((r) => setTimeout(r, 120));
+          tty.write("/quit\r");
+          await expect("cooked");
+        },
+      );
+    },
+  );

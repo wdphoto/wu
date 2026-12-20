@@ -52,9 +52,9 @@ import { editInExternalEditor, type ExternalEditorResult } from "./external-edit
 import { userShell } from "./user-shell.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
 const hotkeys =
-  "Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
+  "Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
 export type AuthDescribe = (ref?: ModelRef) => AuthInfo | Promise<AuthInfo>;
 const defaultAuth: AuthDescribe = () => ({ route: "custom", configured: false });
@@ -280,6 +280,8 @@ async function edit(
     dispose,
     setStatus,
     preservePosition,
+    inspect,
+    inspecting,
     clearStatus,
   } = screen(session, exit.reject);
   function statusNote(text: string) {
@@ -488,6 +490,10 @@ async function edit(
             expanded.delete(key);
             for (const member of members ?? []) expanded.delete(member);
           } else expanded.add(key);
+          render();
+        },
+        (index) => {
+          pageTool(index);
           render();
         },
       );
@@ -926,6 +932,16 @@ async function edit(
       statusNote(`Thinking set: ${result.thinkingLevel} · ${modelText}`);
     });
   }
+  function pageTool(index: number) {
+    const tool = tools[index - 1];
+    if (!tool || tool.count < 2) throw Error("Use /more N with a paged tool.");
+    const offset = ((offsets.get(tool.key) ?? 0) + 1) % tool.count;
+    preservePosition();
+    offsets.set(tool.key, offset);
+    expanded.add(tool.key);
+    // The result can be offscreen. Keep the page ahead of long MCP names.
+    setStatus({ page: `${index} · page ${tool.count - offset}/${tool.count}`, type: tool.type });
+  }
   async function command(text: string) {
     note = "";
     clearStatus();
@@ -1066,14 +1082,7 @@ async function edit(
       ].join("\n");
     } else if (cmd === "/more") {
       const index = positiveIndex(arg ?? "");
-      const tool = tools[index - 1];
-      if (!tool || tool.count < 2) throw Error("Use /more N with a paged tool.");
-      const offset = ((offsets.get(tool.key) ?? 0) + 1) % tool.count;
-      preservePosition();
-      offsets.set(tool.key, offset);
-      expanded.add(tool.key);
-      // The result can be offscreen. Keep the page ahead of long MCP names.
-      setStatus({ page: `${index} · page ${tool.count - offset}/${tool.count}`, type: tool.type });
+      pageTool(index);
     } else if (cmd === "/fold") {
       const tool = tools[positiveIndex(arg ?? "") - 1];
       if (!tool) throw Error("Use /fold N with a displayed tool number.");
@@ -1269,7 +1278,8 @@ async function edit(
     if (isKeyRelease(data)) return { consume: true };
     if (
       isKeyRepeat(data) &&
-      (matchesKey(data, "ctrl+o") ||
+      (matchesKey(data, "ctrl+r") ||
+        matchesKey(data, "ctrl+o") ||
         matchesKey(data, "ctrl+c") ||
         matchesKey(data, "escape") ||
         matchesKey(data, "ctrl+l") ||
@@ -1280,6 +1290,20 @@ async function edit(
         matchesKey(data, "enter"))
     )
       return { consume: true };
+    if (ui.getFocusedComponent() !== editor) return;
+    if (inspecting() && matchesKey(data, "ctrl+c")) inspect("escape");
+    if (inspecting()) {
+      if (matchesKey(data, "escape")) inspect("escape");
+      else if (matchesKey(data, "enter")) inspect("enter");
+      else if (matchesKey(data, "up")) inspect("up");
+      else if (matchesKey(data, "down")) inspect("down");
+      else if (data.startsWith("\x1b[<")) return;
+      return { consume: true };
+    }
+    if (!shell && !picker && matchesKey(data, "ctrl+r")) {
+      if (!inspect("start")) statusNote("No tool rows to inspect");
+      return { consume: true };
+    }
     if (shell && (matchesKey(data, "escape") || matchesKey(data, "ctrl+c"))) {
       shell.abort();
       return { consume: true };

@@ -16,6 +16,7 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- Ctrl+R inspects tool groups, calls and inline page controls without replacing the draft. Open results can also be paged by clicking Earlier page or Latest page.
 - Sent prompts now wrap under a literal `>` gutter distinct from assistant quotes.
 
 - Clicking a tool, `/fold N` and `/more N` now affect one result instead of its entire tool type. Adjacent successful reads and short shell results group into summaries that open to numbered calls with output folded. Failures, edits and writes stay visible.

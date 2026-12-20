@@ -154,3 +154,68 @@ test("a read summary opens to calls first and closes their results together", as
     },
   );
 });
+
+test("Ctrl+R inspects groups and individual calls without submitting the draft", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    join(import.meta.dirname, "interactive.ts"),
+    { TYPE_TEST: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Both done.");
+      tty.write("/qui");
+      await expect("/qui");
+      tty.write("\x12");
+      await expect("▶");
+      tty.write("\r");
+      await expect("1  bash echo one");
+      tty.write("\x1b[B");
+      await expect("▶");
+      await expect("1  bash echo one");
+      tty.write("\x1b[B");
+      await expect("▶");
+      await expect("2  bash echo two");
+      tty.write("\x1b[A");
+      await expect("▶");
+      await expect("1  bash echo one");
+      tty.write("\r");
+      await expect("$ echo one");
+      tty.write("\x1b");
+      await new Promise((r) => setTimeout(r, 120));
+      tty.write("t\r");
+      await expect("\x1b[?2004l");
+    },
+  );
+});
+
+test("closing the last disclosed member keeps Enter away from the draft", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    join(import.meta.dirname, "interactive.ts"),
+    { TYPE_TEST: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Both done.");
+      tty.write("/fold 1\r");
+      await expect("$ echo one");
+      tty.write("/quit");
+      await expect("/quit");
+      tty.write("\x12");
+      await expect("▶");
+      await expect("2  bash echo two");
+      tty.write("\x1b[A");
+      await expect("▶");
+      await expect("1  bash echo one");
+      tty.write("\r");
+      await new Promise((r) => setTimeout(r, 180));
+      tty.write("\r");
+      await expect("1  bash echo one");
+      tty.write("\x1b");
+      await new Promise((r) => setTimeout(r, 140));
+      tty.write("\r");
+      await expect("\x1b[?2004l");
+    },
+  );
+});

@@ -1009,8 +1009,21 @@ class QuietTreeBody implements Component {
 // expanded document before applying a reading position beyond the old end.
 class TranscriptScroll extends ScrollView {
   restoreTop: number | undefined;
+  selectedTop?: () => number;
+  reveal = false;
+  lastWidth = 0;
   override updateLayout(height: number, viewport: number, requestRender: () => void) {
+    const resized = viewport !== this.viewportHeight || this.lastWidth !== process.stdout.columns;
+    this.lastWidth = process.stdout.columns;
     super.updateLayout(height, viewport, requestRender);
+    if (this.selectedTop && (this.reveal || resized)) {
+      this.reveal = false;
+      const row = this.selectedTop();
+      // Pin the reader while follow-end would otherwise move the selection.
+      this.scrollTo(Math.max(row - viewport + 1, Math.min(row, this.scrollTop)), {
+        disableFollow: true,
+      });
+    }
     if (this.restoreTop !== undefined) {
       const top = this.restoreTop;
       this.restoreTop = undefined;
@@ -1147,6 +1160,67 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     scrollbarTrackStyle: dim,
     scrollbarThumbStyle: accent,
   });
+  const targets: { key: string; index: number; act: () => void }[] = [];
+  let selection: string | undefined;
+  let follow = false;
+  function leaveInspection() {
+    if (!selection) return;
+    selection = undefined;
+    delete scroll.selectedTop;
+    if (follow) scroll.scrollToEnd();
+    ui.requestRender();
+  }
+  function positions() {
+    const width = scroll.getContentWidth(terminal.columns);
+    let top = intro.render(width).length;
+    let index = 0;
+    return targets.map((target) => {
+      while (index < target.index) top += body.children[index++]?.render(width).length ?? 0;
+      return top;
+    });
+  }
+  function selectTarget(index: number) {
+    const target = targets[index];
+    if (!target) return;
+    selection = target.key;
+    scroll.selectedTop = () =>
+      positions()[targets.findIndex((t) => t.key === selection)] ?? scroll.scrollTop;
+    scroll.reveal = true;
+    ui.requestRender();
+  }
+  function inspect(action: "start" | "up" | "down" | "enter" | "escape") {
+    if (action === "start") {
+      if (!targets.length) return false;
+      if (!selection) {
+        follow = scroll.isFollowingEnd;
+        const bottom = scroll.scrollTop + scroll.viewportHeight;
+        selectTarget(
+          Math.max(
+            0,
+            positions().findLastIndex((top) => top < bottom),
+          ),
+        );
+      }
+      return true;
+    }
+    const index = targets.findIndex((t) => t.key === selection);
+    if (action === "escape") leaveInspection();
+    else if (index < 0) return false;
+    else if (action === "enter") {
+      scroll.reveal = true;
+      // Scrolling or search can move the pointer out of view. The first
+      // Enter then reveals it; never activate an unseen control.
+      const top = positions()[index];
+      if (
+        top !== undefined &&
+        top >= scroll.scrollTop &&
+        top < scroll.scrollTop + scroll.viewportHeight
+      )
+        targets[index]?.act();
+      else ui.requestRender();
+    } else selectTarget(index + (action === "up" ? -1 : 1));
+    return true;
+  }
   // While reading history, anchor to the last tool above the viewport.
   // Its bottom can move when a summary exposes its member headings.
   const toolEnds = new Map<string, number>();
@@ -1202,6 +1276,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     showThinking = false,
     usage = "",
     onToggle?: (key: string, members?: string[]) => void,
+    onPage?: (index: number) => void,
   ) {
     colors = selected;
     sessionState ??= session.recovery
@@ -1233,6 +1308,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const toolColor = colors === "terminal" ? dim : accent;
     body.clear();
     toolEnds.clear();
+    const previousTarget = targets.findIndex((t) => t.key === selection);
+    targets.length = 0;
     const state = live(view);
     const timerNow = performance.now();
     timing.observe(session.recovery ? {} : state, timerNow);
@@ -1253,24 +1330,40 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       if (row.callId) byCallId.set(row.callId, { row, index: offset + 1 });
     type Tool = (typeof tools)[number];
     const isOpen = (row: Tool) => expanded.has(row.key);
-    function interactive(child: Component, key: string, members?: string[]): Component {
-      return new MouseRegion(child, (event) => {
-        if (event.type === "move") {
-          if (hoveredKey !== key) {
-            hoveredKey = key;
-            ui.requestRender();
+    function interactive(child: Component, key: string, act: () => void): Component {
+      targets.push({ key, index: body.children.length, act });
+      return new MouseRegion(
+        {
+          invalidate: () => child.invalidate(),
+          render(width) {
+            const lines = child.render(width);
+            if (key !== selection || width < 3) return lines;
+            // Use the existing left margin so inspection never reflows a heading.
+            return lines.map((line, i) => style(7)((i === 0 ? "▶" : " ") + line.slice(1)));
+          },
+        },
+        (event) => {
+          if (event.type === "move") {
+            if (hoveredKey !== key) {
+              hoveredKey = key;
+              ui.requestRender();
+              return { handled: true, render: true };
+            }
+            return { handled: true, render: false };
+          }
+          if (event.type === "press" && event.button === "left")
+            return { handled: true, render: false };
+          if (event.type === "click" && event.button === "left") {
+            // Pi retains the pressed region until release. /earlier may
+            // have replaced the key or renumbered the call in between.
+            const index = targets.findIndex((t) => t.key === key);
+            if (selection) selectTarget(index);
+            targets[index]?.act();
             return { handled: true, render: true };
           }
-          return { handled: true, render: false };
-        }
-        if (event.type === "press" && event.button === "left")
-          return { handled: true, render: false };
-        if (event.type === "click" && event.button === "left") {
-          onToggle?.(key, members);
-          return { handled: true, render: true };
-        }
-        return undefined;
-      });
+          return undefined;
+        },
+      );
     }
     function addTool(row: Tool, index: number) {
       if (row.pending && row.callId && activeCallIds.has(row.callId)) return;
@@ -1295,7 +1388,36 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         row.name === "read" || row.name === "edit" || row.name === "write",
         () => hoveredKey === row.key,
       );
-      body.addChild(interactive(heading, row.key));
+      body.addChild(interactive(heading, row.key, () => onToggle?.(row.key)));
+      if (open && count > 1 && onPage) {
+        const label = page > 1 ? "Earlier page" : "Latest page";
+        body.addChild(
+          interactive(
+            {
+              invalidate() {},
+              render(width) {
+                return [
+                  " " +
+                    accent(
+                      truncateToWidth(
+                        "   " + label + " · /more " + index,
+                        Math.max(0, width - 1),
+                        "…",
+                      ),
+                    ),
+                ];
+              },
+            },
+            "page:" + row.key,
+            () => {
+              // Inline paging originates at a visible control. Pin it before
+              // growing the output, unlike /more invoked from the editor.
+              scroll.scrollTo(scroll.scrollTop, { disableFollow: true });
+              onPage(index);
+            },
+          ),
+        );
+      }
       const details = row.pages?.[page - 1];
       if (open && details) {
         const priorLines = (row.pages ?? [])
@@ -1318,6 +1440,12 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         // Opening the summary itself keeps the list visible between calls.
         const key = "group:" + first.key;
         const open = expanded.has(key) || row.members.some(isOpen);
+        // Closing the last transiently disclosed member collapses its
+        // group. Keep Enter on the group rather than exposing the draft.
+        if (!open && selection && row.members.some((member) => member.key === selection)) {
+          selection = key;
+          scroll.reveal = true;
+        }
         const start = row.start;
         const paths = row.kind === "reads" ? row.paths : undefined;
         const range = `${start}–${start + row.members.length - 1}`;
@@ -1341,7 +1469,11 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
               },
             },
             key,
-            row.members.map((member) => member.key),
+            () =>
+              onToggle?.(
+                key,
+                row.members.map((member) => member.key),
+              ),
           ),
         );
         if (open) for (const member of row.members) addTool(member, ++index);
@@ -1382,6 +1514,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       } else if (row.kind === "user") body.addChild(sentPrompt(row.text));
       else body.addChild(new Text(dim(row.text), 1, 1));
     }
+    // Live updates can remove every target. Retain the inspection guard
+    // until Esc, even while there is nothing for Enter to activate.
+    if (selection && !targets.some((t) => t.key === selection))
+      selectTarget(Math.max(0, Math.min(previousTarget, targets.length - 1)));
     if (anchor) {
       for (const { key, bottom } of toolBottoms()) {
         if (key !== anchor.key) continue;
@@ -1579,6 +1715,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     dispose,
     setStatus,
     preservePosition,
+    inspect,
+    inspecting: () => selection !== undefined,
     clearStatus,
   };
 }
