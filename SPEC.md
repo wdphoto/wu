@@ -34,7 +34,10 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   prompt. Recovery must distinguish completed effects from uncertain ones. Never
   silently replay a potentially mutating call whose outcome is unknown.
 - Preserve withdrawn prompts for deliberate recovery. Restoring a prompt puts it
-  in the editor without sending it or overwriting a nonempty draft.
+  in the editor without sending it or overwriting a nonempty draft. On narrow
+  terminals, prioritize the numbered recovery commands over preview text.
+- Paging a tool result confirms the selected page without jumping to the tool.
+  Expansion applies to its tool type; the page selection belongs to the call.
 
 ## Identity, access and context
 

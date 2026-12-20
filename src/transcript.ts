@@ -20,7 +20,9 @@ export const clean = (text: string) =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
   stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 export type Row =
-  { kind: "user" | "answer" | "note" | "thinking" | "withdrawn"; text: string } | ToolRow;
+  | { kind: "user" | "answer" | "note" | "thinking"; text: string }
+  | { kind: "withdrawn"; text: string; preview: string; reason: string; actions: string }
+  | ToolRow;
 type ToolRow = {
   kind: "tool";
   key: string;
@@ -618,12 +620,17 @@ export function rows(view: TranscriptView) {
     const headline = label(lines[0] ?? "", 96) || "(empty)";
     const extra = lines.length - 1;
     const detail = prompt.detail ? ": " + label(clean(prompt.detail), 80) : "";
+    const preview =
+      `Withdrawn #${prompt.seq} · ${headline}` +
+      (extra > 0 ? ` (+${extra} ${extra === 1 ? "line" : "lines"})` : "");
+    const reason = clean(prompt.reason);
+    const actions = `/restore ${prompt.seq} · /dismiss ${prompt.seq}`;
     output.push({
       kind: "withdrawn",
-      text:
-        `Withdrawn #${prompt.seq} · ${headline}` +
-        (extra > 0 ? ` (+${extra} ${extra === 1 ? "line" : "lines"})` : "") +
-        ` · ${clean(prompt.reason)}${detail} · /restore ${prompt.seq} · /dismiss ${prompt.seq}`,
+      preview,
+      reason,
+      actions,
+      text: `${preview} · ${reason}${detail} · ${actions}`,
     });
   }
   return { output, usage, compaction, ...project(output) };

@@ -6,6 +6,7 @@ import {
   fauxAssistantMessage as reply,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { barrier } from "./gates.ts";
 import { fixture } from "./fixtures.ts";
 import { hasQueuedWrite, withdrawn } from "../dist/session.js";
@@ -330,9 +331,7 @@ test("withdrawn notes stay compact and dismiss durably without rewriting history
     await assert.rejects(second, /run_failed/);
     await assert.rejects(third, /run_failed/);
     const view = await viewOf(session);
-    const notes = rows(view).output.filter(
-      (row): row is { kind: "withdrawn"; text: string } => row.kind === "withdrawn",
-    );
+    const notes = rows(view).output.filter((row) => row.kind === "withdrawn");
     assert.equal(notes.length, 2);
     assert.equal(
       notes[0]?.text,
@@ -432,7 +431,7 @@ test("dismiss-all clears withdrawn notes outside the loaded transcript window", 
   }
 });
 
-test("withdrawn notes render as one truncated line at narrow width", async (t) => {
+test("withdrawn notes keep both actions visible across narrow and wide resizes", async (t) => {
   const { fake, open } = await fixture(t);
   const gate = barrier();
   fake.setResponses([
@@ -446,7 +445,9 @@ test("withdrawn notes render as one truncated line at narrow width", async (t) =
     const admitted = Promise.withResolvers<void>();
     const first = session.send("first prompt");
     await gate.started;
-    const second = session.send("HEADLINE " + "word ".repeat(80), () => admitted.resolve());
+    const second = session.send("HEADLINE " + "界word ".repeat(80) + "\nsecond line", () =>
+      admitted.resolve(),
+    );
     await admitted.promise;
     gate.release();
     await assert.rejects(first, /model_error|permanent|error/);
@@ -459,12 +460,18 @@ test("withdrawn notes render as one truncated line at narrow width", async (t) =
       panel.ui.requestRender = () => {};
       Object.defineProperty(panel.ui.terminal, "rows", { value: 24 });
       panel.render(view, "", new Set(), new Map());
-      const frame = panel.ui.render(40).map(stripVTControlCharacters);
-      const line = frame.find((candidate) => candidate.includes("Withdrawn #2"));
-      assert.ok(line);
-      assert.ok(line.length <= 40);
-      assert.equal(frame.filter((candidate) => candidate.includes("Withdrawn #2")).length, 1);
-      assert.equal(frame.filter((candidate) => candidate.includes("word")).length, 1);
+      for (const width of [40, 43, 67, 100, 180, 40]) {
+        const frame = panel.ui.render(width).map(stripVTControlCharacters);
+        const index = frame.findIndex((line) => line.includes("Withdrawn #2 · HEADLINE"));
+        assert.ok(index >= 0);
+        const actions = "run_failed · /restore 2 · /dismiss 2";
+        assert.ok(
+          frame[index + (width === 180 ? 0 : 1)]?.includes(actions),
+          frame.slice(index, index + 2).join("\n"),
+        );
+        assert.equal(frame.filter((line) => line.includes("/restore 2")).length, 1);
+        for (const line of frame.slice(index, index + 2)) assert.ok(visibleWidth(line) <= width);
+      }
     } finally {
       panel.dispose();
     }

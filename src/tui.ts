@@ -279,6 +279,7 @@ async function edit(
     refreshBranch,
     dispose,
     setStatus,
+    preservePosition,
     clearStatus,
   } = screen(session, exit.reject);
   function statusNote(text: string) {
@@ -1065,8 +1066,12 @@ async function edit(
       const index = positiveIndex(arg ?? "");
       const tool = tools[index - 1];
       if (!tool || tool.count < 2) throw Error("Use /more N with a paged tool.");
-      offsets.set(tool.key, ((offsets.get(tool.key) ?? 0) + 1) % tool.count);
+      const offset = ((offsets.get(tool.key) ?? 0) + 1) % tool.count;
+      preservePosition();
+      offsets.set(tool.key, offset);
       expandedTypes.add(tool.type);
+      // The result can be offscreen. Keep the page ahead of long MCP names.
+      setStatus({ page: `${index} · page ${tool.count - offset}/${tool.count}`, type: tool.type });
     } else if (cmd === "/fold") {
       const tool = tools[positiveIndex(arg ?? "") - 1];
       if (!tool) throw Error("Use /fold N with a displayed tool number.");

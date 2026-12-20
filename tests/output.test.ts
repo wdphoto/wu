@@ -109,6 +109,95 @@ test("a failed read splits duplicate names; the following command takes one step
   );
 });
 
+test("/more acknowledges the selected page without leaving the latest answer", async (t) => {
+  const { cwd, open, fake } = await fixture(t);
+  for (const [file, count] of [
+    ["build.log", 245],
+    ["retry.log", 100],
+  ] as const) {
+    await writeFile(
+      join(cwd, file),
+      Array.from({ length: count }, (_, i) => `${file}-${i + 1}`).join("\n"),
+    );
+  }
+  fake.setResponses([
+    reply(call("bash", { command: "cat build.log" }), { stopReason: "toolUse" }),
+    reply(call("bash", { command: "cat retry.log" }), { stopReason: "toolUse" }),
+    reply("Retry succeeded."),
+  ]);
+  const session = await open();
+  try {
+    await session.send("check");
+  } finally {
+    await session.close();
+  }
+  await runTerminal(cwd, join(import.meta.dirname, "interactive.ts"), {}, async (tty, expect) => {
+    await expect("page 5/5");
+    await expect("page 2/2");
+    await expect("faux-1");
+    tty.resize(43, 24);
+    await expect("\x1b[2J");
+    await expect("faux-1");
+    tty.write("/more 2\r");
+    await expect("Retry succeeded.");
+    await expect("2 · page 1/2 · bash");
+    tty.write("/more 1\r");
+    await expect("1 · page 4/5 · bash");
+    tty.resize(40, 24);
+    await expect("\x1b[2J");
+    await expect("Retry succeeded.");
+    await expect("1 · page 4/5 · bash");
+    tty.write("/fold 1\r");
+    await expect("page 4/5");
+    await expect("page 1/2");
+    tty.write("/quit\r");
+    await expect("cooked");
+  });
+});
+
+test("/more preserves a scrolled answer when a folded tool above it expands", async (t) => {
+  const { cwd, open, fake } = await fixture(t);
+  await writeFile(join(cwd, "build.log"), "module\n".repeat(75));
+  fake.setResponses([
+    reply(call("bash", { command: "cat build.log" }), { stopReason: "toolUse" }),
+    reply(call("read", { path: "build.log" }), { stopReason: "toolUse" }),
+    reply(call("read", { path: "build.log" }), { stopReason: "toolUse" }),
+    reply(Array.from({ length: 60 }, (_, i) => `Answer ${i + 1}`).join("\n")),
+  ]);
+  const session = await open();
+  try {
+    await session.send("check");
+  } finally {
+    await session.close();
+  }
+  await runTerminal(cwd, join(import.meta.dirname, "interactive.ts"), {}, async (tty, expect) => {
+    await expect("faux-1");
+    tty.resize(43, 24);
+    await expect("\x1b[2J");
+    await expect("Answer 60");
+    tty.write("\x1b[5~");
+    await expect("Answer 32");
+    tty.write("/more 1\r");
+    await expect("1 · page 1/2 · bash");
+    tty.resize(42, 24);
+    await expect("\x1b[2J");
+    await expect("Answer 32");
+    tty.write("/more 1\r");
+    await expect("1 · page 2/2 · bash");
+    tty.resize(43, 24);
+    await expect("\x1b[2J");
+    await expect("Answer 32");
+    // A single folded read summary expands into two separately paged rows.
+    tty.write("/more 2\r");
+    await expect("2 · page 1/2 · read");
+    tty.resize(42, 24);
+    await expect("\x1b[2J");
+    await expect("Answer 32");
+    tty.write("/quit\r");
+    await expect("cooked");
+  });
+});
+
 test("reopening at a result then loading /earlier keeps the selected page", async (t) => {
   const { cwd, open, fake } = await fixture(t);
   await writeFile(join(cwd, "first.txt"), "first output");

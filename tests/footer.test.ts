@@ -214,6 +214,26 @@ test("session progress shares the status row and yields to the phase at narrow w
   assert.equal(stripVTControlCharacters(footer.render(10, true)[1] ?? "").trim(), "Thinking");
 });
 
+test("a long progress counter yields to the page fraction on a narrow terminal", () => {
+  const footer = new Footer();
+  footer.progress = "10000/10000";
+  footer.phase = "thinking";
+  footer.setStatus({ page: "123 · page 12/15", type: "bash" });
+  assert.equal(
+    stripVTControlCharacters(footer.render(40)[1] ?? "").trim(),
+    "Thinking  123 · page 12/15 · bash",
+  );
+  assert.equal(
+    stripVTControlCharacters(footer.render(67)[1] ?? "").trim(),
+    "10000/10000 · Thinking  123 · page 12/15 · bash",
+  );
+  footer.progress = "1000/1000";
+  assert.equal(
+    stripVTControlCharacters(footer.render(40)[1] ?? "").trim(),
+    "1000/1000 · Thinking  123 · page 12/15",
+  );
+});
+
 test("status term stays solid while a note pulses/fades and truncates", () => {
   const footer = new Footer();
   footer.theme = "dark";

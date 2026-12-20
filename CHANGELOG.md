@@ -20,6 +20,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Fixed
 
+- Withdrawn prompts put recovery commands on a second line when the preview would hide them. `/more N` confirms the selected page in the footer even when the tool is offscreen.
+
 - MCP sign-in hints now include `--` in shell commands for server names starting with a dash.
 
 - MCP servers using stateless subscriptions now refresh their tools after connection and reconnect. Shutdown cancels discovery and waits for child processes.

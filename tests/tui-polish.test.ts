@@ -283,6 +283,15 @@ test("withdrawn notes compact and /dismiss clears them durably", async (t) => {
     process.kill(tty.pid, "SIGUSR2");
     await expect("Withdrawn #2 · second · run_failed · /restore 2 · /dismiss 2");
     await expect("Withdrawn #3 · third · run_failed · /restore 3 · /dismiss 3");
+    tty.resize(40, 24);
+    await expect("\x1b[2J");
+    for (const id of [2, 3]) {
+      await expect(`Withdrawn #${id}`);
+      await expect(`run_failed · /restore ${id} · /dismiss ${id}`);
+    }
+    tty.resize(100, 30);
+    await expect("\x1b[2J");
+    await expect("Withdrawn #3 · third · run_failed · /restore 3 · /dismiss 3");
     tty.write("/restore 2\r");
     await expect("Restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\x15/dismiss 2\r");

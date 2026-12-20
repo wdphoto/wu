@@ -15,7 +15,6 @@ import {
   Markdown,
   ProcessTerminal,
   Text,
-  TruncatedText,
   TuiAltScreen,
   ScrollView,
   VStack,
@@ -584,6 +583,8 @@ function padLine(content: string, width: number) {
   return " " + content + " ".repeat(Math.max(0, width - 1 - visibleWidth(content)));
 }
 
+type StatusNote = string | { page: string; type: string };
+
 export class Footer {
   important: string[] = [];
   details: string[] = [];
@@ -600,13 +601,16 @@ export class Footer {
   light = new StatusLight();
   ticking = false;
   statusText = "";
+  private pageText = "";
   statusAt = 0;
 
   invalidate() {}
 
-  setStatus(text: string, now = performance.now()) {
+  setStatus(note: StatusNote, now = performance.now()) {
+    const text = typeof note === "string" ? note : `${note.page} · ${note.type}`;
     const cleaned = clean(text).replace(/\s+/g, " ").trim();
     if (!cleaned) return;
+    this.pageText = typeof note === "string" ? "" : note.page;
     this.statusText = cleaned;
     this.statusAt = now;
   }
@@ -741,8 +745,9 @@ export class Footer {
     const noteVisible = Boolean(this.statusText) && age < STATUS_NOTE_TOTAL_MS;
     const term = lightTerm(this.phase);
     // Keep the whole phase on narrow panes rather than clipping it for a counter.
+    const reserved = noteVisible && this.pageText ? visibleWidth(this.pageText) + 2 : 0;
     const prefix =
-      this.progress && visibleWidth(this.progress + " · " + term) <= space
+      this.progress && visibleWidth(this.progress + " · " + term) + reserved <= space
         ? this.progress + " · "
         : "";
     const termWidth = visibleWidth(prefix + term);
@@ -755,12 +760,17 @@ export class Footer {
     let status: string;
     if (noteVisible) {
       const noteSpace = space - termWidth - 2;
+      // A truncation ellipsis on the tool type could replace the last page digit.
+      const note =
+        this.pageText && visibleWidth(this.statusText) > noteSpace
+          ? this.pageText
+          : this.statusText;
       status =
         noteSpace > 0
           ? termShown +
             "  " +
             paintAccent(
-              truncateToWidth(this.statusText, noteSpace, "…"),
+              truncateToWidth(note, noteSpace, "…"),
               statusNoteOpacity(age, this.still),
               this.theme,
             )
@@ -966,6 +976,20 @@ class QuietTreeBody implements Component {
   }
 }
 
+// scrollTo clamps to the current document. Wait for Pi to measure the newly
+// expanded document before applying a reading position beyond the old end.
+class TranscriptScroll extends ScrollView {
+  restoreTop: number | undefined;
+  override updateLayout(height: number, viewport: number, requestRender: () => void) {
+    super.updateLayout(height, viewport, requestRender);
+    if (this.restoreTop !== undefined) {
+      const top = this.restoreTop;
+      this.restoreTop = undefined;
+      this.scrollTo(top, { disableFollow: true });
+    }
+  }
+}
+
 class Screen extends TuiAltScreen {
   frame?: (width: number) => readonly string[];
   restoreDocument?: (width: number) => readonly string[];
@@ -1088,13 +1112,33 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     }
     return undefined;
   });
-  const scroll = new ScrollView(transcriptMouse, {
+  const scroll = new TranscriptScroll(transcriptMouse, {
     follow: "end",
     primary: true,
     scrollbar: "auto",
     scrollbarTrackStyle: dim,
     scrollbarThumbStyle: accent,
   });
+  // Only /more while reading history needs measurements. Keep the distance
+  // from the last tool above the viewport, even when its whole type expands.
+  const toolEnds = new Map<string, number>();
+  let anchor: { key: string; distance: number } | undefined;
+  function* toolBottoms() {
+    const width = scroll.getContentWidth(terminal.columns);
+    let bottom = intro.render(width).length;
+    let index = 0;
+    for (const [key, end] of toolEnds) {
+      while (index < end) bottom += body.children[index++]?.render(width).length ?? 0;
+      yield { key, bottom };
+    }
+  }
+  function preservePosition() {
+    if (scroll.isFollowingEnd) return;
+    for (const { key, bottom } of toolBottoms()) {
+      if (bottom > scroll.scrollTop) break;
+      anchor = { key, distance: scroll.scrollTop - bottom };
+    }
+  }
   const syncStatus = () => {
     status.ticking = !session.recovery && timing.active;
   };
@@ -1160,6 +1204,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     ];
     const toolColor = colors === "terminal" ? dim : accent;
     body.clear();
+    toolEnds.clear();
     const state = live(view);
     const timerNow = performance.now();
     timing.observe(session.recovery ? {} : state, timerNow);
@@ -1227,6 +1272,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         body.addChild(new QuietTreeBody(row, details, page - 1, priorLines));
       }
       if (open && row.spill) body.addChild(new Text(dim(row.spill), 4, 0));
+      toolEnds.set(row.key, body.children.length);
     }
     let index = 0;
     for (const row of blocks) {
@@ -1260,10 +1306,29 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
             key,
           );
           body.addChild(summary);
+          const last = row.members.at(-1);
+          if (last) toolEnds.set(last.key, body.children.length);
           index += row.members.length;
         }
       } else if (row.kind === "withdrawn") {
-        body.addChild(new TruncatedText(dim(row.text), 1, 1));
+        body.addChild({
+          invalidate() {},
+          render(width) {
+            const pad = width > 2 ? " " : "";
+            const room = width - pad.length * 2;
+            const blank = " ".repeat(width);
+            const line = (text: string) => pad + dim(truncateToWidth(text, room, "…"));
+            if (visibleWidth(row.text) <= room) return [blank, line(row.text), blank];
+            // Drop optional detail, then the reason, before clipping either command.
+            const recovery = `${row.reason} · ${row.actions}`;
+            return [
+              blank,
+              line(row.preview),
+              line(visibleWidth(recovery) <= room ? recovery : row.actions),
+              blank,
+            ];
+          },
+        });
       } else if (row.kind === "thinking") {
         const count = row.text.split("\n").length;
         body.addChild(
@@ -1287,6 +1352,14 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
             1,
           ),
         );
+    }
+    if (anchor) {
+      for (const { key, bottom } of toolBottoms()) {
+        if (key !== anchor.key) continue;
+        scroll.restoreTop = bottom + anchor.distance;
+        break;
+      }
+      anchor = undefined;
     }
     // The paused recovery snapshot and live view can describe the same inbox.
     // Never append one to the other or reconstruct ordering from local sends.
@@ -1451,7 +1524,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     return tools.map((row) => ({ key: row.key, type: row.name, count: row.pages?.length ?? 0 }));
   }
 
-  function setStatus(text: string) {
+  function setStatus(text: StatusNote) {
     status.setStatus(text);
     tick();
     ui.requestRender();
@@ -1472,6 +1545,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     refreshBranch,
     dispose,
     setStatus,
+    preservePosition,
     clearStatus,
   };
 }
