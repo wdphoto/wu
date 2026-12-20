@@ -44,7 +44,6 @@ test("hidden read numbers open directly, page, and collapse back to the summary"
       await expect("\x1b[2J");
       tty.write("/fold 8\r");
       await expect("1  read example-file-1.txt");
-      await expect("late result");
       await expect("8  read example-file-8.txt");
       tty.write("/fold 8\r");
       tty.resize(40, 30);
@@ -138,9 +137,18 @@ test("/more acknowledges the selected page without leaving the latest answer", a
     tty.resize(43, 24);
     await expect("\x1b[2J");
     await expect("faux-1");
+    let segment = "";
+    tty.onData((chunk) => {
+      segment += chunk;
+    });
     tty.write("/more 2\r");
     await expect("Retry succeeded.");
     await expect("2 · page 1/2 · bash");
+    tty.resize(100, 110);
+    await expect("\x1b[2J");
+    await expect("retry.log-1");
+    await expect("Retry succeeded.");
+    assert.ok(!segment.includes("build.log-245"));
     tty.write("/more 1\r");
     await expect("1 · page 4/5 · bash");
     tty.resize(40, 24);
@@ -148,6 +156,8 @@ test("/more acknowledges the selected page without leaving the latest answer", a
     await expect("Retry succeeded.");
     await expect("1 · page 4/5 · bash");
     tty.write("/fold 1\r");
+    tty.resize(100, 100);
+    await expect("\x1b[2J");
     await expect("page 4/5");
     await expect("page 1/2");
     tty.write("/quit\r");

@@ -91,11 +91,13 @@ test("loading a missing call keeps its result open on the selected page", async 
   const { tools } = rows(view);
   const [matched] = tools;
   assert.ok(matched);
-  reconcileFolds(tools, offsets);
+  const expanded = new Set([orphan.key]);
+  reconcileFolds(tools, offsets, expanded);
+  assert.deepEqual([...expanded], [matched.key]);
   assert.deepEqual([...offsets], [[matched.key, 1]]);
 });
 
-test("type-level read expansion collapses to one summary and opens every read", async (t) => {
+test("opening one hidden read exposes sibling headings but only its own output", async (t) => {
   const { cwd, open, fake } = await fixture(t);
   await writeFile(join(cwd, "a.txt"), "text");
   fake.setResponses([
@@ -122,11 +124,13 @@ test("type-level read expansion collapses to one summary and opens every read", 
     const collapsed = stripVTControlCharacters(panel.ui.render(60).join("\n"));
     assert.match(collapsed, /Read · 1 a\.txt/);
     assert.match(collapsed, /8 a\.txt/);
-    useExpanded(panel, view, new Set(["read"]));
+    const last = rows(view).tools.at(-1);
+    assert.ok(last);
+    useExpanded(panel, view, new Set([last.key]));
     const open = stripVTControlCharacters(panel.ui.render(60).join("\n"));
     assert.match(open, /1\s+read a\.txt/);
     assert.match(open, /8\s+read a\.txt/);
-    assert.doesNotMatch(open, /Read · 1 a\.txt/);
+    assert.equal(open.match(/1 {2}text/g)?.length, 1);
   } finally {
     panel.dispose();
     await restored.close();
@@ -136,9 +140,9 @@ test("type-level read expansion collapses to one summary and opens every read", 
 function useExpanded(
   panel: ReturnType<typeof screen>,
   view: Parameters<ReturnType<typeof screen>["render"]>[0],
-  types: ReadonlySet<string>,
+  keys: Set<string>,
 ) {
-  panel.render(view, "", types, new Map());
+  panel.render(view, "", keys, new Map());
 }
 
 test("a filename cannot imitate a second numbered call", () => {

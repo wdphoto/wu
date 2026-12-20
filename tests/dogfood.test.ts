@@ -82,8 +82,9 @@ test("hello world: inspect, reproduce, edit, verify and continue offline", async
     await expect('+1 export const greet = () => "hello";');
     tty.write("Rerun the tests.\r");
     await expect("exit 0");
-    await expect("# pass 1");
     await expect("Verified locally.");
+    tty.write("/fold 4\r");
+    await expect("# pass 1");
     tty.resize(136, 40);
     await expect("\x1b[2J");
     await expect("Verified locally.");

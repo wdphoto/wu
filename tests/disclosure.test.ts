@@ -12,7 +12,7 @@ import { screen } from "../dist/screen.js";
 import { fixture, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 
-test("quiet type tree uses compact labels, no chevrons, and type-level expansion", async (t) => {
+test("quiet type tree uses compact labels, no chevrons, and per-call expansion", async (t) => {
   const { cwd, fake, open } = await fixture(t);
   await writeFile(join(cwd, "a.txt"), "alpha\nbeta\n");
   fake.setResponses([
@@ -40,7 +40,7 @@ test("quiet type tree uses compact labels, no chevrons, and type-level expansion
     ).merge(session.watch.value);
     panel.ui.requestRender = () => {};
     Object.defineProperty(panel.ui.terminal, "rows", { value: 80 });
-    panel.render(view, "", new Set(), new Map());
+    const tools = panel.render(view, "", new Set(), new Map());
     const collapsed = stripVTControlCharacters(panel.ui.render(80).join("\n"));
     assert.match(collapsed, /1\s+read a\.txt/);
     assert.match(collapsed, /4\s+bash echo bad; exit 7\s+exit 7/);
@@ -48,21 +48,21 @@ test("quiet type tree uses compact labels, no chevrons, and type-level expansion
     assert.doesNotMatch(collapsed, /›\s+1\s+/);
     assert.ok(!collapsed.includes("$ echo hi"));
 
-    panel.render(view, "", new Set(["read", "edit", "bash"]), new Map());
+    panel.render(view, "", new Set(tools.slice(0, 3).map((tool) => tool.key)), new Map());
     const expanded = stripVTControlCharacters(panel.ui.render(80).join("\n"));
     assert.match(expanded, /lines 1–2/);
     assert.match(expanded, /1 {2}alpha/);
     assert.match(expanded, /patch:/);
     assert.match(expanded, /\$ echo hi/);
     assert.match(expanded, /output:/);
-    assert.match(expanded, /\$ echo bad; exit 7/);
+    assert.doesNotMatch(expanded, /\$ echo bad; exit 7/);
   } finally {
     panel.dispose();
     await session.close();
   }
 });
 
-test("alt-screen rows click by tool type, hover underlines, and quit restores current folds", {
+test("alt-screen rows click by call, hover underlines, and quit restores current folds", {
   timeout: 10000,
 }, async (t) => {
   const cwd = await workspace(t);
@@ -79,19 +79,20 @@ test("alt-screen rows click by tool type, hover underlines, and quit restores cu
     await expect("Both done.");
     assert.match(stripVTControlCharacters(all), /1\s+bash echo one/);
     assert.ok(!all.includes("$ echo one"));
-    // Click the first bash row: every bash row opens.
+    // Click the first bash row: only that row opens.
     segment = "";
     tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
     await expect("$ echo one");
-    await expect("$ echo two");
     await expect("output:");
+    await expect("Both done.");
+    assert.ok(!segment.includes("$ echo two"));
     // Hover highlights the row.
     segment = "";
     tty.write("\x1b[<35;6;7M");
     for (let i = 0; i < 100 && !segment.includes("\x1b[4m"); i++)
       await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(segment.includes("\x1b[4m"), "hover did not underline the row");
-    // Click again: every bash row closes. Force a repaint to verify.
+    // Click again: that row closes. Force a repaint to verify.
     tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
     await new Promise((resolve) => setTimeout(resolve, 300));
     segment = "";
@@ -110,4 +111,42 @@ test("alt-screen rows click by tool type, hover underlines, and quit restores cu
   assert.ok(!restored.includes("$ echo one"));
   assert.ok(!restored.includes("output:"));
   assert.ok(!restored.includes("Message or /help"));
+});
+
+test("a read summary opens to calls first and closes their results together", async (t) => {
+  const cwd = await workspace(t);
+  for (let i = 1; i <= 8; i++) await writeFile(join(cwd, `example-file-${i}.txt`), `payload-${i}`);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FOLD_TEST: "1" },
+    async (tty, expect) => {
+      let segment = "";
+      tty.onData((chunk) => {
+        segment += chunk;
+      });
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Reads done.");
+      const click = () => tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+      click();
+      await expect("8  read example-file-8.txt");
+      await expect("Reads done.");
+      assert.ok(!segment.includes("payload-"));
+      tty.write("/fold 3\r");
+      await expect("payload-3");
+      await expect("Reads done.");
+      assert.ok(!segment.includes("payload-4"));
+      click();
+      await expect("Read · 1 example-file-1.txt");
+      await expect("Reads done.");
+      segment = "";
+      click();
+      await expect("8  read example-file-8.txt");
+      await expect("Reads done.");
+      assert.ok(!segment.includes("payload-"));
+      tty.write("/quit\r");
+      await expect("cooked");
+    },
+  );
 });

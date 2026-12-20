@@ -267,7 +267,7 @@ async function edit(
   let attachingShell = false;
   let showThinking = false;
   let colors = loadTheme();
-  const expandedTypes = new Set<string>();
+  const expanded = new Set<string>();
   const running = new Set<Promise<void>>();
   const {
     ui,
@@ -322,7 +322,7 @@ async function edit(
   let editorWork: Promise<void> | undefined;
   function startExternalEditor() {
     if (editorWork) return;
-    const expanded = editor.getExpandedText();
+    const draftText = editor.getExpandedText();
     // Stop input synchronously so a following key in the same terminal read
     // cannot be handled by the editor or submit the draft during handoff.
     ui.stop();
@@ -331,7 +331,7 @@ async function edit(
     const work = (async () => {
       let result: ExternalEditorResult;
       try {
-        result = await editInExternalEditor(expanded, undefined, controller.signal);
+        result = await editInExternalEditor(draftText, undefined, controller.signal);
       } catch (error) {
         result = { status: "failed" as const, message: String(error) };
       }
@@ -478,14 +478,16 @@ async function edit(
         pendingShell && typeof note === "string"
           ? [note, "Shell context pending · next prompt"].filter(Boolean).join("\n")
           : note,
-        expandedTypes,
+        expanded,
         offsets,
         colors,
         showThinking,
         usageFooter(),
-        (type) => {
-          if (expandedTypes.has(type)) expandedTypes.delete(type);
-          else expandedTypes.add(type);
+        (key, members) => {
+          if (expanded.has(key) || members?.some((member) => expanded.has(member))) {
+            expanded.delete(key);
+            for (const member of members ?? []) expanded.delete(member);
+          } else expanded.add(key);
           render();
         },
       );
@@ -1069,14 +1071,15 @@ async function edit(
       const offset = ((offsets.get(tool.key) ?? 0) + 1) % tool.count;
       preservePosition();
       offsets.set(tool.key, offset);
-      expandedTypes.add(tool.type);
+      expanded.add(tool.key);
       // The result can be offscreen. Keep the page ahead of long MCP names.
       setStatus({ page: `${index} · page ${tool.count - offset}/${tool.count}`, type: tool.type });
     } else if (cmd === "/fold") {
       const tool = tools[positiveIndex(arg ?? "") - 1];
       if (!tool) throw Error("Use /fold N with a displayed tool number.");
-      if (expandedTypes.has(tool.type)) expandedTypes.delete(tool.type);
-      else expandedTypes.add(tool.type);
+      preservePosition();
+      if (expanded.has(tool.key)) expanded.delete(tool.key);
+      else expanded.add(tool.key);
     } else if (cmd === "/restore") {
       const index = positiveIndex(arg ?? "");
       const item = withdrawn(view).find((prompt) => prompt.seq === index);
@@ -1321,12 +1324,9 @@ async function edit(
     }
     if (matchesKey(data, "escape") && editor.menu) return;
     if (matchesKey(data, "ctrl+o")) {
-      const types = new Set(tools.map((tool) => tool.type));
-      if (types.size && [...types].every((type) => expandedTypes.has(type))) {
-        for (const type of types) expandedTypes.delete(type);
-      } else {
-        for (const type of types) expandedTypes.add(type);
-      }
+      preservePosition();
+      if (tools.every((tool) => expanded.has(tool.key))) expanded.clear();
+      else for (const tool of tools) expanded.add(tool.key);
       render();
     } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       if (session.recovery && matchesKey(data, "ctrl+c")) {

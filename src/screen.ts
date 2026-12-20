@@ -40,9 +40,11 @@ import { rows, clean } from "./transcript.js";
 export function reconcileFolds(
   tools: ReturnType<typeof rows>["tools"],
   offsets: Map<string, number>,
+  expanded: Set<string>,
 ) {
   for (const { key, resultKey } of tools) {
     if (!resultKey || resultKey === key) continue;
+    if (expanded.delete(resultKey)) expanded.add(key);
     const offset = offsets.get(resultKey);
     if (offset !== undefined) {
       offsets.delete(resultKey);
@@ -116,7 +118,7 @@ const commands = Object.entries({
   "/compact": "Summarize context",
   "/continue": "Resume interrupted work",
   "/earlier": "Load older messages",
-  "/fold": "Toggle tool N",
+  "/fold": "Toggle one tool result by number",
   "/help": "Show commands",
   "/hotkeys": "Show keys",
   "/instructions": "Show project instructions",
@@ -1123,8 +1125,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     scrollbarTrackStyle: dim,
     scrollbarThumbStyle: accent,
   });
-  // Only /more while reading history needs measurements. Keep the distance
-  // from the last tool above the viewport, even when its whole type expands.
+  // While reading history, anchor to the last tool above the viewport.
+  // Its bottom can move when a summary exposes its member headings.
   const toolEnds = new Map<string, number>();
   let anchor: { key: string; distance: number } | undefined;
   function* toolBottoms() {
@@ -1172,12 +1174,12 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   function render(
     view: TranscriptView,
     note: string | { kind: "context" },
-    expandedTypes: ReadonlySet<string>,
+    expanded: Set<string>,
     offsets: Map<string, number>,
     selected: Theme = "terminal",
     showThinking = false,
     usage = "",
-    onToggle?: (type: string) => void,
+    onToggle?: (key: string, members?: string[]) => void,
   ) {
     colors = selected;
     sessionState ??= session.recovery
@@ -1218,14 +1220,18 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       : (state.tools ?? []).filter((slot) => slot.status !== "pending" && slot.status !== "done");
     const activeCallIds = new Set(activeSlots.map((slot) => slot.callId));
     const { tools, blocks, usage: measured, compaction } = rows(view);
-    reconcileFolds(tools, offsets);
-    if (hoveredKey && !tools.some((row) => row.key === hoveredKey)) hoveredKey = undefined;
+    reconcileFolds(tools, offsets, expanded);
+    if (
+      hoveredKey &&
+      !tools.some((row) => row.key === hoveredKey || "reads:" + row.key === hoveredKey)
+    )
+      hoveredKey = undefined;
     const byCallId = new Map<string, { row: (typeof tools)[number]; index: number }>();
     for (const [offset, row] of tools.entries())
       if (row.callId) byCallId.set(row.callId, { row, index: offset + 1 });
     type Tool = (typeof tools)[number];
-    const isOpen = (row: Tool) => expandedTypes.has(row.name);
-    function interactive(child: Component, type: string, key: string): Component {
+    const isOpen = (row: Tool) => expanded.has(row.key);
+    function interactive(child: Component, key: string, members?: string[]): Component {
       return new MouseRegion(child, (event) => {
         if (event.type === "move") {
           if (hoveredKey !== key) {
@@ -1238,7 +1244,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         if (event.type === "press" && event.button === "left")
           return { handled: true, render: false };
         if (event.type === "click" && event.button === "left") {
-          onToggle?.(type);
+          onToggle?.(key, members);
           return { handled: true, render: true };
         }
         return undefined;
@@ -1267,7 +1273,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         row.name === "read" || row.name === "edit" || row.name === "write",
         () => hoveredKey === row.key,
       );
-      body.addChild(interactive(heading, row.name, row.key));
+      body.addChild(interactive(heading, row.key));
       const details = row.pages?.[page - 1];
       if (open && details) {
         const priorLines = (row.pages ?? [])
@@ -1283,35 +1289,37 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
       else if (row.kind === "tool") addTool(row, ++index);
       else if (row.kind === "reads") {
-        if (row.members.some(isOpen)) {
-          for (const member of row.members) addTool(member, ++index);
-          continue;
-        }
-        const member = row.members[0];
-        if (!member) continue;
-        if (row.members.length === 1) addTool(member, ++index);
-        else {
-          const paths = row.paths;
-          const start = row.start;
-          const key = member.key;
-          const summary: Component = interactive(
+        const first = row.members[0];
+        const last = row.members.at(-1);
+        if (!first || !last) continue;
+        // A direct /fold or /more exposes the containing group transiently.
+        // Opening the summary itself keeps the list visible between calls.
+        const key = "reads:" + first.key;
+        const open = expanded.has(key) || row.members.some(isOpen);
+        const start = row.start;
+        const paths = row.paths;
+        body.addChild(
+          interactive(
             {
               invalidate() {},
               render(width) {
                 const pad = width > 2 ? " " : "";
+                const room = width - pad.length * 2;
                 const paint =
                   hoveredKey === key ? (line: string) => style(4)(toolColor(line)) : toolColor;
-                return readSummary(paths, start, width - pad.length * 2).map(
-                  (line) => pad + paint(line),
-                );
+                const lines = open
+                  ? [truncateToWidth(`Read · ${start}–${start + paths.length - 1}`, room)]
+                  : readSummary(paths, start, room);
+                return lines.map((line) => pad + paint(line));
               },
             },
-            "read",
             key,
-          );
-          body.addChild(summary);
-          const last = row.members.at(-1);
-          if (last) toolEnds.set(last.key, body.children.length);
+            row.members.map((member) => member.key),
+          ),
+        );
+        if (open) for (const member of row.members) addTool(member, ++index);
+        else {
+          toolEnds.set(last.key, body.children.length);
           index += row.members.length;
         }
       } else if (row.kind === "withdrawn") {

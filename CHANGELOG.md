@@ -16,6 +16,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- Clicking a tool, `/fold N` and `/more N` now affect one result instead of its entire tool type. Read summaries open to numbered calls with output folded.
+
 - Live tool rows lead with the command number when known and use solid color instead of a second square. The footer shows observed turn time separately from each command’s elapsed time when space permits.
 
 - MCP codemode calls now return result objects instead of text. Read `content` or `structuredContent` and check `isError`. Direct model output stays bounded. Recovery preserves earlier committed string results.

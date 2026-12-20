@@ -43,7 +43,8 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   in the editor without sending it or overwriting a nonempty draft. On narrow
   terminals, prioritize the numbered recovery commands over preview text.
 - Paging a tool result confirms the selected page without jumping to the tool.
-  Expansion applies to its tool type; the page selection belongs to the call.
+  Expansion and page selection belong to the individual call, not its type.
+  Opening a read group reveals numbered calls before their output.
 
 ## Identity, access and context
 
