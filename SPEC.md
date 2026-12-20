@@ -1,0 +1,114 @@
+# Wu — product and architecture contract
+
+Wu is a personal terminal coding harness. Its job is to help someone inspect a
+checkout, make a bounded change, verify it and resume interrupted work without
+losing track of what ran. Wu should be usable to develop Wu.
+
+This document describes what users and integrations can rely on. Update it in
+the same change as the behavior it describes. The [README](README.md) explains
+how to use Wu; the [changelog](CHANGELOG.md) records what changed. A comparison
+with another harness is evidence, not a requirement to match it.
+
+## Ownership
+
+| Owner | Responsibility |
+| --- | --- |
+| Pi libraries | Provider and model primitives, terminal components, sandboxed JavaScript and MCP protocol, transport and OAuth primitives. |
+| Pi Durable | The agent loop, scheduling, persistence, recovery machinery and tool execution, including nested calls. |
+| Wu | Session selection, checkout identity, access and replay policy, model selection, user configuration, tool registration and the terminal and print experience. |
+
+Use the public APIs of the pinned Pi release. Keep Wu adapters focused on the
+policy or integration the public API cannot express. Do not introduce another
+agent loop, queue or session journal to reproduce a coding-agent feature.
+
+## One session, two views
+
+- Interactive and print mode use the same session machinery. Given the same
+  session, model and access mode, changing the view does not change tool authority
+  or recovery rules. Interactive editor shortcuts are not print-mode commands.
+- The terminal distinguishes work in progress from committed output. A streamed
+  answer appears once in history. A failed or interrupted turn is not success.
+  Print mode keeps diagnostics off answer stdout and reports incomplete output
+  with a nonzero exit status.
+- Reload and resume reopen the selected session. Pending work is not a new user
+  prompt. Recovery must distinguish completed effects from uncertain ones. Never
+  silently replay a potentially mutating call whose outcome is unknown.
+- Preserve withdrawn prompts for deliberate recovery. Restoring a prompt puts it
+  in the editor without sending it or overwriting a nonempty draft.
+
+## Identity, access and context
+
+- Bind saved work to its checkout and access mode, not just a path string.
+  Sessions without a verifiable checkout identity remain inspectable, not
+  writable. Do not run tools or continue interrupted work against a replacement
+  checkout.
+- Read-only mode offers bounded project text access on supported systems. Refuse
+  it when required confinement is unavailable. No shell, mutation tools,
+  codemode or MCP. Read-only does not prevent session storage or sending allowed
+  context to the selected provider.
+- Treat missing, empty and unreadable project instructions differently. An
+  unreadable instruction file must not silently become permission to proceed.
+- Resolve aliases to exact provider/model IDs. New defaults must not silently
+  repin saved sessions. Reject unsupported thinking levels before dispatch.
+  Switching providers can send retained context to the new provider.
+- Read Pi provider credentials without modifying Pi configuration. Do not
+  silently change authentication or billing routes. A configured login is not
+  proof of model access. Report unavailable quota as unavailable, not as zero
+  or a previous provider's reading.
+
+## Tools and integrations
+
+Direct and nested tool calls must respect the same access checks. Tool discovery
+is not authorization. Bound model-facing output, make truncation visible and
+preserve failures. A user-entered shell command is distinct from a model tool
+call: `!` attaches its result to the next prompt; `!!` keeps it local.
+
+### MCP
+
+- Wu reads user-level `$WU_HOME/mcp.json` and keeps MCP OAuth state in
+  `$WU_HOME/mcp-auth.json` (`$WU_HOME` defaults to `~/.wu`). It does not inherit
+  Pi or project MCP configuration. Read-only and inspect-only sessions do not
+  connect to servers. Configuration is trusted: it can launch local commands.
+- Use `pi-mcp` for the client, stdio and Streamable HTTP, shared validation,
+  naming, OAuth primitives and model-content conversion. Use Durable's tool
+  registry, codemode and tool search. Pi's coding-agent extension requires a
+  different host; do not depend on its private runtime modules.
+- Register `mcp__<server>__<tool>` names. `codemode` is the default indirect
+  exposure; `deferred` supports discovery through tool search; `direct` declares
+  tools to the model; `hidden` makes them unreachable. MCP calls are unsafe to
+  replay, including calls nested in scripts.
+- A broken server must not prevent unrelated work. Refresh tool lists after
+  subscription acknowledgement and changes without allowing stale responses to
+  replace newer state. Reconnect waits for the previous client to retire.
+  Shutdown waits for owned connections and prevents new ones.
+- Direct calls show converted text and images. Above 20 KiB of text, Pi MCP
+  keeps a head/tail preview and attempts to save the full text privately.
+  Durable can further trim output by line count without saving a file.
+  A server-reported error is an error for the model.
+- New codemode calls return the MCP result object without top-level `_meta`.
+  Scripts get full `content` blocks and any `structuredContent` and `isError`.
+  Check `isError`: a valid server error resolves, while execution failures and
+  results that fail Durable's envelope validation reject the nested call.
+  Treat `structuredContent` as arbitrary JSON. Wu does not compile a server's
+  output schema: invalid schemas must not lose completed tool results.
+- Durable can retain full nested values, including images, in session storage.
+  The preview limit is not a storage limit. Recovery reuses committed results
+  in their original shape, including legacy strings, without reissuing calls.
+- Resource and template tools, project trust, extension-provided servers and
+  interactive exposure editing are outside the current contract.
+
+## Checking the contract
+
+| Question | Evidence in this repository |
+| --- | --- |
+| Do the views preserve the session and report outcomes honestly? | `tests/session.test.ts`, `tests/print.test.ts`, `tests/reload.test.ts`, `tests/turns.test.ts` |
+| Can interrupted work resume safely in the right checkout? | `tests/recovery.test.ts`, `tests/project-identity.test.ts`, `tests/read-only.test.ts` |
+| Are model selection, credentials and routes respected? | `tests/selection.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
+| Do nested tools and connection changes preserve policy? | `tests/codemode.test.ts`, `tests/mcp.test.ts`, `tests/mcp-lifecycle.test.ts` |
+
+## Alpha readiness
+
+Everyday coding, deliberate tool permissions, dependable recovery, clear context
+management, a polished terminal and successful use of Wu to develop Wu are the
+criteria for a usable alpha. These are readiness goals, not claims that every
+criterion is met. Passing automated tests alone does not establish readiness.

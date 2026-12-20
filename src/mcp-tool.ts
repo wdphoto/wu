@@ -3,17 +3,21 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createMcpResultSchema,
   limitMcpContent,
   normalizeMcpInputSchema,
   type Tool as McpTool,
   toMcpModelContent,
 } from "@earendil-works/pi-mcp";
-import type { JsonValue } from "@earendil-works/chord/json";
+import { isJsonValue, type JsonValue } from "@earendil-works/chord/json";
 import type { ToolNamespace, ToolRegistration } from "@earendil-works/pi-durable";
 import { getMcpToolExposure, type McpServerEntry } from "./mcp-config.js";
 import type { McpManager } from "./mcp.js";
 
 const OUTPUT_FILE_MODE = 0o600;
+// Durable compiles this even for direct calls, after the tool has run. A bad
+// server schema or a relocated $ref under $id must not lose a completed result.
+const resultSchema = createMcpResultSchema(undefined);
 
 export function createToolRegistration(
   manager: McpManager,
@@ -35,6 +39,7 @@ export function createToolRegistration(
     name,
     description,
     parameters,
+    structuredOutputSchema: resultSchema,
     namespace,
     replay: "unsafe",
     ...(options.deferred ? { deferred: true as const } : {}),
@@ -50,6 +55,9 @@ export function createToolRegistration(
         ...(context.abortSignal ? { signal: context.abortSignal } : {}),
         timeoutMs: live.timeoutMs,
       });
+      // Durable journals the script value separately from the bounded model preview.
+      const { _meta: _ignored, ...structuredOutput } = result;
+      if (!isJsonValue(structuredOutput)) throw Error(`Invalid JSON result from MCP tool ${label}`);
       const converted = await toMcpModelContent(server, result, {
         saveOutput: saveMcpOutput,
       });
@@ -70,6 +78,7 @@ export function createToolRegistration(
       };
       return {
         output: limited.content,
+        structuredOutput,
         details,
         ...(result.isError ? { isError: true as const } : {}),
       };

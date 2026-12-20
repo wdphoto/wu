@@ -27,28 +27,16 @@ export type McpExposure = (typeof mcpExposures)[number];
 const exposureAliases: Record<string, McpExposure> = { "codemode-deferred": "codemode" };
 const exposureValues = new Set<string>(mcpExposures);
 
-export type McpOAuthConfig = {
-  clientId?: string;
-  clientSecret?: string;
-  callbackPort?: number;
-  callbackUrl?: string;
-  scope?: string;
-  clientName?: string;
-  clientRegistration?: "auto" | "dcr" | "cimd";
-  authServerMetadataUrl?: string;
-};
+export type { McpOAuthConfig } from "@earendil-works/pi-mcp";
 
 export type McpAuthConfig = { provider: string };
 
-export type McpStdioServerConfig = Omit<SharedStdioConfig, "type"> & {
-  type?: "stdio";
+export type McpStdioServerConfig = SharedStdioConfig & {
   exposure?: McpExposure;
   toolExposure?: Record<string, McpExposure>;
 };
 
-export type McpHttpServerConfig = Omit<SharedHttpConfig, "type" | "oauth"> & {
-  type?: "http" | "streamable-http";
-  oauth?: McpOAuthConfig;
+export type McpHttpServerConfig = SharedHttpConfig & {
   auth?: McpAuthConfig;
   exposure?: McpExposure;
   toolExposure?: Record<string, McpExposure>;

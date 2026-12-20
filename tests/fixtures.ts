@@ -100,6 +100,8 @@ export async function crash(
   file: string,
   phase:
     | "mcp"
+    | "mcp-nested"
+    | "mcp-legacy"
     | "generation"
     | "codemode"
     | "codemode-pending"

@@ -20,6 +20,13 @@ function tools() {
         properties: { text: { type: "string" } },
         required: ["text"],
       },
+      outputSchema: {
+        type: "object",
+        $id: "https://fixture.invalid/echo",
+        $defs: { text: { type: "string" } },
+        properties: { value: { $ref: "#/$defs/text" } },
+        required: ["value"],
+      },
       annotations: { readOnlyHint: true },
     },
     {
@@ -54,6 +61,8 @@ function tools() {
     {
       name: "env",
       description: "Return one environment variable",
+      // A malformed server schema must not discard a successful direct call.
+      outputSchema: { type: "object", pattern: "[" },
       inputSchema: {
         type: "object",
         properties: { name: { type: "string" } },
@@ -82,7 +91,12 @@ function reply(id, result) {
 async function call(name, args) {
   if (process.env.CALL_LOG) appendFileSync(process.env.CALL_LOG, `${name}\n`);
   if (name === "echo")
-    return { content: [{ type: "text", text: `echo:${String(args.text ?? "")}` }] };
+    return {
+      content: [{ type: "text", text: `echo:${String(args.text ?? "")}` }],
+      structuredContent: { value: args.text },
+      ...(args.text === "invalid-output" ? { isError: "invalid" } : {}),
+      _meta: { private: "fixture-metadata" },
+    };
   if (name === "fail")
     return { content: [{ type: "text", text: "fixture failure" }], isError: true };
   if (name === "big") return { content: [{ type: "text", text: "x".repeat(25_000) }] };

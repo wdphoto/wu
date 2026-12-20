@@ -180,6 +180,7 @@ test("direct MCP tools are declared to the model and use resolved env", async (t
       ],
     );
     assert.match(toolContent, /echo:hello/);
+    assert.doesNotMatch(toolContent, /fixture-metadata|structuredContent/);
     assert.match(toolContent, /from-config/);
     const status = session.mcp.status()[0];
     assert.equal(status?.state, "connected");
@@ -251,7 +252,17 @@ test("codemode exposure activates codemode and waits for pending MCP namespaces"
     reply(
       call("codemode", {
         code: `const result = await tools.mcp__fixture__echo({ text: "from-script" });
-text(result);`,
+const message = result.content.filter(b => b.type === "text").map(b => b.text).join("\\n");
+text(message.slice(0, 16));
+text(result.structuredContent.value + ":meta=" + ("_meta" in result));
+const failure = await tools.mcp__fixture__fail({});
+text(failure.isError + ":" + failure.content[0].text);
+const image = (await tools.mcp__fixture__image({})).content[0];
+text(image.mimeType + ":" + image.data.slice(0, 8));
+const big = await tools.mcp__fixture__big({});
+text("full-length=" + big.content[0].text.length);
+try { await tools.mcp__fixture__echo({ text: "invalid-output" }); }
+catch (error) { text(error.message); }`,
       }),
       { stopReason: "toolUse" },
     ),
@@ -274,6 +285,11 @@ text(result);`,
     );
     assert.equal(await session.send("script it"), "done");
     assert.match(scriptResult, /echo:from-script/);
+    assert.match(scriptResult, /from-script:meta=false/);
+    assert.match(scriptResult, /true:fixture failure/);
+    assert.match(scriptResult, /image\/png:iVBORw0K/);
+    assert.match(scriptResult, /full-length=25000/);
+    assert.match(scriptResult, /structuredOutput that does not match its schema/);
   } finally {
     await session.close();
   }
@@ -530,7 +546,12 @@ test("streamable HTTP transport uses headers, Wu-owned OAuth tokens and reports 
   const needsConfig = join(dir, "needs-auth.json");
   await writeFile(
     needsConfig,
-    JSON.stringify({ mcpServers: { remote: { url: needsAuthServer.url, exposure: "direct" } } }),
+    JSON.stringify({
+      mcpServers: {
+        remote: { url: needsAuthServer.url, exposure: "direct" },
+        "-fixture": { url: needsAuthServer.url, exposure: "direct" },
+      },
+    }),
   );
   const needs = new McpManager({
     loaded: loadMcpConfig(needsConfig),
@@ -541,7 +562,17 @@ test("streamable HTTP transport uses headers, Wu-owned OAuth tokens and reports 
   try {
     needs.start();
     await needs.waitForAll();
-    assert.equal(needs.status()[0]?.state, "needs-auth");
+    for (const [name, shellName] of [
+      ["remote", "remote"],
+      ["-fixture", "-- -fixture"],
+    ] as const) {
+      const connection = needs.connection(name);
+      assert.ok(connection);
+      assert.equal(connection.state, "needs-auth");
+      await assert.rejects(connection.callTool("echo", {}, {}), {
+        message: `MCP server "${name}" requires sign-in. Run /mcp login ${name} (or wu mcp login ${shellName} in a shell).`,
+      });
+    }
   } finally {
     await needs.close();
   }
@@ -680,27 +711,64 @@ test("shutdown cancels pending discovery and a queued reconnect", { timeout: 800
   }
 });
 
-test("recovery never repeats a completed MCP effect without a journal result", async (t) => {
+test("recovery keeps a committed legacy MCP string without reissuing the call", async (t) => {
   const cwd = await workspace(t);
   const log = join(cwd, "calls");
   await writeFile(
     join(cwd, ".wu-test-mcp.json"),
-    JSON.stringify({ mcpServers: fixtureConfig({ exposure: "direct", env: { CALL_LOG: log } }) }),
+    JSON.stringify({ mcpServers: fixtureConfig({ env: { CALL_LOG: log } }) }),
   );
   const { file, open, fake } = fauxSession(cwd);
-  await crash(cwd, file, "mcp");
+  await crash(cwd, file, "mcp-legacy");
   assert.equal(await readFile(log, "utf8"), "echo\n");
-  fake.setResponses([reply("done")]);
+  let seen = "";
+  fake.setResponses([
+    ({ messages }) => {
+      seen = JSON.stringify(messages.filter((message) => message.role === "toolResult"));
+      return reply("done");
+    },
+  ]);
   const session = await open();
   try {
-    assert.match(session.recovery ?? "", /tool may have partially run/);
+    assert.ok(session.recovery);
     await session.resume();
     await session.root.waitForIdle(ctx);
+    assert.match(seen, /Script completed/);
+    assert.match(seen, /echo:once/);
     assert.equal(await readFile(log, "utf8"), "echo\n");
   } finally {
     await session.close();
   }
 });
+
+for (const exposure of ["direct", "codemode"]) {
+  test(`recovery never repeats a completed ${exposure} MCP effect without a journal result`, async (t) => {
+    const cwd = await workspace(t);
+    const log = join(cwd, "calls");
+    await writeFile(
+      join(cwd, ".wu-test-mcp.json"),
+      JSON.stringify({ mcpServers: fixtureConfig({ exposure, env: { CALL_LOG: log } }) }),
+    );
+    const { file, open, fake } = fauxSession(cwd);
+    await crash(cwd, file, exposure === "direct" ? "mcp" : "mcp-nested");
+    assert.equal(await readFile(log, "utf8"), "echo\n");
+    fake.setResponses([reply("done")]);
+    const session = await open();
+    try {
+      if (exposure === "direct") {
+        assert.match(session.recovery ?? "", /tool may have partially run/);
+        await session.resume();
+      } else {
+        await assert.rejects(session.resume(), /unfinished nested tool calls/i);
+        await session.abort();
+      }
+      await session.root.waitForIdle(ctx);
+      assert.equal(await readFile(log, "utf8"), "echo\n");
+    } finally {
+      await session.close();
+    }
+  });
+}
 
 test("MCP rejects mixed transport fields without dropping valid neighbors", async (t) => {
   const cwd = await workspace(t);
@@ -778,6 +846,10 @@ test("MCP CLI accepts escaped dash-leading server names without consuming comman
   const run = (...args: string[]) => runCli(cwd, ["mcp", ...args]);
   const added = run("add", "--", "-fixture", "--", process.execPath, fixtureServer, "--json");
   assert.equal(added.status, 0, added.stderr);
+  assert.deepEqual(loadMcpConfig(join(cwd, "mcp.json")).servers[0]?.config, {
+    command: process.execPath,
+    args: [fixtureServer, "--json"],
+  });
   const reconnect = run("reconnect", "--json", "--", "-fixture");
   assert.equal(reconnect.status, 0, reconnect.stderr);
   assert.match(reconnect.stdout, /-fixture/);

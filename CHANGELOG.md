@@ -14,9 +14,13 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- MCP codemode calls now return result objects instead of text. Read `content` or `structuredContent` and check `isError`. Direct model output stays bounded. Recovery preserves earlier committed string results.
+
 - The footer shows session progress beside the phase (`14/16 · Thinking`) instead of a separate queue count on the activity row. Prompt numbers survive reloads and resumes. Older sessions without a prompt ledger omit the counter.
 
 ### Fixed
+
+- MCP sign-in hints now include `--` in shell commands for server names starting with a dash.
 
 - MCP servers using stateless subscriptions now refresh their tools after connection and reconnect. Shutdown cancels discovery and waits for child processes.
 - Wu rejects mixed stdio and HTTP configuration instead of selecting a different transport at runtime. `wu mcp` reports unknown options and missing values before acting.

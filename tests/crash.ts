@@ -3,7 +3,7 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { McpServerConnection } from "../dist/mcp.js";
+import { McpManager, McpServerConnection } from "../dist/mcp.js";
 import { IdentityEnv } from "../dist/identity-env.js";
 import { live, hasQueuedWrite } from "../dist/session.js";
 import { defaultToolNames } from "../dist/preferences.js";
@@ -17,6 +17,27 @@ function crash(): never {
 const [cwd, file, phase] = process.argv.slice(2);
 if (!cwd || !file) throw Error("Expected a project directory and session file");
 const { fake, open } = fauxSession(cwd, file);
+if (phase === "mcp-legacy") {
+  // Only the crashing child uses the pre-upgrade registration. Durable itself
+  // writes the legacy string and reopens it under the new tool definition.
+  const registrations = McpManager.prototype.toolsForRegistrations;
+  McpManager.prototype.toolsForRegistrations = function () {
+    const catalog = registrations.call(this);
+    for (const item of catalog.tools) {
+      const { structuredOutputSchema: _schema, execute, ...tool } = item.registration;
+      item.registration = {
+        ...tool,
+        async execute(...args) {
+          const result = await execute(...args);
+          if (result.kind) return result;
+          const { structuredOutput: _value, ...legacy } = result;
+          return legacy;
+        },
+      };
+    }
+    return catalog;
+  };
+}
 const session = await open(
   undefined,
   false,
@@ -24,16 +45,20 @@ const session = await open(
     ? { defaultTools: [...defaultToolNames, "codemode"] }
     : {},
 );
-if (phase === "mcp") {
+if (phase === "mcp" || phase === "mcp-nested") {
   const run = McpServerConnection.prototype.callTool;
   // The server logged the effect but Durable has no committed result yet.
   McpServerConnection.prototype.callTool = async function (...args) {
     await run.call(this, ...args);
     return crash();
   };
-  fake.setResponses([
-    reply(fauxToolCall("mcp__fixture__echo", { text: "once" }), { stopReason: "toolUse" }),
-  ]);
+  const call =
+    phase === "mcp"
+      ? fauxToolCall("mcp__fixture__echo", { text: "once" })
+      : fauxToolCall("codemode", {
+          code: 'return await tools.mcp__fixture__echo({ text: "once" });',
+        });
+  fake.setResponses([reply(call, { stopReason: "toolUse" })]);
   await session.send("call once");
 } else if (phase === "tool-aborted") {
   session.watch.start(async (call) => {
@@ -96,7 +121,7 @@ if (phase === "mcp") {
     reply("done"),
   ]);
   await session.send("run");
-} else if (phase === "codemode") {
+} else if (phase === "codemode" || phase === "mcp-legacy") {
   let crashed = false;
   session.watch.start(async (call) => {
     if (call.kind !== "value" || crashed) return;
@@ -108,7 +133,12 @@ if (phase === "mcp") {
   fake.setResponses([
     reply(
       fauxToolCall("codemode", {
-        code: `const first = await tools.bash({ command: "echo once >> marker" });
+        code:
+          phase === "mcp-legacy"
+            ? `const first = await tools.mcp__fixture__echo({ text: "once" });
+await tools.bash({ command: "sleep 1" });
+return first.slice(0, 9);`
+            : `const first = await tools.bash({ command: "echo once >> marker" });
 const second = await tools.bash({ command: "sleep 2" });
 return first.output + second.output;`,
       }),

@@ -67,10 +67,11 @@ export function authProviderName(config: McpServerConfig) {
 
 function signInRequiredMessage(entry: McpServerEntry): string {
   const provider = authProviderName(entry.config);
+  const shellName = entry.name.startsWith("-") ? `-- ${entry.name}` : entry.name;
   return `MCP server "${entry.name}" requires sign-in. Run ${
     provider
       ? `/login ${provider}`
-      : `/mcp login ${entry.name} (or wu mcp login ${entry.name} in a shell)`
+      : `/mcp login ${entry.name} (or wu mcp login ${shellName} in a shell)`
   }.`;
 }
 
@@ -417,19 +418,16 @@ export class McpServerConnection {
     }
   }
 
-  private async withClient<T>(
-    run: (client: McpClient) => Promise<T>,
-    readOnly = false,
-  ): Promise<T> {
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    options: McpRequestOptions,
+  ): Promise<CallToolResult> {
     for (let attempt = 1; ; attempt++) {
       const client = await this.getClient();
       try {
-        return await run(client);
+        return await client.callTool(name, args, options);
       } catch (error) {
-        if (readOnly && attempt === 1 && isTransientError(error)) {
-          await sleep(CONNECT_RETRY_DELAYS_MS[0] ?? 250);
-          continue;
-        }
         if (error instanceof McpSessionExpiredError && attempt === 1) {
           await this.dropClient(client);
           continue;
@@ -444,14 +442,6 @@ export class McpServerConnection {
         throw new Error(signInRequiredMessage(this.entry));
       }
     }
-  }
-
-  callTool(
-    name: string,
-    args: Record<string, unknown>,
-    options: McpRequestOptions,
-  ): Promise<CallToolResult> {
-    return this.withClient((client) => client.callTool(name, args, options));
   }
 
   async reconnect() {
