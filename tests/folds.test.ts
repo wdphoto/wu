@@ -215,3 +215,38 @@ test("edit totals count repeated operations, never conceal writes or shell comma
   msg.details = {};
   assert.ok(!rows(view).blocks.some((b) => b.kind === "note" && b.text.includes("cumulative")));
 });
+
+test("successful commands group in order without crossing edits, errors or warnings", async (t) => {
+  const bash = () => call("bash", { command: "echo ok" });
+  const view = await record(t, [
+    call("read", { path: "a.txt" }),
+    bash(),
+    call("edit", { path: "a.txt", edits: [{ oldText: "one", newText: "two" }] }),
+    bash(),
+    call("bash", { command: "exit 1" }),
+    bash(),
+    bash(),
+  ]);
+  const { blocks, tools } = rows(view);
+  const groups = blocks.filter((b) => b.kind === "commands");
+  assert.deepEqual(
+    groups.map((g) => g.members),
+    [tools.slice(0, 2), tools.slice(5)],
+  );
+  assert.deepEqual(
+    groups.map((g) => g.start),
+    [1, 6],
+  );
+  assert.deepEqual(
+    blocks.filter((b) => b.kind === "tool"),
+    tools.slice(2, 5),
+  );
+  const results = view.items.filter((i) => i.kind === "entry" && i.entry.kind === "pi.tool-result");
+  const last = results.at(-1);
+  assert.ok(last?.kind === "entry");
+  assert.ok(last.entry.data && typeof last.entry.data === "object");
+  Object.assign(last.entry.data, {
+    diagnostics: [{ severity: "warning", code: "truncated", message: "shortened" }],
+  });
+  assert.equal(rows(view).blocks.filter((b) => b.kind === "commands").length, 1);
+});

@@ -1223,7 +1223,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     reconcileFolds(tools, offsets, expanded);
     if (
       hoveredKey &&
-      !tools.some((row) => row.key === hoveredKey || "reads:" + row.key === hoveredKey)
+      !tools.some((row) => row.key === hoveredKey || "group:" + row.key === hoveredKey)
     )
       hoveredKey = undefined;
     const byCallId = new Map<string, { row: (typeof tools)[number]; index: number }>();
@@ -1288,16 +1288,20 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     for (const row of blocks) {
       if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
       else if (row.kind === "tool") addTool(row, ++index);
-      else if (row.kind === "reads") {
+      else if (row.kind === "reads" || row.kind === "commands") {
         const first = row.members[0];
         const last = row.members.at(-1);
         if (!first || !last) continue;
         // A direct /fold or /more exposes the containing group transiently.
         // Opening the summary itself keeps the list visible between calls.
-        const key = "reads:" + first.key;
+        const key = "group:" + first.key;
         const open = expanded.has(key) || row.members.some(isOpen);
         const start = row.start;
-        const paths = row.paths;
+        const paths = row.kind === "reads" ? row.paths : undefined;
+        const range = `${start}–${start + row.members.length - 1}`;
+        const title = paths
+          ? `Read · ${range}`
+          : `${range}  ${row.members.length} commands · ${[...new Set(row.members.map((m) => m.name))].join(", ")}`;
         body.addChild(
           interactive(
             {
@@ -1307,9 +1311,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
                 const room = width - pad.length * 2;
                 const paint =
                   hoveredKey === key ? (line: string) => style(4)(toolColor(line)) : toolColor;
-                const lines = open
-                  ? [truncateToWidth(`Read · ${start}–${start + paths.length - 1}`, room)]
-                  : readSummary(paths, start, room);
+                const lines =
+                  paths && !open
+                    ? readSummary(paths, start, room)
+                    : [truncateToWidth(title, room, "…")];
                 return lines.map((line) => pad + paint(line));
               },
             },

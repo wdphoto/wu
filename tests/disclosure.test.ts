@@ -77,23 +77,27 @@ test("alt-screen rows click by call, hover underlines, and quit restores current
     await expect("faux-1");
     tty.write("run\r");
     await expect("Both done.");
-    assert.match(stripVTControlCharacters(all), /1\s+bash echo one/);
+    assert.ok(all.includes("1–2  2 commands · bash"));
+    tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+    await expect("1  bash echo one");
+    await expect("2  bash echo two");
+    await expect("Both done.");
     assert.ok(!all.includes("$ echo one"));
     // Click the first bash row: only that row opens.
     segment = "";
-    tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+    tty.write("\x1b[<0;6;8M\x1b[<0;6;8m");
     await expect("$ echo one");
     await expect("output:");
     await expect("Both done.");
     assert.ok(!segment.includes("$ echo two"));
     // Hover highlights the row.
     segment = "";
-    tty.write("\x1b[<35;6;7M");
+    tty.write("\x1b[<35;6;8M");
     for (let i = 0; i < 100 && !segment.includes("\x1b[4m"); i++)
       await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(segment.includes("\x1b[4m"), "hover did not underline the row");
     // Click again: that row closes. Force a repaint to verify.
-    tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+    tty.write("\x1b[<0;6;8M\x1b[<0;6;8m");
     await new Promise((resolve) => setTimeout(resolve, 300));
     segment = "";
     tty.resize(99, 30);

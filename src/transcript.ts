@@ -42,18 +42,22 @@ type ToolRow = {
   pending?: boolean;
   durationMs?: number;
   completed?:
+    | { kind: "bash" }
     | { kind: "read"; path: string }
     | { kind: "edit"; path: string; changes?: { added: number; removed: number } };
 };
 
-type ReadGroup = { kind: "reads"; start: number; members: ToolRow[]; paths: string[] };
+type CommandGroup = { start: number; members: ToolRow[] } & (
+  | { kind: "reads"; paths: string[] }
+  | { kind: "commands" }
+);
 
 // Preserve a flat index for /fold and /more. Only the display groups runs,
 // after reconciliation, so even out-of-order results follow call order.
 function project(output: Row[]) {
   let pending = false;
   const tools: ToolRow[] = [];
-  const blocks: (Row | ReadGroup)[] = [];
+  const blocks: (Row | CommandGroup)[] = [];
   for (let i = 0; i < output.length; ) {
     const row = output[i++];
     if (!row) continue;
@@ -71,18 +75,21 @@ function project(output: Row[]) {
       continue;
     }
     const members = [row];
-    const paths = [row.completed.path];
+    const edits = row.completed.kind === "edit";
+    const paths = row.completed.kind === "bash" ? [] : [row.completed.path];
     while (i < output.length) {
       const next = output[i];
-      if (next?.kind !== "tool" || next.completed?.kind !== row.completed.kind) break;
+      if (next?.kind !== "tool" || !next.completed || (next.completed.kind === "edit") !== edits)
+        break;
       tools.push(next);
       members.push(next);
-      paths.push(next.completed.path);
+      if (next.completed.kind !== "bash") paths.push(next.completed.path);
       i++;
     }
     if (members.length === 1) blocks.push(row);
-    else if (row.completed.kind === "read")
-      blocks.push({ kind: "reads", start: index, members, paths });
+    else if (members.some((member) => member.completed?.kind === "bash"))
+      blocks.push({ kind: "commands", start: index, members });
+    else if (!edits) blocks.push({ kind: "reads", start: index, members, paths });
     else {
       const count = new Set(paths).size;
       let text = `${members.length} edits · ${count} ${count === 1 ? "path" : "paths"}`;
@@ -584,11 +591,12 @@ export function rows(view: TranscriptView) {
         notRunIds.delete(msg.toolCallId);
         const result = ToolResultEntry.is(item.entry);
         const diagnostics = result ? item.entry.data.diagnostics : [];
+
         if (
           result &&
           call &&
           call.name === msg.toolName &&
-          (call.name === "read" || call.name === "edit") &&
+          (call.name === "read" || call.name === "edit" || call.name === "bash") &&
           msg.isError === false &&
           !diagnostics.length &&
           typeof call.target === "string" &&
@@ -601,12 +609,18 @@ export function rows(view: TranscriptView) {
             ("truncation" in msg.details || "truncated" in msg.details)
           )
         ) {
-          row.completed = {
-            kind: call.name,
-            path: call.name === "edit" ? editPath(call.target, view.docs["pi.agent"]) : call.target,
-          };
+          if (call.name === "bash") row.completed = { kind: "bash" };
+          else {
+            row.completed = {
+              kind: call.name,
+              path:
+                call.name === "edit" ? editPath(call.target, view.docs["pi.agent"]) : call.target,
+            };
+          }
         }
         finishTool(row, msg, diagnostics);
+        // Keep paging controls visible for long shell results.
+        if (row.completed?.kind === "bash" && row.pages?.length !== 1) delete row.completed;
       }
     }
   }

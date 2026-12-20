@@ -94,13 +94,14 @@ test("a failed read splits duplicate names; the following command takes one step
         await expect("1 a/demo, 2 b/demo");
         await expect("3  read missing");
         await expect("failed");
-        await expect("4  read a/demo");
-        await expect("5  bash echo inspect-me");
-        await expect("exit 0");
+        await expect("4–5  2 commands · read, bash");
       }
       tty.resize(100, 40);
       await expect("\x1b[2J");
       tty.write("/fold 5\r");
+      await expect("4  read a/demo");
+      await expect("5  bash echo inspect-me");
+      await expect("exit 0");
       await expect("$ echo inspect-me");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
