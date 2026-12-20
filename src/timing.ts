@@ -21,7 +21,7 @@ export function formatDuration(ms: number) {
 }
 
 type ClockState = {
-  run?: unknown;
+  run?: { first?: number; inputs?: readonly number[] };
   tools?: readonly { callId: string; status: string }[];
   nestedTools?: readonly { callId: string; status: string }[];
 };
@@ -30,15 +30,30 @@ type ClockState = {
  * it running; completed rows use Durable's recorded duration instead. */
 export class WorkTimer {
   private runStart: number | undefined;
+  private firstEntry: number | undefined;
+  private firstInput: number | undefined;
   private lastRun: number | undefined;
   private tools = new Map<string, number>();
 
   observe(state: ClockState, now: number) {
     if (state.run) {
-      if (this.runStart === undefined) {
+      // Durable can hand off directly to a queued run. Generation task IDs
+      // change within a run; its first entry and initial submission do not.
+      // Keep the latter through afterRun, which clears the inputs array.
+      const { first, inputs } = state.run;
+      const input = inputs?.[0];
+      const changed =
+        (first !== undefined && this.firstEntry !== undefined && first !== this.firstEntry) ||
+        (input !== undefined && this.firstInput !== undefined && input !== this.firstInput);
+      if (this.runStart === undefined || changed) {
+        if (changed) this.tools.clear();
+        this.firstEntry = first;
+        this.firstInput = input;
         this.runStart = now;
         this.lastRun = undefined;
       }
+      this.firstEntry ??= first;
+      this.firstInput ??= input;
     } else if (this.runStart !== undefined) {
       this.lastRun = Math.max(0, now - this.runStart);
       this.runStart = undefined;

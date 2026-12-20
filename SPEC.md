@@ -30,6 +30,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   answer appears once in history. A failed or interrupted turn is not success.
   Print mode keeps diagnostics off answer stdout and reports incomplete output
   with a nonzero exit status.
+- Live tool rows show the displayed command number when known and time for that
+  call. The footer separately shows elapsed time for the observed active turn
+  when space permits. Neither clock reconstructs time before observation.
 - The footer distinguishes an automatic provider wait from recovery requiring
   user input. Only Durable’s deferred response state signals a provider wait,
   never silence or estimated token speed. The terminal does not start polls.

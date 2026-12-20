@@ -2,6 +2,7 @@
  * presentation choices; no key handling or scheduling lives here. */
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
+import { stripVTControlCharacters } from "node:util";
 import { modelAbbreviation, modelRefText } from "./names.js";
 import { Tokometer } from "./tokometer.js";
 import { CompactionEntry, type AgentState, type TranscriptView } from "@earendil-works/pi-durable";
@@ -368,6 +369,7 @@ type LiveSlot = {
 };
 
 type LiveEntry = {
+  number: string;
   text: string;
   slot: LiveSlot;
   nested: LiveSlot[];
@@ -389,10 +391,7 @@ class LiveRows implements Component {
   constructor(
     private readonly entries: LiveEntry[],
     private readonly timing: WorkTimer,
-    private readonly light: StatusLight,
     private readonly color: (text: string) => string,
-    private readonly theme: Theme,
-    private readonly still: boolean,
   ) {}
 
   invalidate() {}
@@ -400,10 +399,6 @@ class LiveRows implements Component {
   render(width: number) {
     if (width < 1) return [];
     const now = performance.now();
-    const light = this.light.sample("tool", 0, now, {
-      theme: this.theme,
-      reduced: this.still,
-    }).text;
     const lines: string[] = [];
     for (const entry of this.entries) {
       const elapsed = this.timing.toolElapsed(entry.slot.callId, now);
@@ -412,21 +407,23 @@ class LiveRows implements Component {
       const nestedMeta = nestedCount
         ? `${nestedCount} nested${nestedErrors ? ` · ✗${nestedErrors}` : ""}`
         : "";
-      const metaText = [nestedMeta, elapsed].filter(Boolean).join("  ");
-      const available = Math.max(1, width - 1);
-      const lightPrefix = light + " ";
-      const metaWidth = visibleWidth(metaText);
-      const room = Math.max(
-        1,
-        available - visibleWidth(lightPrefix) - (metaText ? metaWidth + 2 : 0),
-      );
+      const available = width - 1;
+      const prefix = entry.number ? entry.number + "  " : "";
+      // Keep the number and clock ahead of optional nested counts. A summary
+      // should not force the tool name itself out of the preview.
+      const time = elapsed ? "  " + elapsed : "";
+      const summary = nestedMeta ? "  " + nestedMeta : "";
+      const clock = visibleWidth(entry.number + time) <= available ? time : "";
+      const counts =
+        visibleWidth(prefix + entry.slot.name + summary + clock) <= available ? summary : "";
+      const room = available - visibleWidth(counts + clock);
+      // Pi resets styling around the ellipsis. Paint the whole plain row once.
       const preview =
-        visibleWidth(lightPrefix) + visibleWidth(entry.text) + (metaText ? metaWidth + 2 : 0) <=
-        available
-          ? entry.text
-          : truncateToWidth(entry.text, room, "…");
-      const parent = lightPrefix + this.color(preview) + (metaText ? "  " + dim(metaText) : "");
-      lines.push(truncateToWidth(" " + parent, width));
+        room <= prefix.length
+          ? entry.number.slice(0, room)
+          : prefix +
+            stripVTControlCharacters(truncateToWidth(entry.text, room - prefix.length, "…"));
+      lines.push(" " + this.color(preview + counts + clock));
       const active = entry.nested.filter(
         (slot) => slot.status !== "done" || slot.summary?.isError === true,
       );
@@ -600,6 +597,7 @@ export class Footer {
   meter = new Tokometer();
   light = new StatusLight();
   ticking = false;
+  constructor(private readonly timing?: WorkTimer) {}
   statusText = "";
   private pageText = "";
   statusAt = 0;
@@ -751,13 +749,19 @@ export class Footer {
       this.progress && visibleWidth(this.progress + " · " + term) + reserved <= space
         ? this.progress + " · "
         : "";
-    const termWidth = visibleWidth(prefix + term);
+    // The clock yields to progress, the full phase and transient acknowledgements.
+    const elapsed = this.ticking ? this.timing?.runElapsed(now) : undefined;
+    const clock = elapsed ? " · turn " + elapsed : "";
+    const noteWidth = noteVisible ? visibleWidth(this.statusText) + 2 : 0;
+    const suffix = visibleWidth(prefix + term + clock) + noteWidth <= space ? clock : "";
+    const termWidth = visibleWidth(prefix + term + suffix);
     const termShown =
       dim(prefix) +
       this.light.paint(term, this.phase, 1, {
         theme: this.theme,
         reduced: this.still,
-      });
+      }) +
+      (suffix ? dim(suffix) : "");
     let status: string;
     if (noteVisible) {
       const noteSpace = space - termWidth - 2;
@@ -1030,9 +1034,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   const body = new Container();
   const shellOutput = new ShellOutput("", 1, 0);
   const message = new Text("", 1, 0);
-  const status = new Footer();
   const timing = new WorkTimer();
-  const liveLight = new StatusLight();
+  const status = new Footer(timing);
   let hoveredKey: string | undefined;
   const path = directory(session.cwd);
   status.location = path;
@@ -1374,15 +1377,17 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     for (const slot of activeSlots) {
       const match = byCallId.get(slot.callId);
       if (match && !match.row.pending) continue;
-      const text = (match ? match.index + "  " : "") + (match?.row.text ?? slot.name);
+      const text = match?.row.text ?? slot.name;
       const nested = (state.nestedTools ?? []).filter(
         (child) => child.parentTaskId === slot.taskId,
       );
-      liveEntries.push({ text, slot, nested });
+      liveEntries.push({ number: match ? String(match.index) : "", text, slot, nested });
     }
     if (liveEntries.length)
       body.addChild(
-        new LiveRows(liveEntries, timing, liveLight, toolColor, colors, reducedMotion()),
+        new LiveRows(liveEntries, timing, (text) =>
+          status.light.paint(text, "tool", 1, { theme: colors }),
+        ),
       );
     const agent = view.docs["pi.agent"] as AgentState;
     const ref = agent.model;

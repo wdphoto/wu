@@ -7,7 +7,7 @@ import {
   fauxAssistantMessage as reply,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
-import { screen } from "../dist/screen.js";
+import { Footer, screen } from "../dist/screen.js";
 import { rows } from "../dist/transcript.js";
 import { WorkTimer, formatDuration, formatElapsed } from "../dist/timing.js";
 import { fixture, workspace } from "./fixtures.ts";
@@ -68,6 +68,46 @@ test("work timer tracks active turns and tools, not queued or finished slots", (
   assert.equal(timer.runElapsed(5000), "0.0s");
 });
 
+test("a same-commit follow-up resets clocks, unlike a tool round or appended input", () => {
+  const timer = new WorkTimer();
+  const tools = [{ callId: "reused", status: "running" }];
+  timer.observe({ run: { first: 1, inputs: [11] }, tools }, 0);
+  timer.observe({ run: { first: 1, inputs: [11, 12] }, tools }, 12000);
+  assert.equal(timer.runElapsed(15000), "15s");
+  timer.observe({ run: { first: 2, inputs: [13] }, tools }, 15000);
+  assert.equal(timer.runElapsed(15100), "0.1s");
+  assert.equal(timer.toolElapsed("reused", 15100), "0.1s");
+  timer.observe({ run: { first: 2, inputs: [] } }, 16000);
+  assert.equal(timer.runElapsed(16000), "1.0s");
+  timer.observe({ run: { first: 3, inputs: [] } }, 16500);
+  assert.equal(timer.runElapsed(16500), "0.0s");
+  timer.observe({ run: { first: 3, inputs: [13] } }, 16600);
+  timer.observe({ run: { inputs: [14] } }, 17000);
+  assert.equal(timer.runElapsed(17000), "0.0s");
+});
+
+test("the turn clock survives command changes but yields to paging and waiting", () => {
+  const timer = new WorkTimer();
+  const footer = new Footer(timer);
+  const now = performance.now();
+  timer.observe({ run: {}, tools: [{ callId: "first", status: "running" }] }, now - 15000);
+  timer.observe({ run: {}, tools: [{ callId: "second", status: "running" }] }, now - 3000);
+  assert.equal(timer.toolElapsed("second", now), "3.0s");
+  footer.ticking = true;
+  footer.progress = "4/4";
+  footer.phase = "tool";
+  const status = (width: number) => stripVTControlCharacters(footer.render(width)[1] ?? "").trim();
+  assert.equal(status(43), "4/4 · Tool · turn 15s");
+  footer.setStatus({ page: "123 · page 12/15", type: "bash" });
+  assert.equal(status(43), "4/4 · Tool  123 · page 12/15 · bash");
+  footer.clearStatus();
+  footer.phase = "waiting";
+  assert.equal(status(43), "4/4 · Waiting on provider · auto-check");
+  timer.observe({}, now);
+  footer.phase = "paused";
+  assert.equal(status(43), "4/4 · Paused");
+});
+
 test("the live row replaces a pending call and committed rows keep long durations", async (t) => {
   const { fake, open } = await fixture(t);
   fake.setResponses([
@@ -118,9 +158,14 @@ test("the live row replaces a pending call and committed rows keep long duration
       panel.render(liveView, "", new Set(), new Map(), "terminal");
       const live = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((live.match(/bash echo hi/g) ?? []).length, 1);
-      assert.match(live, /■ /);
-      assert.match(live, /\d\.\ds/);
-      assert.match(live, /■ 0\/0[\s\S]* · bash\s*\n\s*1\/1 · Tool\s*$/);
+      assert.equal(live.split("■").length, 2);
+      for (const width of [40, 43, 67, 100, 160]) {
+        const frame = panel.ui.render(width).join("\n");
+        assert.ok(frame.includes("\x1b[34m1  bash echo hi  "), frame);
+        assert.match(stripVTControlCharacters(frame), /1\/1 · Tool · turn \d+\.\ds/);
+      }
+      assert.match(live, /1 {2}bash echo hi {2}\d\.\ds/);
+      assert.match(live, /■ 0\/0[\s\S]* · bash\s*\n\s*1\/1 · Tool · turn \d+\.\ds\s*$/);
       assert.doesNotMatch(live, /↑|t\/s/);
 
       // An earlier Wu could drop a placed input from the ledger on reopen.
@@ -138,7 +183,10 @@ test("the live row replaces a pending call and committed rows keep long duration
         new Set(),
         new Map(),
       );
-      assert.equal(stripVTControlCharacters(panel.ui.render(60).at(-1) ?? "").trim(), "Tool");
+      assert.match(
+        stripVTControlCharacters(panel.ui.render(60).at(-1) ?? "").trim(),
+        /^Tool · turn \d+\.\ds$/,
+      );
 
       const result = view.items.find(
         (item) => item.kind === "entry" && item.entry.kind === "pi.tool-result",
@@ -152,7 +200,7 @@ test("the live row replaces a pending call and committed rows keep long duration
       assert.match(committed, /1\s+bash echo hi.*1\.6s/);
       assert.equal((committed.match(/bash echo hi/g) ?? []).length, 1);
       assert.match(committed, /■ 0\/0/);
-      assert.doesNotMatch(committed, /↑|t\/s/);
+      assert.doesNotMatch(committed, /↑|t\/s| · turn /);
     } finally {
       panel.dispose();
     }
@@ -161,7 +209,7 @@ test("the live row replaces a pending call and committed rows keep long duration
   }
 });
 
-test("a streamed answer finalizes once without a footer counter", async (t) => {
+test("a streamed answer finalizes once and clears the turn clock", async (t) => {
   const { fake, open } = await fixture(t);
   fake.setResponses([reply("Hello from the stream.")]);
   const first = await open();
@@ -214,7 +262,7 @@ test("a streamed answer finalizes once without a footer counter", async (t) => {
       panel.render(streaming, "", new Set(), new Map(), "terminal");
       const liveText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((liveText.match(/Hello from the stream\./g) ?? []).length, 1);
-      assert.match(liveText, /Reply/);
+      assert.match(liveText, /Reply · turn /);
       panel.render(view, "", new Set(), new Map(), "terminal");
       const committedText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((committedText.match(/Hello from the stream\./g) ?? []).length, 1);
@@ -247,7 +295,7 @@ test("a running tool shows a live row and footer tool name, then commits once", 
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     const live = stripVTControlCharacters(data);
-    assert.match(live, /■[^\n]*bash touch started; sleep 15/);
+    assert.match(live, /1 {2}bash touch started; sleep 15/);
     assert.match(live, /■ 0\/0[^\n]*bash touch started; sleep 15/);
     assert.doesNotMatch(live, /↑|t\/s/);
     tty.write("\x1b");

@@ -465,7 +465,17 @@ await tools.bash({ command: "sleep 5" });`,
     assert.ok(snapshot, "nested bash never entered running state");
     panel.render(snapshot, "", new Set(), new Map(), "terminal");
     const text = stripVTControlCharacters(panel.ui.render(60).join("\n"));
-    assert.match(text, /■.*codemode await tools\.read/);
+    const tiny = panel.ui.render(19).find((row) => row.includes("\x1b[34m1 "));
+    assert.ok(tiny, "keep command 1 ahead of nested counts");
+    const tinyText = stripVTControlCharacters(tiny).trim();
+    assert.match(tinyText, /^1 {2}codemode.* {2}\d\.\ds$/);
+    assert.ok(tiny.includes("\x1b[34m" + tinyText + "\x1b[0m"));
+    const clipped = panel.ui.render(43).find((row) => row.includes("codemode"));
+    assert.ok(clipped);
+    const plain = stripVTControlCharacters(clipped).trim();
+    assert.ok(plain.includes("…"));
+    assert.ok(clipped.includes("\x1b[34m" + plain + "\x1b[0m"), JSON.stringify(clipped));
+    assert.match(text, /1 {2}codemode await tools\.read/);
     assert.doesNotMatch(text, /@options/);
     assert.match(text, /2 nested/);
     assert.match(text, /…\s+bash\s+\{"command":"sleep 5"\}\s+\d\.\ds/);
@@ -475,7 +485,7 @@ await tools.bash({ command: "sleep 5" });`,
       .slice(-2)
       .map((line) => line.trim());
     assert.match(footer[0] ?? "", /^■ 0\/0.* · bash$/);
-    assert.equal(footer[1], "1/1 · Tool");
+    assert.match(footer[1] ?? "", /^1\/1 · Tool · turn \d+\.\ds$/);
     assert.doesNotMatch(footer.join("\n"), /sleep 5/);
     assert.doesNotMatch(text, /↑|t\/s/);
     await session.abort();

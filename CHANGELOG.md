@@ -16,6 +16,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- Live tool rows lead with the command number when known and use solid color instead of a second square. The footer shows observed turn time separately from each command’s elapsed time when space permits.
+
 - MCP codemode calls now return result objects instead of text. Read `content` or `structuredContent` and check `isError`. Direct model output stays bounded. Recovery preserves earlier committed string results.
 
 - The footer shows session progress beside the phase (`14/16 · Thinking`) instead of a separate queue count on the activity row. Prompt numbers survive reloads and resumes. Older sessions without a prompt ledger omit the counter.
