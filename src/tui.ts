@@ -280,6 +280,7 @@ async function edit(
     dispose,
     setStatus,
     preservePosition,
+    followSubmittedPrompt,
     inspect,
     inspecting,
     clearStatus,
@@ -1110,7 +1111,9 @@ async function edit(
       }
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");
-      view = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
+      const next = gap ? await transcript.fillGap(gap, ctx) : await transcript.loadEarlier(ctx);
+      preservePosition();
+      view = next;
     } else if (cmd === "/model") {
       if (!arg) {
         openPicker();
@@ -1253,6 +1256,7 @@ async function edit(
       let admitted = false;
       try {
         await session.send(text + attachment, () => {
+          followSubmittedPrompt();
           if (attachment) {
             pendingShell = "";
             attachingShell = false;
@@ -1341,6 +1345,7 @@ async function edit(
       return { consume: true };
     }
     if (matchesKey(data, "ctrl+t")) {
+      preservePosition();
       showThinking = !showThinking;
       statusNote("Thinking: " + (showThinking ? "visible" : "collapsed"));
       render();
@@ -1387,6 +1392,7 @@ async function edit(
         observeMeter(meter, view, next, !!session.recovery, performance.now());
         // A follow-up can start in the same commit. Refresh when the queue drains.
         if (live(view).run && !live(next).run) refreshBranch();
+        if (view.items !== next.items) preservePosition();
         tick();
         view = next;
         render();

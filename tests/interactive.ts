@@ -61,6 +61,45 @@ if (process.env.TYPE_TEST) {
     reply("Both done."),
   ]);
 }
+if (process.env.BATCH_TEST) {
+  const longReply = () =>
+    reply("A retained paragraph.\n\n".repeat(36) + "Follow-up reached the end.");
+  fake.setResponses([
+    reply(
+      [
+        fauxThinking("Check the initial state."),
+        fauxToolCall("bash", { command: "echo first" }),
+        fauxToolCall("bash", { command: "echo second" }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    reply(
+      [
+        fauxThinking("Try the fixture."),
+        fauxToolCall("bash", { command: "exit 7" }),
+        fauxToolCall("write", { path: "fixture.txt", content: "fixture" }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    reply(
+      [
+        fauxThinking("Check the result."),
+        fauxToolCall("bash", { command: "for i in {1..72}; do echo batch-$i-end; done" }),
+        fauxToolCall("bash", { command: "echo last" }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    process.env.BATCH_TEST === "paused"
+      ? async () => {
+          const release = once(process, "SIGUSR2");
+          process.stderr.write("[batch waiting]");
+          await release;
+          return longReply();
+        }
+      : reply("Batches done."),
+    longReply(),
+  ]);
+}
 if (process.env.TOOL_TEST) {
   const command =
     process.env.TOOL_TEST === "wait"
@@ -128,9 +167,10 @@ if (process.env.WITHDRAW_TEST === "1") {
 }
 if (process.env.THINK_TEST === "1")
   fake.setResponses([reply([fauxThinking("thought line one"), fauxText("Visible answer.")])]);
-if (process.env.FOLD_TEST === "reopen") {
-  // Start the real watch with a window that begins at the last result.
-  const tail = await session.root.watch(ctx, { min: 2, max: 2 });
+if (process.env.FOLD_TEST === "reopen" || process.env.BATCH_TEST === "reopen") {
+  // Start with just the last result, or the final command batch and answer.
+  const size = process.env.BATCH_TEST === "reopen" ? 4 : 2;
+  const tail = await session.root.watch(ctx, { min: size, max: size });
   const close = session.close;
   session.watch = tail;
   session.close = async () => {

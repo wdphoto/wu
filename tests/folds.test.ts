@@ -6,6 +6,8 @@ import { stripVTControlCharacters } from "node:util";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import {
   fauxAssistantMessage as reply,
+  fauxText as prose,
+  fauxThinking as think,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -13,10 +15,23 @@ import { rows } from "../dist/transcript.js";
 import { readSummary, reconcileFolds, screen } from "../dist/screen.js";
 import { fixture } from "./fixtures.ts";
 
-async function record(t: TestContext, calls: ReturnType<typeof call>[]) {
+function batch(
+  ...parts: (ReturnType<typeof think> | ReturnType<typeof prose> | ReturnType<typeof call>)[]
+) {
+  return reply(parts, { stopReason: "toolUse" });
+}
+
+function record(t: TestContext, calls: ReturnType<typeof call>[]) {
+  return recordRounds(
+    t,
+    calls.map((c) => batch(c)),
+  );
+}
+
+async function recordRounds(t: TestContext, rounds: ReturnType<typeof reply>[]) {
   const { cwd, fake, open } = await fixture(t);
   await writeFile(join(cwd, "a.txt"), "one\n");
-  fake.setResponses([...calls.map((c) => reply(c, { stopReason: "toolUse" })), reply("Done.")]);
+  fake.setResponses([...rounds, reply("Done.")]);
   const session = await open();
   try {
     await session.send("run");
@@ -33,6 +48,141 @@ async function record(t: TestContext, calls: ReturnType<typeof call>[]) {
     await restored.close();
   }
 }
+
+test("one command count grows across repeated thinking and visible exceptions", async (t) => {
+  const ok = (n: number) => call("bash", { command: `echo success-${n}` });
+  const rounds = Array.from({ length: 16 }, (_, i) => {
+    const n = i * 2 + 1;
+    return batch(think(`Checking batch ${i + 1}.`), ok(n), ok(n + 1));
+  });
+  rounds[4] = batch(
+    think("Visible exceptions."),
+    call("bash", { command: "exit 7" }),
+    call("edit", { path: "a.txt", edits: [{ oldText: "one", newText: "two" }] }),
+  );
+  rounds[6] = batch(
+    think("Record the fixture."),
+    call("write", { path: "out.txt", content: "ok" }),
+    ok(14),
+  );
+  const view = await recordRounds(t, rounds);
+  const results = view.items.filter(
+    (item) => item.kind === "entry" && item.entry.kind === "pi.tool-result",
+  );
+  assert.equal(results.length, 32);
+  const prefixEnd = results[5];
+  assert.ok(prefixEnd);
+  const firstItems = view.items.slice(0, view.items.indexOf(prefixEnd) + 1);
+  const early = rows({ ...view, items: firstItems });
+  const earlyGroups = early.blocks.filter((b) => b.kind === "commands");
+  assert.deepEqual(
+    earlyGroups.map((b) => b.members.length),
+    [6],
+  );
+  const { blocks, tools } = rows(view);
+  assert.equal(tools.length, 32);
+  const groups = blocks.filter((b) => b.kind === "commands");
+  assert.deepEqual(
+    groups.map((b) => b.members.length),
+    [29],
+  );
+  assert.deepEqual(
+    groups[0]?.members,
+    tools.filter((_, i) => ![8, 9, 12].includes(i)),
+  );
+  assert.equal(groups[0]?.members[0]?.key, earlyGroups[0]?.members[0]?.key);
+  // A later result can be visible but must not join the count until the
+  // unresolved earlier sibling has settled.
+  const missing = results.find(
+    (item) =>
+      item.kind === "entry" &&
+      item.entry.model?.[0]?.role === "toolResult" &&
+      item.entry.model[0].toolCallId === tools[30]?.callId,
+  );
+  assert.ok(missing);
+  const partial = rows({ ...view, items: view.items.filter((item) => item !== missing) });
+  assert.deepEqual(
+    partial.blocks.filter((b) => b.kind === "commands").map((b) => b.members.length),
+    [27],
+  );
+  assert.equal(partial.tools[30]?.pending, true);
+  assert.equal(partial.tools[31]?.key, tools[31]?.key);
+  assert.equal(partial.tools[31]?.pages?.length, 1);
+
+  const next = view.items[view.items.indexOf(prefixEnd) + 1];
+  assert.ok(prefixEnd.kind === "entry" && next?.kind === "entry");
+  const gap = {
+    kind: "gap",
+    after: prefixEnd.entry.id,
+    upTo: next.entry.id,
+  } satisfies (typeof view.items)[number];
+  const split = rows({
+    ...view,
+    items: [...firstItems, gap, ...view.items.slice(view.items.indexOf(next))],
+  });
+  assert.deepEqual(
+    split.blocks.filter((b) => b.kind === "commands").map((b) => [b.start, b.members.length]),
+    [
+      [1, 6],
+      [7, 23],
+    ],
+  );
+});
+
+test("visible assistant prose starts a new work count within the same turn", async (t) => {
+  const ok = () => call("bash", { command: "echo ok" });
+  const view = await recordRounds(t, [
+    batch(think("Start."), ok(), ok()),
+    batch(prose("Here is a progress update."), think("Continue."), ok(), ok()),
+  ]);
+  const { blocks } = rows(view);
+  assert.deepEqual(
+    blocks.map((b) => b.kind),
+    ["user", "commands", "answer", "commands", "answer"],
+  );
+  assert.deepEqual(
+    blocks.filter((b) => b.kind === "commands").map((b) => [b.start, b.end]),
+    [
+      [1, 2],
+      [3, 4],
+    ],
+  );
+});
+
+test("invisible assistant text does not split a command count", async (t) => {
+  const ok = () => call("bash", { command: "echo ok" });
+  const view = await recordRounds(t, [
+    batch(think("Start."), ok(), ok()),
+    batch(prose(" \t\n "), think("Continue."), ok(), ok()),
+  ]);
+  assert.deepEqual(
+    rows(view)
+      .blocks.filter((b) => b.kind === "commands")
+      .map((b) => b.members.length),
+    [4],
+  );
+});
+
+test("assistant prose does not let later siblings count before the first settles", async (t) => {
+  const ok = () => call("bash", { command: "echo ok" });
+  const view = await recordRounds(t, [batch(ok(), prose("Still checking."), ok(), ok())]);
+  const { tools } = rows(view);
+  const first = tools[0];
+  assert.ok(first?.callId);
+  const partial = rows({
+    ...view,
+    items: view.items.filter((item) => {
+      const result = item.kind === "entry" ? item.entry.model?.[0] : undefined;
+      return result?.role !== "toolResult" || result.toolCallId !== first.callId;
+    }),
+  });
+  assert.equal(partial.tools[0]?.pending, true);
+  assert.ok(!partial.blocks.some((b) => b.kind === "commands"));
+  assert.deepEqual(
+    partial.blocks.filter((b) => b.kind === "tool").map((b) => b.key),
+    tools.map((b) => b.key),
+  );
+});
 
 test("only adjacent confirmed reads fold; a live suffix keeps its original number", async (t) => {
   const read = () => call("read", { path: "a.txt" });
@@ -199,7 +349,9 @@ test("edit totals count repeated operations, never conceal writes or shell comma
     tools,
   );
   assert.ok(
-    blocks.some((b) => b.kind === "note" && /2 edits · 1 path · cumulative \+2 −2/.test(b.text)),
+    blocks.some(
+      (b) => b.kind === "edit-total" && /2 edits · 1 path · cumulative \+2 −2/.test(b.text),
+    ),
   );
   assert.ok(tools[2]?.text.includes(path));
   const bash = tools[3];
@@ -213,10 +365,12 @@ test("edit totals count repeated operations, never conceal writes or shell comma
   const msg = last.entry.model?.[0];
   assert.ok(msg?.role === "toolResult");
   msg.details = {};
-  assert.ok(!rows(view).blocks.some((b) => b.kind === "note" && b.text.includes("cumulative")));
+  assert.ok(
+    !rows(view).blocks.some((b) => b.kind === "edit-total" && b.text.includes("cumulative")),
+  );
 });
 
-test("successful commands group in order without crossing edits, errors or warnings", async (t) => {
+test("the command count excludes edits, errors and warnings without reordering them", async (t) => {
   const bash = () => call("bash", { command: "echo ok" });
   const view = await record(t, [
     call("read", { path: "a.txt" }),
@@ -229,18 +383,16 @@ test("successful commands group in order without crossing edits, errors or warni
   ]);
   const { blocks, tools } = rows(view);
   const groups = blocks.filter((b) => b.kind === "commands");
+  assert.equal(groups.length, 1);
+  const group = groups[0];
+  assert.ok(group);
   assert.deepEqual(
-    groups.map((g) => g.members),
-    [tools.slice(0, 2), tools.slice(5)],
+    group.members,
+    tools.filter((_, i) => i !== 2 && i !== 4),
   );
-  assert.deepEqual(
-    groups.map((g) => g.start),
-    [1, 6],
-  );
-  assert.deepEqual(
-    blocks.filter((b) => b.kind === "tool"),
-    tools.slice(2, 5),
-  );
+  assert.equal(group.start, 1);
+  assert.equal(group.end, 7);
+  assert.deepEqual(group.body, tools);
   const results = view.items.filter((i) => i.kind === "entry" && i.entry.kind === "pi.tool-result");
   const last = results.at(-1);
   assert.ok(last?.kind === "entry");
@@ -248,5 +400,12 @@ test("successful commands group in order without crossing edits, errors or warni
   Object.assign(last.entry.data, {
     diagnostics: [{ severity: "warning", code: "truncated", message: "shortened" }],
   });
-  assert.equal(rows(view).blocks.filter((b) => b.kind === "commands").length, 1);
+  const updated = rows(view);
+  const updatedGroup = updated.blocks.find((b) => b.kind === "commands");
+  assert.deepEqual(
+    updatedGroup?.members,
+    updated.tools.filter((_, i) => i !== 2 && i !== 4 && i !== 6),
+  );
+  assert.equal(updatedGroup?.end, 6);
+  assert.deepEqual(updatedGroup?.body, updated.tools);
 });

@@ -52,7 +52,14 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   Opening a group of successful reads or shell commands reveals numbered calls
   before their output. Paging alone does not break a group. Long single-line
   shell headings wrap the command before showing status and paging hints.
-  Failed calls, edits and writes remain individually visible.
+- Repeated confirmed shell commands share a growing count across thinking and
+  visible exceptions within a stretch of a turn. A prompt, assistant prose,
+  a history gap or a context/recovery marker separates stretches. Failures,
+  edits, writes, uncertain outcomes and diagnostic-bearing calls stay visible.
+  A result beyond a still-unsettled sibling does not join the count early.
+  Opening the count reveals the original numbered calls around the exceptions.
+  Thinking under the count has no placeholder rows; Ctrl+T still shows its text
+  in order.
 
 ## Identity, access and context
 

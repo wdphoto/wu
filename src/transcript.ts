@@ -11,6 +11,7 @@ import {
   CompactionEntry,
   ResetEntry,
   ToolResultEntry,
+  type EntryId,
   type ToolDiagnostic,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
@@ -29,6 +30,7 @@ type ToolRow = {
   resultKey?: string;
   name: string;
   callId?: string;
+  round?: EntryId;
   preview: string;
   meta?: string;
   command?: string;
@@ -47,22 +49,127 @@ type ToolRow = {
     | { kind: "edit"; path: string; changes?: { added: number; removed: number } };
 };
 
-type CommandGroup = { start: number; members: ToolRow[] } & (
-  | { kind: "reads"; paths: string[] }
-  | { kind: "commands" }
-);
+type ReadGroup = { kind: "reads"; start: number; members: ToolRow[]; paths: string[] };
+type EditTotal = { kind: "edit-total"; text: string };
+type WorkBlock = Row | ReadGroup | EditTotal;
+type CommandGroup = {
+  kind: "commands";
+  start: number;
+  end: number;
+  members: ToolRow[];
+  body: WorkBlock[];
+};
+type Block = WorkBlock | CommandGroup;
+
+// Adjacent grouping still handles reads and mixed read/bash batches. Combine
+// repeated shell work in a second display pass, without absorbing standalone
+// read groups or changing any call's number. Nonmembers stay in the body at
+// their original positions and are rendered even when the counter is closed.
+function combineCommands(blocks: Block[], waiting: ReadonlySet<ToolRow>) {
+  const combined: Block[] = [];
+  let number = 0;
+  let spanStart = 0;
+  let first = 0;
+  let start = 0;
+  let end = 0;
+  let bash = 0;
+  let pending = false;
+  let members: ToolRow[] = [];
+  function flush(until: number) {
+    if (bash < 2) {
+      for (const block of blocks.slice(spanStart, until)) combined.push(block);
+      return;
+    }
+    // Include thinking immediately leading into the first command, but keep
+    // any earlier exception above the heading.
+    while (first > spanStart && blocks[first - 1]?.kind === "thinking") first--;
+    for (const block of blocks.slice(spanStart, first)) combined.push(block);
+    const body: WorkBlock[] = [];
+    for (const block of blocks.slice(first, until)) {
+      if (block.kind === "commands") for (const row of block.body) body.push(row);
+      else body.push(block);
+    }
+    combined.push({ kind: "commands", start, end, members, body });
+  }
+  for (const [i, block] of blocks.entries()) {
+    if (
+      block.kind === "answer" ||
+      block.kind === "user" ||
+      block.kind === "note" ||
+      block.kind === "withdrawn"
+    ) {
+      flush(i);
+      combined.push(block);
+      spanStart = i + 1;
+      members = [];
+      bash = 0;
+      pending = false;
+      continue;
+    }
+    const count =
+      block.kind === "tool"
+        ? 1
+        : block.kind === "reads" || block.kind === "commands"
+          ? block.members.length
+          : 0;
+    // Do not absorb a running call or a later sibling that happened to
+    // finish first. Details for the unresolved suffix stay as before.
+    if (block.kind === "tool" && block.pages === undefined && !pending) {
+      flush(i);
+      members = [];
+      bash = 0;
+      pending = true;
+      spanStart = i;
+    }
+    const eligible = pending
+      ? []
+      : block.kind === "commands"
+        ? block.members
+        : block.kind === "tool" && block.completed?.kind === "bash" && !waiting.has(block)
+          ? [block]
+          : [];
+    if (eligible.length) {
+      if (!members.length) {
+        first = i;
+        start = number + 1;
+      }
+      for (const row of eligible) {
+        members.push(row);
+        if (row.completed?.kind === "bash") bash++;
+      }
+      end = number + count;
+    }
+    number += count;
+  }
+  flush(blocks.length);
+  return combined;
+}
+
+// Prose can split the display in the middle of an assistant message, but
+// the message's tool calls are still one round and can finish out of order.
+function waitingForSibling(output: Row[]) {
+  const unfinished = new Set<EntryId>();
+  const waiting = new Set<ToolRow>();
+  for (const row of output) {
+    if (row.kind !== "tool" || !row.round) continue;
+    if (row.pending) unfinished.add(row.round);
+    else if (unfinished.has(row.round)) waiting.add(row);
+  }
+  return waiting;
+}
 
 // Preserve a flat index for /fold and /more. Only the display groups runs,
 // after reconciliation, so even out-of-order results follow call order.
 function project(output: Row[]) {
+  const waiting = waitingForSibling(output);
   let pending = false;
   const tools: ToolRow[] = [];
-  const blocks: (Row | CommandGroup)[] = [];
+  const blocks: Block[] = [];
   for (let i = 0; i < output.length; ) {
     const row = output[i++];
     if (!row) continue;
     if (row.kind !== "tool") {
-      pending = false;
+      if (row.kind !== "thinking") pending = false;
       blocks.push(row);
       continue;
     }
@@ -70,7 +177,7 @@ function project(output: Row[]) {
     // Parallel results may land out of order. Don't start a second group
     // past a still-running call while its earlier siblings are settling.
     pending ||= row.pages === undefined;
-    if (pending || !row.completed) {
+    if (pending || !row.completed || waiting.has(row)) {
       blocks.push(row);
       continue;
     }
@@ -79,7 +186,12 @@ function project(output: Row[]) {
     const paths = row.completed.kind === "bash" ? [] : [row.completed.path];
     while (i < output.length) {
       const next = output[i];
-      if (next?.kind !== "tool" || !next.completed || (next.completed.kind === "edit") !== edits)
+      if (
+        next?.kind !== "tool" ||
+        !next.completed ||
+        waiting.has(next) ||
+        (next.completed.kind === "edit") !== edits
+      )
         break;
       tools.push(next);
       members.push(next);
@@ -88,7 +200,7 @@ function project(output: Row[]) {
     }
     if (members.length === 1) blocks.push(row);
     else if (members.some((member) => member.completed?.kind === "bash"))
-      blocks.push({ kind: "commands", start: index, members });
+      blocks.push({ kind: "commands", start: index, end: tools.length, members, body: members });
     else if (!edits) blocks.push({ kind: "reads", start: index, members, paths });
     else {
       const count = new Set(paths).size;
@@ -105,10 +217,10 @@ function project(output: Row[]) {
         }
       }
       if (complete) text += ` · cumulative +${added} −${removed}`;
-      blocks.push({ kind: "note", text });
+      blocks.push({ kind: "edit-total", text });
     }
   }
-  return { tools, blocks };
+  return { tools, blocks: combineCommands(blocks, waiting) };
 }
 
 function addMeta(row: ToolRow, piece: string) {
@@ -506,7 +618,11 @@ export function rows(view: TranscriptView) {
         const executedCalls = msg.stopReason === "toolUse";
         const incomplete = msg.stopReason !== "stop" && msg.stopReason !== "toolUse";
         for (const part of msg.content) {
-          if (part.type === "text") output.push({ kind: "answer", text: clean(part.text) });
+          if (part.type === "text") {
+            const text = clean(part.text);
+            // An empty Markdown block isn't visible prose or a work boundary.
+            if (text.trim()) output.push({ kind: "answer", text });
+          }
           if (part.type === "thinking") {
             if (!part.redacted && part.thinking.trim())
               output.push({ kind: "thinking", text: clean(part.thinking) });
@@ -544,6 +660,7 @@ export function rows(view: TranscriptView) {
             key: item.entry.id + ":" + part.id,
             name: label(part.name) || "tool",
             callId: part.id,
+            round: item.entry.id,
             preview,
             text: preview,
             ...(command === undefined ? {} : { command }),
@@ -623,7 +740,10 @@ export function rows(view: TranscriptView) {
     }
   }
   const partial = live(view).generation?.message;
-  if (partial) output.push({ kind: "answer", text: clean(textOf(partial.content)) });
+  if (partial) {
+    const text = clean(textOf(partial.content));
+    if (text.trim()) output.push({ kind: "answer", text });
+  }
   for (const prompt of withdrawn(view)) {
     const lines = prompt.text
       .split(/\r?\n/)

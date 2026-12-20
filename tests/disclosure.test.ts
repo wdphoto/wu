@@ -219,3 +219,170 @@ test("closing the last disclosed member keeps Enter away from the draft", async 
     },
   );
 });
+
+test("a growing counter keeps exceptions, numbered order, draft and paging", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    join(import.meta.dirname, "interactive.ts"),
+    { BATCH_TEST: "1" },
+    async (tty, expect) => {
+      let output = "";
+      tty.onData((chunk) => {
+        output += chunk;
+      });
+      const painted = () => stripVTControlCharacters(output);
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Batches done.");
+      async function repaint(width: number) {
+        output = "";
+        tty.resize(width, 28);
+        await expect("\x1b[2J");
+        await expect("Batches done.");
+      }
+      await repaint(43);
+      assert.match(painted(), /4 commands · bash/);
+      assert.doesNotMatch(painted(), /1–6|thinking \(|bash echo first|bash echo last/);
+      assert.match(painted(), /3\s+bash exit 7\s+exit 7/);
+      assert.match(painted(), /4\s+write fixture\.txt/);
+
+      tty.write("/qui");
+      await expect("/qui");
+      tty.write("\x12"); // Ctrl+R starts at the last visible exception.
+      await expect("▶");
+      await expect("4  write fixture.txt");
+      tty.write("\x1b[A");
+      await expect("▶");
+      await expect("3  bash exit 7");
+      tty.write("\x1b[A");
+      await expect("▶");
+      await expect("4 commands · bash");
+      tty.write("\r");
+      await expect("1  bash echo first");
+      await repaint(100);
+      assert.deepEqual(
+        [...painted().matchAll(/(\d+)\s+(?:bash |write )/g)].map((m) => Number(m[1])),
+        [1, 2, 3, 4, 5, 6],
+      );
+      assert.doesNotMatch(painted(), /thinking \(|Check the initial state\.|batch-72-end/);
+      tty.write("\x1b");
+      await expect("4 commands · bash");
+      tty.write("\x14");
+      await expect("Check the initial state.");
+      await expect("Try the fixture.");
+      await expect("Check the result.");
+      await repaint(96);
+      assert.ok(painted().includes("/qui"));
+      tty.write("\x15/more 5\r");
+      await expect("5 · page 1/2");
+      tty.write("/fold 5\r");
+      await expect("page 1/2");
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+  );
+});
+
+test("loading earlier commands keeps a count explicitly opened after reopening", async (t) => {
+  const cwd = await workspace(t);
+  const script = join(import.meta.dirname, "interactive.ts");
+  await runTerminal(cwd, script, { BATCH_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("run\r");
+    await expect("Batches done.");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  await runTerminal(cwd, script, { BATCH_TEST: "reopen" }, async (tty, expect) => {
+    await expect("1–2  2 commands · bash");
+    await expect("Batches done.");
+    tty.write("\x12\r");
+    await expect("2  bash echo last");
+    tty.write("\x1b");
+    await expect("1–2  2 commands · bash");
+    tty.write("/earlier\r");
+    await expect("4 commands · bash");
+    await expect("1  bash echo first");
+    await expect("6  bash echo last");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("mouse disclosure keeps the viewport but follows the next prompt", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    join(import.meta.dirname, "interactive.ts"),
+    { BATCH_TEST: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Batches done.");
+      tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+      await expect("1  bash echo first");
+      await expect("6  bash echo last");
+      tty.write("Follow the reply.\r");
+      await expect("Follow-up reached the end.");
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+  );
+});
+
+for (const method of ["mouse", "mixed mouse/keyboard"]) {
+  test(`closing a live counter (${method}) resumes following that turn's reply`, async (t) => {
+    await runTerminal(
+      await workspace(t),
+      join(import.meta.dirname, "interactive.ts"),
+      { BATCH_TEST: "paused" },
+      async (tty, expect) => {
+        let output = "";
+        tty.onData((chunk) => {
+          output += chunk;
+        });
+        await expect("faux-1");
+        tty.write("run\r");
+        await expect("[batch waiting]");
+        tty.resize(99, 29);
+        await expect("\x1b[2J");
+        await expect("4 commands · bash");
+        const click = () => tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+        click();
+        await expect("1  bash echo first");
+        await expect("6  bash echo last");
+        if (method === "mouse") click();
+        else {
+          tty.write("\x12");
+          await expect("▶");
+          await expect("6  bash echo last");
+          for (const target of [
+            "5  bash",
+            "4  write",
+            "3  bash",
+            "2  bash",
+            "1  bash",
+            "4 commands",
+          ]) {
+            tty.write("\x1b[A");
+            await expect("▶");
+            await expect(target);
+          }
+          tty.write("\r");
+        }
+        output = "";
+        tty.resize(100, 30);
+        await expect("\x1b[2J");
+        await expect("4  write fixture.txt");
+        assert.doesNotMatch(stripVTControlCharacters(output), /bash echo first/);
+        if (method !== "mouse") {
+          tty.write("\x1b");
+          await expect("4 commands · bash");
+        }
+        process.kill(tty.pid, "SIGUSR2");
+        await expect("Follow-up reached the end.");
+        tty.write("/quit\r");
+        await expect("\x1b[?2004l");
+      },
+    );
+  });
+}

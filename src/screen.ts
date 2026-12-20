@@ -1022,7 +1022,24 @@ class TranscriptScroll extends ScrollView {
   selectedTop?: () => number;
   reveal = false;
   lastWidth = 0;
+  private disclosure: { key: string; top: number } | undefined;
+  pinDisclosure(key: string) {
+    if (!this.isFollowingEnd) return;
+    this.disclosure = { key, top: this.scrollTop };
+    this.scrollTo(this.scrollTop, { disableFollow: true });
+  }
+  remapDisclosure(previous: string, next: string) {
+    if (this.disclosure?.key === previous) this.disclosure.key = next;
+  }
+  endDisclosure(key?: string) {
+    // Releasing a temporary pin must not undo deliberate scrolling.
+    if (key !== undefined && this.disclosure?.key !== key) return false;
+    const resume = this.disclosure?.top === this.scrollTop;
+    this.disclosure = undefined;
+    return resume;
+  }
   override updateLayout(height: number, viewport: number, requestRender: () => void) {
+    const pinned = this.disclosure?.top === this.scrollTop ? this.disclosure : undefined;
     const resized = viewport !== this.viewportHeight || this.lastWidth !== process.stdout.columns;
     this.lastWidth = process.stdout.columns;
     super.updateLayout(height, viewport, requestRender);
@@ -1039,6 +1056,9 @@ class TranscriptScroll extends ScrollView {
       this.restoreTop = undefined;
       this.scrollTo(top, { disableFollow: true });
     }
+    // Layout can move a pinned view without any input from the reader.
+    if (pinned) pinned.top = this.scrollTop;
+    this.disclosure = pinned;
   }
 }
 
@@ -1177,7 +1197,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     if (!selection) return;
     selection = undefined;
     delete scroll.selectedTop;
-    if (follow) scroll.scrollToEnd();
+    if (follow) resumeFollowing();
     ui.requestRender();
   }
   function positions() {
@@ -1250,6 +1270,18 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       if (bottom > scroll.scrollTop) break;
       anchor = { key, distance: scroll.scrollTop - bottom };
     }
+  }
+  function resumeFollowing() {
+    anchor = undefined;
+    scroll.restoreTop = undefined;
+    scroll.scrollToEnd();
+  }
+  function releaseDisclosure(key?: string) {
+    if (!scroll.endDisclosure(key)) return;
+    // Closing a mouse-opened group with Ctrl+R must not scroll away from
+    // the pointer. Restore follow-end as inspection gives back the editor.
+    if (selection) follow = true;
+    else resumeFollowing();
   }
   const syncStatus = () => {
     status.ticking = !session.recovery && timing.active;
@@ -1445,17 +1477,37 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       toolEnds.set(row.key, body.children.length);
     }
     let index = 0;
-    for (const row of blocks) {
+    type Block = (typeof blocks)[number];
+    function addBlock(row: Block, hidden?: ReadonlySet<Tool>) {
       if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
-      else if (row.kind === "tool") addTool(row, ++index);
-      else if (row.kind === "reads" || row.kind === "commands") {
+      else if (row.kind === "tool") {
+        index++;
+        // Keep an anchor for every hidden call. The last member of a
+        // growing group is not stable from one watch update to the next.
+        if (hidden?.has(row)) toolEnds.set(row.key, body.children.length);
+        else addTool(row, index);
+      } else if (row.kind === "reads" || row.kind === "commands") {
         const first = row.members[0];
         const last = row.members.at(-1);
-        if (!first || !last) continue;
+        if (!first || !last) return;
         // A direct /fold or /more exposes the containing group transiently.
         // Opening the summary itself keeps the list visible between calls.
         const key = "group:" + first.key;
+        if (row.kind === "commands") {
+          // /earlier may prepend to an already disclosed count. Relocate its
+          // explicit open state to the new first call, not to each member.
+          for (const member of row.members) {
+            if (member === first) continue;
+            const formerKey = "group:" + member.key;
+            if (expanded.delete(formerKey)) {
+              expanded.add(key);
+              scroll.remapDisclosure(formerKey, key);
+            }
+            if (selection === formerKey) selection = key;
+          }
+        }
         const open = expanded.has(key) || row.members.some(isOpen);
+        if (row.kind === "commands" && !open) releaseDisclosure(key);
         // Closing the last transiently disclosed member collapses its
         // group. Keep Enter on the group rather than exposing the draft.
         if (!open && selection && row.members.some((member) => member.key === selection)) {
@@ -1464,10 +1516,14 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         }
         const start = row.start;
         const paths = row.kind === "reads" ? row.paths : undefined;
-        const range = `${start}–${start + row.members.length - 1}`;
+        const end = row.kind === "commands" ? row.end : start + row.members.length - 1;
+        // A range would imply the visible exceptions were also counted.
+        const range = `${start}–${end}`;
+        const count = `${row.members.length} commands`;
         const title = paths
           ? `Read · ${range}`
-          : `${range}  ${row.members.length} commands · ${[...new Set(row.members.map((m) => m.name))].join(", ")}`;
+          : (row.members.length === end - start + 1 ? `${range}  ` : "") +
+            `${count} · ${[...new Set(row.members.map((m) => m.name))].join(", ")}`;
         body.addChild(
           interactive(
             {
@@ -1480,20 +1536,36 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
                 const lines =
                   paths && !open
                     ? readSummary(paths, start, room)
-                    : [truncateToWidth(title, room, "…")];
+                    : [
+                        truncateToWidth(
+                          !paths && room < count.length + range.length + 2 ? count : title,
+                          room,
+                          "…",
+                        ),
+                      ];
                 return lines.map((line) => pad + paint(line));
               },
             },
             key,
-            () =>
+            () => {
+              if (row.kind === "commands") {
+                // Opening dozens of calls should not jump to the end of the list.
+                if (!open) scroll.pinDisclosure(key);
+                preservePosition();
+              }
               onToggle?.(
                 key,
                 row.members.map((member) => member.key),
-              ),
+              );
+            },
           ),
         );
-        if (open) for (const member of row.members) addTool(member, ++index);
-        else {
+        if (row.kind === "commands") {
+          const hidden = open ? new Set<Tool>() : new Set(row.members);
+          for (const child of row.body) addBlock(child, hidden);
+        } else if (open) {
+          for (const member of row.members) addTool(member, ++index);
+        } else {
           toolEnds.set(last.key, body.children.length);
           index += row.members.length;
         }
@@ -1517,6 +1589,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
           },
         });
       } else if (row.kind === "thinking") {
+        if (hidden && !showThinking) return;
         const count = row.text.split("\n").length;
         body.addChild(
           new Text(
@@ -1530,6 +1603,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       } else if (row.kind === "user") body.addChild(sentPrompt(row.text));
       else body.addChild(new Text(dim(row.text), 1, 1));
     }
+    for (const block of blocks) addBlock(block);
     // Live updates can remove every target. Retain the inspection guard
     // until Esc, even while there is nothing for Enter to activate.
     if (selection && !targets.some((t) => t.key === selection))
@@ -1731,6 +1805,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     dispose,
     setStatus,
     preservePosition,
+    followSubmittedPrompt: releaseDisclosure,
     inspect,
     inspecting: () => selection !== undefined,
     clearStatus,
