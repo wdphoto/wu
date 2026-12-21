@@ -28,6 +28,7 @@ import {
   type TuiStopOptions,
 } from "@earendil-works/pi-tui";
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
+import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { commandMatches } from "./commands.js";
@@ -1402,7 +1403,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
             : row.durationMs >= 1000
               ? formatDuration(row.durationMs)
               : "";
-      const meta = [row.meta, duration, more].filter(Boolean).join("  ");
+      const progress = row.pending && row.name === reviewName ? "Reviewing · Esc to stop" : "";
+      const meta = [row.meta, progress, duration, more].filter(Boolean).join("  ");
       // Live previews stay compact. Disclosed commands need the original, not the capped preview.
       const command = row.command && !/[\n\t]/.test(row.command) ? row.command : undefined;
       const heading = new ToolHeading(
@@ -1672,6 +1674,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     if (session.recovery) phase = "paused";
     else if (state.generation?.retry) phase = "retry";
     else if (state.compactions?.length) phase = "compact";
+    else if (
+      tools.some((row) => row.callId === undefined && row.name === reviewName && row.pending)
+    )
+      phase = "tool";
     else if (state.run) {
       if (workingTool) phase = "tool";
       // Durable owns polling. A quiet stream alone never proves a provider wait.
@@ -1762,7 +1768,12 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     status.tool = currentTool;
     ui.requestRender();
     tick();
-    return tools.map((row) => ({ key: row.key, type: row.name, count: row.pages?.length ?? 0 }));
+    return tools.map((row) => ({
+      key: row.key,
+      type: row.name,
+      count: row.pages?.length ?? 0,
+      reviewing: row.callId === undefined && row.name === reviewName && row.pending === true,
+    }));
   }
 
   function setStatus(text: StatusNote) {

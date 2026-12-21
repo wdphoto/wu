@@ -100,7 +100,13 @@ test("print mode loads only launch AGENTS.md and default tools", async (t) => {
     )
     .map((tool) => tool.name)
     .sort();
-  assert.deepEqual(offered, ["bash", "edit", "read", "write"]);
+  assert.deepEqual(offered, [
+    "bash",
+    "edit",
+    "read",
+    ...(process.platform === "darwin" ? ["review"] : []),
+    "write",
+  ]);
 });
 
 native("read-only mode also loads no project resources", async (t) => {

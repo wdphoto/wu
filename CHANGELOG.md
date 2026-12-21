@@ -9,6 +9,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Added
 
+- `/review SCOPE` and the model's `review` tool run a fresh, confined read-only reviewer with the current model and thinking. Findings fold under the review in the terminal and print inline on stdout.
+
 - Alt+Up withdraws queued prompts back to the editor ahead of the current draft. `/compact [instructions]` accepts an optional focus for Durable's summary.
 
 - The footer shows a slow blue pulse and an automatic wait message when Durable is polling a deferred provider response. ANSI terminals alternate faint and normal blue. A quiet stream alone does not trigger it.

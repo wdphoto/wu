@@ -17,6 +17,7 @@ const descriptions = {
   "/reload": undefined,
   "/restore": undefined,
   "/resume": "Choose session",
+  "/review": "Ask a fresh read-only reviewer",
   "/session": "Show session details",
   "/theme": "Choose dark, light or terminal",
   "/thinking": "Set thinking level",

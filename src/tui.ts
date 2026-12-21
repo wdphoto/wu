@@ -53,7 +53,7 @@ import { userShell } from "./user-shell.js";
 import { commandName } from "./commands.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact [instructions] · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact [instructions] · /review SCOPE · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
 const hotkeys =
   "Enter steer · Alt+Enter follow-up · Alt+Up edit queued prompts · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -518,7 +518,12 @@ async function edit(
 
   function busy() {
     const state = live(view);
-    return state.run || state.compactions?.length || hasQueuedWrite(view.docs["pi.inbox"]);
+    return (
+      state.run ||
+      state.compactions?.length ||
+      tools.some((row) => row.reviewing) ||
+      hasQueuedWrite(view.docs["pi.inbox"])
+    );
   }
   interface PickerEntry {
     key: string;
@@ -961,7 +966,9 @@ async function edit(
     clearStatus();
     const rest = text.slice(cmd.length).trim();
     const [arg, extra] =
-      cmd === "/model" || cmd === "/compact" ? [rest, undefined] : rest.split(/\s+/, 2);
+      cmd === "/model" || cmd === "/compact" || cmd === "/review"
+        ? [rest, undefined]
+        : rest.split(/\s+/, 2);
     const next = exitCommands.get(cmd);
     if (
       (extra && cmd !== "/mcp") ||
@@ -973,6 +980,7 @@ async function edit(
           "/dismiss",
           "/model",
           "/compact",
+          "/review",
           "/thinking",
           "/theme",
           "/mcp",
@@ -1155,6 +1163,8 @@ async function edit(
     } else if (cmd === "/compact") {
       if (session.recovery) throw Error("Resolve interrupted work first");
       note = await session.compact(arg);
+    } else if (cmd === "/review") {
+      note = (await session.review(rest)) ?? "";
     } else if (cmd === "/continue") {
       if (session.recovery) {
         const result = await session.resume();

@@ -224,7 +224,14 @@ test("preferences defaultTools +codemode enables the tool and prompt section fro
     )
     .map((tool) => tool.name)
     .sort();
-  assert.deepEqual(offered, ["bash", "codemode", "edit", "read", "write"]);
+  assert.deepEqual(offered, [
+    "bash",
+    "codemode",
+    "edit",
+    "read",
+    ...(process.platform === "darwin" ? ["review"] : []),
+    "write",
+  ]);
 });
 
 test("unknown defaultTools entries warn while valid deltas still apply", async (t) => {

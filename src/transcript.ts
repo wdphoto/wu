@@ -16,6 +16,7 @@ import {
   type TranscriptView,
 } from "@earendil-works/pi-durable";
 import { live, textOf, withdrawn } from "./session.js";
+import { ReviewEntry, reviewName, reviewStatus } from "./review.js";
 
 export const clean = (text: string) =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
@@ -461,8 +462,12 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
   row.failed = msg.isError;
   if (exit) addMeta(row, "exit " + exit);
   else if (!msg.isError && msg.toolName === "bash") addMeta(row, "exit 0");
+  else if (!msg.isError && msg.toolName === reviewName) addMeta(row, "Review complete");
   if (msg.isError) {
-    if (error?.code === "aborted" || error?.code === "interrupted")
+    if (row.name === reviewName && error?.code === "interrupted")
+      addMeta(row, "Review interrupted");
+    else if (row.name === reviewName && error?.code === "aborted") addMeta(row, "Review stopped");
+    else if (error?.code === "aborted" || error?.code === "interrupted")
       addMeta(row, error.code + ": check for partial effects");
     else {
       // Retained output may end with unrelated or untrusted text.
@@ -479,6 +484,7 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
     diagnostics.some(
       (d) =>
         d.code === "truncated" ||
+        d.code === "review_truncated" ||
         (msg.toolName === "codemode" && d.code === "nested_output_truncated"),
     ) || Boolean(fullOutput);
   if (truncated) addMeta(row, "truncated");
@@ -569,10 +575,16 @@ function editPath(path: string, agent: unknown) {
   return resolve(cwd, target);
 }
 
+function reviewRow(taskId: number, scope: string): ToolRow {
+  const preview = `review ${label(scope)}`;
+  return { kind: "tool", key: `review:${taskId}`, name: reviewName, preview, text: preview };
+}
+
 export function rows(view: TranscriptView) {
   const output: Row[] = [];
   const tools = new Map<string, { row: ToolRow; name: string; target: unknown }>();
   const notRunIds = new Set<string>();
+  const commands = new Map<number, ToolRow>();
   let compaction = "No compaction in loaded history.";
   let usage: { model: string; provider: string; tokens: number } | undefined;
   for (const item of view.items) {
@@ -594,6 +606,31 @@ export function rows(view: TranscriptView) {
         kind: "note",
         text: handoff ? "Context reset · handoff: " + clean(handoff) : "Context reset",
       });
+      continue;
+    }
+    if (ReviewEntry.is(item.entry)) {
+      const event = item.entry.data;
+      const { taskId, scope } = event;
+      const existing = commands.get(taskId);
+      const row = existing ?? reviewRow(taskId, scope);
+      if (!existing) output.push(row);
+      if (event.phase === "active") {
+        row.pending = true;
+        commands.set(taskId, row);
+        continue;
+      }
+      commands.delete(taskId);
+      delete row.pending;
+      const { result } = event;
+      if (result.kind === "findings") {
+        row.pages = pages(clean(result.text));
+        addMeta(row, "Review complete");
+        if (result.truncated) addMeta(row, "truncated");
+      } else {
+        row.failed = true;
+        row.pages = [];
+        addMeta(row, label(reviewStatus(result)));
+      }
       continue;
     }
     if (CompactionEntry.is(item.entry)) {
@@ -634,7 +671,9 @@ export function rows(view: TranscriptView) {
             ? part.arguments?.path
             : part.name === "bash"
               ? part.arguments?.command
-              : (part.arguments?.path ?? part.arguments?.query);
+              : part.name === reviewName
+                ? part.arguments?.scope
+                : (part.arguments?.path ?? part.arguments?.query);
           const code =
             part.name === "codemode" && typeof part.arguments?.code === "string"
               ? clean(part.arguments.code)

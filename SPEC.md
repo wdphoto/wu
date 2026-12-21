@@ -26,6 +26,8 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Interactive and print mode use the same session machinery. Given the same
   session, model and access mode, changing the view does not change tool authority
   or recovery rules. Interactive editor shortcuts are not print-mode commands.
+  `wu -p '/review SCOPE'` explicitly runs a review; other terminal slash commands
+  do not become print commands.
 - The terminal treats input as a slash command only when the first
   whitespace-delimited token exactly names a Wu command. Recognized commands
   still validate their arguments. Other leading-slash text (including absolute
@@ -48,10 +50,11 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   silently replay a potentially mutating call whose outcome is unknown. After a
   resumed run fails, show any withdrawn prompts without requiring another reopen
   and discard any of its summaries still waiting to be placed.
-- For terminal prompts, Enter steers while busy and Alt+Enter queues a follow-up.
+- During a terminal model turn, Enter steers and Alt+Enter queues a follow-up.
   Durable decides when to place each input; the terminal shows its inbox in
   order and labels steers and follow-ups separately. Alt+Enter does not run
-  slash or shell commands.
+  slash or shell commands. A standalone `/review` does not accept prompts or
+  manual compaction while it runs.
 - Alt+Up asks Durable to withdraw queued text inputs, not compaction writes or
   interrupted work awaiting recovery. Only successful withdrawals return to the
   editor, in queue order ahead of the current draft, without sending. Report
@@ -110,6 +113,33 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   provider's reading.
 
 ## Tools and integrations
+
+### Reviewer
+
+- `/review SCOPE` starts a foreground review only in an idle session. The model
+  may also call `review` as part of a turn and waits for its result. Neither
+  entry point can start a review in an inspect-only, interrupted, or read-only
+  session. Both require `read` to be enabled and confined project access to be
+  available. `review` is not callable by nested tools and cannot delegate.
+- One task-owned conversation in the same Durable Harness does the review. It
+  inherits the current model, thinking and guarded provider route, but starts
+  with only reviewer instructions and the supplied scope, not the parent
+  transcript. It has only the confined `read`, `find` and `grep` tools, no
+  shell, edits, MCP, codemode or other review calls. Scope is an instruction,
+  not a file allowlist. It reviews the visible working tree, not Git diffs or
+  staged content automatically.
+- The terminal shows progress and folds the committed findings into one review
+  row, without a child view. Print writes final findings inline to stdout and
+  review diagnostics to stderr. An explicit print review that cannot complete
+  exits nonzero; a failed model tool does not itself fail the parent turn.
+- Esc stops a live reviewer and discards paused work, as elsewhere. On
+  `/continue`, use committed final findings if present; otherwise settle the
+  review as “Review interrupted,” including a review still waiting to start in
+  a committed sequential tool round. Recovery never dispatches that review.
+  The parent can continue with the restored result or diagnostic and make new
+  calls in a later round.
+
+### Tool policy
 
 Direct and nested tool calls must respect the same access checks. Tool discovery
 is not authorization. Bound model-facing output, make truncation visible and

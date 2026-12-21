@@ -61,8 +61,10 @@ import {
   section,
   type AgentState,
   type LiveState,
+  type ConversationId,
   type ConversationView,
   type SubmissionId,
+  type TaskId,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
 import { resolveHttpProxyUrlForTarget } from "@earendil-works/pi-ai/utils/node-http-proxy";
@@ -87,6 +89,18 @@ import { defaultModel, modelRefText, modelShortText, refOf, shortName } from "./
 import type { ModelRef } from "./providers.js";
 import { OpenAIRenewalError } from "./pi-auth-lock.js";
 import { providerBearerToken } from "./pi-auth.js";
+import {
+  CommandReviewDoc,
+  lostReview,
+  reconcileCommandReview,
+  ReviewEntry,
+  reviewName,
+  reviewer,
+  reviewerReader,
+  reviewScope,
+  reviewStatus,
+  reviewUnavailable,
+} from "./review.js";
 
 export { defaultModel } from "./names.js";
 
@@ -1529,6 +1543,23 @@ async function openSessionAttempt(
   const selectedTools: readonly ToolName[] =
     autoCodemode && !baseTools.includes("codemode") ? [...baseTools, "codemode"] : baseTools;
   const extraAllowed = new Set<string>();
+  let rootId: ConversationId | undefined;
+  let recoveredReviewRound: TaskId | undefined;
+  const review = reviewer({
+    reader:
+      !readOnly && !projectState.inspectOnly && selectedTools.includes("read")
+        ? reviewerReader(cwd)
+        : undefined,
+    isRoot: (id) => id === rootId,
+    recoveredRound: () => recoveredReviewRound,
+    checkoutProblem,
+  });
+  if (review.child) {
+    registry.install(review.child);
+    extraAllowed.add(reviewName);
+  }
+  // Even when reviews are disabled, Durable must be able to settle old tasks.
+  registry.install(review.extension);
   let mcp: McpManager | undefined;
   let mcpToolSearchInstalled = false;
   let registeredMcpToolNames: string[] = [];
@@ -1816,14 +1847,21 @@ async function openSessionAttempt(
         {
           models: sessionModels,
           registry,
-          env: () =>
-            readOnly || projectState.inspectOnly
+          env: ({ conversationId }) =>
+            readOnly || projectState.inspectOnly || conversationId !== rootId
               ? undefined
               : new IdentityEnv({ cwd }, checkoutProblem, () => projectState.identity),
           readOnly: inspectOnly,
-          // Don't strand follow-ups behind a failed run. Their callers need an
-          // explicit failure so the terminal can return to idle.
-          settings: { afterFailedRun: "withdraw" },
+          settings: () => ({
+            // Confined tools are selected explicitly by the child, never by
+            // the root's defaults (which still follow live MCP registration).
+            extensions: registry
+              .snapshot()
+              .installed()
+              .filter(({ name }) => name !== review.child?.name),
+            // Don't strand follow-ups behind a failed run.
+            afterFailedRun: "withdraw",
+          }),
         },
         ctx,
       );
@@ -1852,6 +1890,7 @@ async function openSessionAttempt(
                 }
               : undefined,
           );
+      rootId = root.id;
 
       if (!inspectOnly) {
         const currentIdentity = await projectIdentity(cwd);
@@ -2073,10 +2112,21 @@ async function openSessionAttempt(
         syncMcpTools();
         mcp.start();
       }
+      async function reconcileReview() {
+        if (!inspectOnly && (await harness.snapshot(CommandReviewDoc, root.id, ctx))?.active)
+          await root.commit((tx) => reconcileCommandReview(tx, root.id), ctx);
+      }
+      await reconcileReview();
       await reconcilePendingPrompts();
       const watch = await root.watch(ctx);
 
-      const recovery = await inspectRecovery(harness, root, live(watch.value));
+      const interrupted = await harness.inspect(ctx);
+      const recoveredLive = live(watch.value);
+      // A committed sequential round has slots for calls without tasks yet.
+      // Remember the round's owner, not the task IDs that exist at open.
+      if (recoveredLive.tools?.some((slot) => slot.name === reviewName && slot.status !== "done"))
+        recoveredReviewRound = recoveredLive.run?.taskId;
+      const recovery = await inspectRecovery(harness, root, recoveredLive, interrupted);
 
       // Keep input and Escape in keyboard order. Serialize only admission, never
       // the model's reply: a follow-up must be able to queue during generation.
@@ -2333,7 +2383,11 @@ async function openSessionAttempt(
           );
       }
 
-      function admit<T>(action: (cancel: AdmissionCancel) => Promise<T>, continuing = false) {
+      function admit<T>(
+        action: (cancel: AdmissionCancel) => Promise<T>,
+        continuing = false,
+        before?: (cancel: AdmissionCancel) => Promise<void>,
+      ) {
         const ticket = generation;
         const cancelled = cancelGate.promise.then((): never => {
           throw new Cancelled();
@@ -2353,6 +2407,7 @@ async function openSessionAttempt(
           assertInspectable();
           if (continuing) recovery.canResume();
           else recovery.ready();
+          await before?.(cancel);
           await preflight(continuing, cancel);
           cancel.check();
           assertInspectable();
@@ -2507,14 +2562,15 @@ async function openSessionAttempt(
               assertInspectable();
             };
             const active = await harness.snapshot(LiveDoc, root.id, ctx);
+            const commandReview = await harness.snapshot(CommandReviewDoc, root.id, ctx);
             check();
             await recovery.resume(check);
-            settlingRecoveredRun = active?.run !== undefined;
+            settlingRecoveredRun = active?.run !== undefined || commandReview?.active !== undefined;
             return settlingRecoveredRun;
           }, true);
           if (!resumed) return;
           try {
-            // The original send and compact waiters died with the old process.
+            // The original send, review and compact waiters died with the old process.
             // A follow-up can start in the commit ending the recovered turn.
             // Wait for Durable's idle boundary, off the admission line so
             // Escape and busy inputs can still reach it.
@@ -2534,6 +2590,7 @@ async function openSessionAttempt(
                 }
               }
               await reconcilePendingPrompts();
+              await reconcileReview();
               if (discarded)
                 return "Discarded an unplaced compaction summary from a failed turn. Run /compact again.";
             });
@@ -2541,8 +2598,52 @@ async function openSessionAttempt(
             settlingRecoveredRun = false;
           }
         },
+        async review(scopeInput: string) {
+          const scope = reviewScope(scopeInput);
+          if (!review.child) throw Error(reviewUnavailable);
+          const id = await admit(
+            async (cancel) => {
+              const id = await root.commit(async (tx) => {
+                const doc = await tx.doc(CommandReviewDoc, root.id);
+                // The idle check and creation share Wu's admission line. With
+                // no Durable work to advance, nothing can start in between.
+                cancel.check();
+                assertInspectable();
+                const taskId = await tx.createTask(
+                  review.task,
+                  { source: "command", scope },
+                  {
+                    ownership: { kind: "conversation" },
+                    abandonOnRestart: true,
+                  },
+                );
+                doc.active = { taskId, scope };
+                await tx.appendEntry(ReviewEntry, root.id, {
+                  data: { taskId, scope, phase: "active" },
+                });
+                return taskId;
+              }, ctx);
+              admittedInput = true;
+              return id;
+            },
+            false,
+            async (cancel) => {
+              const inspection = await raced(harness.inspect(ctx), cancel);
+              if (settlingRecoveredRun || inspection.tasks.length || inspection.submissions.length)
+                throw Error("Review requires an idle session. Finish or stop active work first.");
+            },
+          );
+          // Never hold the keyboard admission line while the reviewer runs.
+          const { outcome } = (await harness.waitForTask(id, ctx)).state;
+          if (outcome.result?.kind === "findings") return;
+          if (outcome.result) return reviewStatus(outcome.result);
+          await ordered(reconcileReview);
+          throw Error(lostReview);
+        },
         async compact(instructions?: string) {
-          const id = await admit(() => {
+          const id = await admit(async () => {
+            if ((await harness.snapshot(CommandReviewDoc, root.id, ctx))?.active)
+              throw Error("Wait for the review to finish or stop it first.");
             if (settlingRecoveredRun)
               throw Error("Wait for recovered work to settle before compacting.");
             return root.compact(instructions?.trim() || undefined, ctx);
@@ -2606,6 +2707,7 @@ async function openSessionAttempt(
           return ordered(async () => {
             await recovery.abort();
             await reconcilePendingPrompts();
+            await reconcileReview();
           });
         },
         settings() {
@@ -2721,6 +2823,8 @@ async function openSessionAttempt(
               // line still allows steering and follow-ups during generation.
               if (settlingRecoveredRun && !(await tx.doc(LiveDoc, root.id)).run)
                 throw Error("Recovered work is still settling. Try sending again.");
+              if ((await tx.doc(CommandReviewDoc, root.id)).active)
+                throw Error("Wait for the review to finish or stop it first.");
               const id = await root.admit(tx, { type: "input", content, whenBusy });
               const doc = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
               const prompt: PendingPrompt = { seq: doc.nextSeq++, id, text: content };

@@ -9,6 +9,7 @@ import {
   type HarnessInspection,
   type LiveState,
 } from "@earendil-works/pi-durable";
+import { reviewName, reviewTaskName } from "./review.js";
 
 function objectValue(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -88,6 +89,10 @@ function describe({ tasks }: HarnessInspection, live: LiveState, cancelling: boo
     // During cancellation, "done" can mean the abort result committed
     // after a side effect. The execution checkpoint is then gone.
     if (slot.status === "done" && !cancelling) continue;
+    if (slot.name === reviewName) {
+      parts.add("read-only review");
+      continue;
+    }
     // In Durable 1.10 the displayed slot can still say pending after a file
     // changed. Only the task's call checkpoint precedes execution intent.
     const task = tasks.find(({ record }) => record.id === slot.taskId);
@@ -101,13 +106,18 @@ function describe({ tasks }: HarnessInspection, live: LiveState, cancelling: boo
     const name = ["read", "write", "edit", "bash"].includes(slot.name) ? slot.name : "tool";
     parts.add(unstarted ? name + " not started" : name + " may have partially run; check files");
   }
+  if (tasks.some(({ record }) => record.kind === reviewTaskName)) parts.add("read-only review");
   if (!parts.size && live.run) parts.add(live.tools ? "tool round" : "model response");
   if (live.compactions?.length) parts.add("compaction");
   return [...parts].join(" · ") || "unfinished tasks";
 }
 
-export async function inspectRecovery(harness: Harness, root: Conversation, live: LiveState) {
-  const snapshot = await harness.inspect(ctx);
+export async function inspectRecovery(
+  harness: Harness,
+  root: Conversation,
+  live: LiveState,
+  snapshot: HarnessInspection,
+) {
   const { tasks, submissions } = snapshot;
   let pending = tasks.length > 0 || submissions.length > 0;
   let cancelling = tasks.some(({ record }) => record.abortRequested && !record.abortReason);

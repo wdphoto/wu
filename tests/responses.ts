@@ -63,8 +63,19 @@ globalThis.fetch = async (_url, init) => {
         const data = JSON.stringify({ type, output_index: 0, ...fields });
         controller.enqueue(Buffer.from(`event: ${type}\ndata: ${data}\n\n`));
       }
-      const step = process.env.DOGFOOD ? walkthrough[next++] : "Hello";
-      if (!step) throw Error("Unexpected extra provider request");
+      const review = process.env.REVIEW_PRINT;
+      const script =
+        review === "command" || review === "failed-command"
+          ? [review === "command" ? "CLI finding: validate the count." : ""]
+          : review === "tool" || review === "failed"
+            ? [
+                { name: "review", arguments: { scope: "Check the count." } },
+                review === "tool" ? "CLI finding: validate the count." : "",
+                "Parent continuation.",
+              ]
+            : undefined;
+      const step = script ? script[next++] : process.env.DOGFOOD ? walkthrough[next++] : "Hello";
+      if (step === undefined) throw Error("Unexpected extra provider request");
       if (typeof step !== "string") {
         const tool = {
           type: "function_call",

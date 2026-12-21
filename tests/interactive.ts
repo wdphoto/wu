@@ -38,6 +38,23 @@ fake.setResponses([
 
 if (process.env.METER_TEST)
   fake.setResponses([reply("Streaming. " + "live ".repeat(50) + "Finished.")]);
+if (process.env.REVIEW_TEST) {
+  fake.setResponses([
+    async () => {
+      const release = once(process, "SIGUSR2");
+      process.stderr.write("[review ready]");
+      await release;
+      return reply("Count can be negative.");
+    },
+    async (_, options) => {
+      assert.ok(options?.signal);
+      const cancelled = once(options.signal, "abort");
+      process.stderr.write("[second review ready]");
+      await cancelled;
+      return reply("Discarded review finding.");
+    },
+  ]);
+}
 if (process.env.QUEUE_TEST) {
   fake.setResponses([
     async () => {

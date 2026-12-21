@@ -82,6 +82,11 @@ test("terminal recovery and print share confirmed work and compacted context on 
     tty.write("/quit\r");
     await expect("[cooked]");
   });
+  // The PTY launched in this checkout. Give the print session the same
+  // kernel-confined tool availability, not the test runner's launch cwd.
+  const previous = process.cwd();
+  process.chdir(cwd);
+  t.after(() => process.chdir(previous));
   fake.setResponses([
     ({ messages }) => {
       assert.equal(messages.at(-1)?.content, "continue from print");
