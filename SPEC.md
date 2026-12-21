@@ -79,6 +79,8 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   Opening a group of successful reads or shell commands reveals numbered calls
   before their output. Paging alone does not break a group. Long single-line
   shell headings wrap the command before showing status and paging hints.
+  Tabs in a displayed heading use width-safe spaces without changing the stored
+  command.
 - Repeated confirmed shell commands share a growing count across thinking and
   visible exceptions within a stretch of a turn. A prompt, assistant prose,
   a history gap or a context/recovery marker separates stretches. Failures,

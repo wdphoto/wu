@@ -25,7 +25,7 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 - Ctrl+R inspects tool groups, calls and inline page controls without replacing the draft. Open results can also be paged by clicking Earlier page or Latest page.
 - Sent prompts now wrap under a literal `>` gutter distinct from assistant quotes.
 
-- Clicking a tool, `/fold N` and `/more N` now affect one result instead of its entire tool type. Adjacent successful reads and successful shell results, including paged output, group into summaries that open to numbered calls with output folded. Repeated shell work shares one growing count across thinking and visible exceptions; Ctrl+T shows the thinking text. Long single-line shell commands wrap instead of clipping. Failures, edits and writes stay visible.
+- Clicking a tool, `/fold N` and `/more N` now affect one result instead of its entire tool type. Adjacent successful reads and successful shell results, including paged output, group into summaries that open to numbered calls with output folded. Repeated shell work shares one growing count across thinking and visible exceptions; Ctrl+T shows the thinking text. Long single-line shell commands wrap instead of clipping, displaying tabs as width-safe spaces without changing the stored command. Failures, edits and writes stay visible.
 
 - Live tool rows lead with the command number when known and use solid color instead of a second square. The footer shows observed turn time separately from each command’s elapsed time when space permits.
 

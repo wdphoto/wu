@@ -1406,7 +1406,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       const progress = row.pending && row.name === reviewName ? "Reviewing · Esc to stop" : "";
       const meta = [row.meta, progress, duration, more].filter(Boolean).join("  ");
       // Live previews stay compact. Disclosed commands need the original, not the capped preview.
-      const command = row.command && !/[\n\t]/.test(row.command) ? row.command : undefined;
+      const command =
+        row.command && !/[\r\n]/.test(row.command)
+          ? row.command.replaceAll("\t", "   ")
+          : undefined;
       const heading = new ToolHeading(
         index + "  ",
         command ? "bash " + command : row.preview,

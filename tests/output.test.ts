@@ -143,6 +143,15 @@ test("/more acknowledges the selected page without leaving the latest answer", a
     tty.onData((chunk) => {
       segment += chunk;
     });
+    tty.write("\x12\r");
+    await expect("1  bash cat build.log");
+    await expect("2  bash true;");
+    await expect("retry.log");
+    await expect("exit 0");
+    assert.doesNotMatch(segment, /retry\.log-1/);
+    tty.write("\x1b");
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    segment = "";
     tty.write("/more 2\r");
     await expect("Retry succeeded.");
     await expect("2 · page 1/2 · bash");
