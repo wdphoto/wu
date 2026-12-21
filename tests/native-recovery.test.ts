@@ -7,7 +7,7 @@ import { Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
-import { ConversationTranscript } from "@earendil-works/pi-durable";
+import { ConversationTranscript, Harness } from "@earendil-works/pi-durable";
 import { print } from "../dist/print.js";
 import { type CodingSession, hasQueuedWrite, live, withdrawn } from "../dist/session.js";
 import { snapshotSqlite } from "../dist/storage.js";
@@ -17,14 +17,17 @@ import { runTerminal } from "./terminal.ts";
 
 const interactive = join(import.meta.dirname, "interactive.ts");
 
-async function copiedSession(t: TestContext, extraInput?: string) {
+const currentProducer = join(import.meta.dirname, "native-recovery-fixture.ts");
+
+// An archived Wu build can run the same recipe for cross-version evidence.
+// The regular offline suite never needs a Git checkout or npm.
+async function copiedSession(
+  t: TestContext,
+  extraInput?: string,
+  producer = process.env.WU_TEST_RECOVERY_PRODUCER ?? currentProducer,
+) {
   const cwd = await workspace(t);
   const source = join(cwd, "original.sqlite");
-  // A separate archived Wu build can run the same recipe for cross-version
-  // evidence. The regular offline suite never needs a Git checkout or npm.
-  const producer =
-    process.env.WU_TEST_RECOVERY_PRODUCER ??
-    join(import.meta.dirname, "native-recovery-fixture.ts");
   const crashed = spawnSync(
     process.execPath,
     [producer, cwd, source, ...(extraInput ? [extraInput] : [])],
@@ -184,6 +187,69 @@ test("recovery records an old queued input when the recovered follow-up fails", 
   }
   await verifyOriginal();
 });
+
+for (const reason of ["interrupted", "restart_limit"] as const) {
+  test(`Wu reconciles a copied run ending with ${reason} without a provider request`, {
+    timeout: 8000,
+  }, async (t) => {
+    const { open, fake, verifyOriginal } = await copiedSession(t, undefined, currentProducer);
+    // Select native cutoffs on the consumer so a single committed crash can
+    // exercise each failure. Do not change Wu's shipped retry/restart policy.
+    const openHarness = Harness.open;
+    t.mock.method(Harness, "open", async (...args: Parameters<typeof openHarness>) => {
+      const [storage, options, context] = args;
+      const settings = options.settings;
+      return openHarness(
+        storage,
+        {
+          ...options,
+          settings: () => ({
+            ...(typeof settings === "function" ? settings() : settings),
+            ...(reason === "interrupted" ? { retry: { enabled: false } } : { restartLimit: 1 }),
+          }),
+        },
+        context,
+      );
+    });
+    let requests = 0;
+    fake.setResponses([
+      () => {
+        requests++;
+        return reply("Unexpected request after cutoff.");
+      },
+    ]);
+    const session = await open();
+    try {
+      assert.match(session.recovery ?? "", /2 queued/);
+      assert.match((await session.resume()) ?? "", /Discarded an unplaced compaction summary/);
+      const view = await currentView(session);
+      assert.equal(live(view).runFailure?.reason, reason);
+      assert.deepEqual(
+        withdrawn(view).map(({ seq, reason }) => [seq, reason]),
+        [[4, "run_failed"]],
+      );
+      assert.equal(hasQueuedWrite(view.docs["pi.inbox"]), false);
+      assert.equal(requests, 0);
+    } finally {
+      await session.close();
+    }
+    const reopened = await open();
+    try {
+      assert.equal(reopened.recovery, undefined, "settled failure is not paused work");
+      const view = await currentView(reopened);
+      assert.equal(live(view).runFailure?.reason, reason);
+      assert.deepEqual(
+        withdrawn(view).map(({ seq }) => seq),
+        [4],
+      );
+      assert.equal(hasQueuedWrite(view.docs["pi.inbox"]), false);
+      assert.equal(requests, 0);
+    } finally {
+      await reopened.close();
+    }
+    await verifyOriginal();
+  });
+}
 
 test("a copied interrupted store reconciles queued work after resumed generation fails", {
   timeout: 9000,
