@@ -27,7 +27,9 @@ Ctrl+P and Ctrl+N browse recent prompts in this conversation. Move past the newe
 
 An explicit `--model` overrides a saved model only for the initial idle `-c` or `-r`; interactive `/resume` opens a saved session without rewriting its pin, and `/new` still uses the launch model as its seed. `WU_MODEL` seeds new sessions only. Saved sessions keep exact model refs and are never rewritten to later alias generations.
 
-Auth is read read-only from Pi; Wu never writes Pi configuration. Stale or expired logins are renewed in Pi. OpenAI uses Pi OAuth unless you explicitly set `WU_AUTH=api-key` with `OPENAI_API_KEY`; it never falls back silently. Switching providers while idle sends retained conversation context to the new provider on the next request.
+Pi owns provider logins. Wu can renew an existing OpenAI OAuth login in place under Pi's lock, even with `--read-only`; it never adds, removes or switches a login or writes other Pi configuration. If the lock is busy, retry. If renewal keeps failing, use `/login openai` in Pi. If Wu says rotation may not have been saved, check the login in Pi before retrying. Renew other logins in Pi.
+
+OpenAI uses Pi OAuth unless you explicitly set `WU_AUTH=api-key` with `OPENAI_API_KEY`. Key mode skips the Pi OpenAI entry; other providers can still read their own entries. Wu never falls back silently. Switching providers while idle sends retained conversation context to the new provider on the next request.
 
 Trusted static user-level `models.json` entries add compatible endpoints. They support `openai-completions`, `openai-responses`, `anthropic-messages` and `google-generative-ai`, need an `apiKey` or authorization header, and accept `$VAR` or `${VAR}` credential references. `!command`, project-relative `PI_CODING_AGENT_DIR`, and project config are rejected. Compatible models need at least an 8k context window for tool use and compaction. Example:
 

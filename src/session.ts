@@ -83,6 +83,8 @@ import { projectIdentity, projectIdentitySync } from "./project-identity.js";
 import { IdentityEnv } from "./identity-env.js";
 import { defaultModel, modelRefText, modelShortText, refOf, shortName } from "./names.js";
 import type { ModelRef } from "./providers.js";
+import { OpenAIRenewalError } from "./pi-auth-lock.js";
+import { providerBearerToken } from "./pi-auth.js";
 
 export { defaultModel } from "./names.js";
 
@@ -830,11 +832,18 @@ async function routeDestination(
   return model.baseUrl ?? "";
 }
 
-async function currentRouteFingerprint(models: Models, model: Model<Api>, requireVerified = false) {
+async function currentRouteFingerprint(
+  models: Models,
+  model: Model<Api>,
+  requireVerified = false,
+  signal?: AbortSignal,
+) {
   let auth: AuthResult | undefined;
   try {
-    auth = await models.getAuth(model);
-  } catch {
+    auth = await models.getAuth(model, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof OpenAIRenewalError) throw error;
     throw Error(ROUTE_UNAVAILABLE);
   }
   if (!auth) throw Error(ROUTE_UNAVAILABLE);
@@ -1016,8 +1025,8 @@ export function guardedModels(
         ...(options?.env === undefined ? {} : { env: options.env }),
         ...(options?.signal === undefined ? {} : { signal: options.signal }),
       });
-    } catch {
-      return { failure: ROUTE_UNAVAILABLE };
+    } catch (error) {
+      return { failure: error instanceof OpenAIRenewalError ? error.message : ROUTE_UNAVAILABLE };
     }
     if (!resolution) return { failure: ROUTE_UNAVAILABLE };
     const auth = resolution.auth;
@@ -1400,7 +1409,7 @@ export async function openSession(
   cwd: string,
   models: Models,
   model?: { provider: string; modelId: string },
-  authorize?: (model?: Model<Api> | ModelRef) => Promise<void>,
+  authorize?: (model?: Model<Api> | ModelRef, signal?: AbortSignal) => Promise<void>,
   reader?: ProjectReader,
   options: OpenSessionOptions = {},
 ) {
@@ -1434,7 +1443,7 @@ async function openSessionAttempt(
   cwd: string,
   models: Models,
   model?: { provider: string; modelId: string },
-  authorize?: (model?: Model<Api> | ModelRef) => Promise<void>,
+  authorize?: (model?: Model<Api> | ModelRef, signal?: AbortSignal) => Promise<void>,
   reader?: ProjectReader,
   options: OpenSessionOptions = {},
 ) {
@@ -2053,22 +2062,7 @@ async function openSessionAttempt(
           ...(options.mcpStartupWaitMs === undefined
             ? {}
             : { startupWaitMs: options.mcpStartupWaitMs }),
-          providerToken: async (provider) => {
-            try {
-              const result = await models.getAuth(provider);
-              if (typeof result?.auth.apiKey === "string" && result.auth.apiKey)
-                return result.auth.apiKey;
-              const headers = result?.auth.headers ?? {};
-              for (const [name, value] of Object.entries(headers)) {
-                if (name.toLowerCase() !== "authorization" || typeof value !== "string") continue;
-                const match = /^Bearer\s+(\S+)$/i.exec(value);
-                if (match?.[1]) return match[1];
-              }
-            } catch {
-              return undefined;
-            }
-            return undefined;
-          },
+          providerToken: (provider) => providerBearerToken(models, provider),
         });
         mcp.subscribe(syncMcpTools);
         syncMcpTools();
@@ -2084,10 +2078,14 @@ async function openSessionAttempt(
       let tail = Promise.resolve();
       let generation = 0;
       let cancelGate = Promise.withResolvers<void>();
+      let admissionAbort = new AbortController();
+      let closing = false;
       function invalidatePending() {
         generation++;
         cancelGate.resolve();
+        admissionAbort.abort(new Cancelled());
         cancelGate = Promise.withResolvers<void>();
+        admissionAbort = new AbortController();
       }
       function ordered<T>(action: () => Promise<T>) {
         const result = tail.then(action);
@@ -2198,7 +2196,7 @@ async function openSessionAttempt(
       async function ensureRoute(selected: Model<Api>, cancel?: AdmissionCancel) {
         const ref = refOf(selected);
         const { fingerprint, verified } = await raced(
-          currentRouteFingerprint(models, selected),
+          currentRouteFingerprint(models, selected, false, cancel?.signal),
           cancel,
         );
         cancel?.check();
@@ -2220,6 +2218,7 @@ async function openSessionAttempt(
       }
 
       type AdmissionCancel = {
+        signal: AbortSignal;
         check(): void;
         race<T>(promise: Promise<T>): Promise<T>;
       };
@@ -2240,7 +2239,7 @@ async function openSessionAttempt(
         cancel?: AdmissionCancel,
       ) {
         if (!authorize) return;
-        const call = Promise.resolve().then(() => authorize(arg));
+        const call = Promise.resolve().then(() => authorize(arg, cancel?.signal));
         // A cancelled admission may leave the callback running; its late
         // rejection must not become unhandled.
         call.catch(() => {});
@@ -2271,9 +2270,12 @@ async function openSessionAttempt(
           if (selected) {
             let result: { fingerprint: string; verified: boolean };
             try {
-              result = await raced(currentRouteFingerprint(models, selected, true), cancel);
+              result = await raced(
+                currentRouteFingerprint(models, selected, true, cancel?.signal),
+                cancel,
+              );
             } catch (error) {
-              if (error instanceof Error && error.message.startsWith("aborted")) throw error;
+              if (error instanceof Cancelled || error instanceof OpenAIRenewalError) throw error;
               if (error instanceof Error && error.message === ROUTE_UNVERIFIED_PENDING) throw error;
               throw Error(continuing ? ROUTE_CHANGED_PENDING : ROUTE_CHANGED_ACTIVE);
             }
@@ -2332,8 +2334,9 @@ async function openSessionAttempt(
         });
         cancelled.catch(() => {});
         const cancel: AdmissionCancel = {
+          signal: admissionAbort.signal,
           check() {
-            if (ticket !== generation) throw new Cancelled();
+            if (closing || ticket !== generation) throw new Cancelled();
           },
           race(promise) {
             return Promise.race([promise, cancelled]);
@@ -2673,6 +2676,8 @@ async function openSessionAttempt(
           throw Error([result.reason, result.detail].filter(Boolean).join(": "));
         },
         async close() {
+          closing = true;
+          invalidatePending();
           try {
             await watch.stop();
           } finally {

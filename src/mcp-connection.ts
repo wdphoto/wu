@@ -82,10 +82,22 @@ export function createDefaultMcpTransport(
 ): McpTransport {
   const { config, name } = entry;
   if ("url" in config) {
+    const fetch = globalThis.fetch;
     return new StreamableHttpTransport({
       url: config.url,
       headers: resolveMcpHeaders(config.headers, name),
       ...(authProvider ? { authProvider } : {}),
+      ...(authProviderName(config) === "openai"
+        ? {
+            fetch: (input, init) =>
+              // Pi skips its auth callback for session teardown. Let the
+              // server expire that session rather than send a cached bearer
+              // or start a token refresh during shutdown.
+              init?.method === "DELETE"
+                ? Promise.resolve(new Response(null, { status: 204 }))
+                : fetch(input, init),
+          }
+        : {}),
     });
   }
   return new StdioTransport({
@@ -148,7 +160,17 @@ export class McpServerConnection {
     } else if (this.providerName) {
       const provider = this.providerName;
       this.authProvider = {
-        token: async () => options.providerToken?.(provider),
+        token: async () => {
+          const bearer = await options.providerToken?.(provider);
+          // This is the dispatch boundary for both CLI and session callers,
+          // including when provider setup failed or no resolver was installed.
+          if (
+            provider === "openai" &&
+            (typeof bearer !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(bearer))
+          )
+            throw Error(signInRequiredMessage(this.entry));
+          return bearer;
+        },
         onUnauthorized: async () => {
           throw new Error(signInRequiredMessage(this.entry));
         },

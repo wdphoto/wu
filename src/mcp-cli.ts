@@ -14,6 +14,7 @@ import {
 import { McpManager } from "./mcp.js";
 import { McpOAuthCredentialStore, signInMcpServer } from "./mcp-oauth.js";
 import { mcpAuthPath } from "./mcp-config.js";
+import { providerBearerToken } from "./pi-auth.js";
 
 const HELP = `Usage:
   wu mcp add <server> [options] -- <command> [args...]
@@ -237,23 +238,6 @@ function addServerConfig(args: string[]): string {
   return `${replaced ? "Replaced" : "Added"} MCP server "${name}" in ${path}.`;
 }
 
-async function providerToken(provider: string): Promise<string | undefined> {
-  try {
-    const { openProviders } = await import("./providers.js");
-    const runtime = await openProviders();
-    const result = await runtime.models.getAuth(provider);
-    if (typeof result?.auth.apiKey === "string" && result.auth.apiKey) return result.auth.apiKey;
-    for (const [name, value] of Object.entries(result?.auth.headers ?? {})) {
-      if (name.toLowerCase() !== "authorization" || typeof value !== "string") continue;
-      const match = /^Bearer\s+(\S+)$/i.exec(value);
-      if (match?.[1]) return match[1];
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 function openExternal(url: URL) {
   const command = process.platform === "darwin" ? "open" : "xdg-open";
   try {
@@ -306,6 +290,32 @@ export async function runMcpCommand(
   const cwd = options.cwd ?? process.cwd();
   const command = args[0];
   const rest = args.slice(1);
+  const lifetime = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, lifetime.signal])
+    : lifetime.signal;
+  let runtime: Promise<import("./providers.js").ProviderRuntime> | undefined;
+  async function providerToken(provider: string) {
+    signal.throwIfAborted();
+    runtime ??= import("./providers.js").then(({ openProviders }) => openProviders());
+    const active = await runtime.catch(() => undefined);
+    signal.throwIfAborted();
+    if (active) return providerBearerToken(active.models, provider, signal);
+    return undefined;
+  }
+  async function withManager<T>(manager: McpManager, work: () => Promise<T>) {
+    const stop = () => {
+      void manager.close().catch(() => {});
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await work();
+    } finally {
+      signal.removeEventListener("abort", stop);
+      await manager.close();
+    }
+  }
   try {
     if (!command || command === "--help" || command === "-h") {
       print(HELP);
@@ -327,9 +337,10 @@ export async function runMcpCommand(
       if (positional.length) throw new CliError("Use: wu mcp list [--json]");
       const loaded = loadMcpConfig();
       const manager = new McpManager({ cwd, loaded, providerToken });
-      try {
+      return await withManager(manager, async () => {
         manager.start();
         await manager.waitForAll();
+        signal.throwIfAborted();
         const statuses = manager.status();
         print(
           json
@@ -339,9 +350,7 @@ export async function runMcpCommand(
         const failed =
           manager.errors.length > 0 || statuses.some((s) => s.enabled && s.state !== "connected");
         return failed ? 1 : 0;
-      } finally {
-        await manager.close();
-      }
+      });
     }
     if (command === "login") {
       const name = serverName(positional, "login <server> [--timeout <seconds>]");
@@ -404,8 +413,9 @@ export async function runMcpCommand(
       const name = serverName(positional, "reconnect <server> [--json]");
       const loaded = loadMcpConfig();
       const manager = new McpManager({ cwd, loaded, providerToken });
-      try {
+      return await withManager(manager, async () => {
         await manager.reconnect(name);
+        signal.throwIfAborted();
         const status = manager.status();
         print(
           json
@@ -414,14 +424,16 @@ export async function runMcpCommand(
         );
         const target = status.find((item) => item.name === name);
         return target?.state === "connected" ? 0 : 1;
-      } finally {
-        await manager.close();
-      }
+      });
     }
     throw new CliError(`Unknown mcp command "${command}". Use "wu mcp --help".`);
   } catch (err) {
-    error(clean(err instanceof Error ? err.message : String(err)));
+    if (!signal.aborted) error(clean(err instanceof Error ? err.message : String(err)));
     return 1;
+  } finally {
+    lifetime.abort();
+    const providers = await runtime?.catch(() => undefined);
+    await providers?.settleCredentialWrites();
   }
 }
 

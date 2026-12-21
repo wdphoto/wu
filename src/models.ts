@@ -1,5 +1,4 @@
-/** Pi owns its login. Wu reads it read-only through the shared provider
- * registry; there is no separate provider registry in this module. */
+/** Pi owns logins; Wu uses the shared provider registry. */
 export { piLogin } from "./pi-auth.js";
 export { openProviders, openProvidersSync } from "./providers.js";
 import { openProvidersSync } from "./providers.js";

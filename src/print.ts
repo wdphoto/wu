@@ -128,7 +128,9 @@ export async function print(
   session: CodingSession,
   prompt: string,
   out: Writable = process.stdout,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   session.ready();
   const abortFailed = Promise.withResolvers<never>();
   let failure: Error | undefined;
@@ -190,14 +192,16 @@ export async function print(
   };
   out.on("error", failOutput);
   out.on("close", closed);
-  process.once("SIGINT", interrupt);
+  if (signal) signal.addEventListener("abort", interrupt, { once: true });
+  else process.once("SIGINT", interrupt);
   try {
     await stream(session, prompt, abortFailed.promise, fail, write);
   } catch (err) {
     if (!failure) throw err;
   } finally {
     await cancellation;
-    process.off("SIGINT", interrupt);
+    if (signal) signal.removeEventListener("abort", interrupt);
+    else process.off("SIGINT", interrupt);
     out.off("close", closed);
     out.off("error", failOutput);
   }

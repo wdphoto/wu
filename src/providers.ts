@@ -1,4 +1,4 @@
-/** Build Wu's model collection from Pi's read-only credentials, the pinned
+/** Build Wu's model collection from Pi credentials, the pinned
  * pi-ai built-in providers, a scoped Radius refresh, and one explicitly
  * trusted static user-level models.json subset for compatible endpoints. */
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -29,7 +29,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import { token, readOnlyPiAuth, type MatchPlanLogins } from "./pi-auth.js";
+import { piLogin, token, type MatchPlanLogins } from "./pi-auth.js";
 
 export interface ModelRef {
   provider: string;
@@ -71,7 +71,8 @@ export interface AuthInfo {
 export interface ProviderRuntime {
   matchesPlanLogins: MatchPlanLogins;
   models: MutableModels;
-  authorize(model?: Model<Api> | ModelRef | string): Promise<void>;
+  authorize(model?: Model<Api> | ModelRef | string, signal?: AbortSignal): Promise<void>;
+  settleCredentialWrites(): Promise<void>;
   authInfo(model?: Model<Api> | ModelRef | string): Promise<AuthInfo>;
   authRoute: string;
   refresh(options?: CatalogRefreshOptions): Promise<CatalogRefreshResult>;
@@ -176,7 +177,7 @@ function buildRuntime(options: {
   refreshTimeoutMs: number;
 }): ProviderRuntime {
   const keyMode = options.lookup("WU_AUTH") === "api-key";
-  const auth = readOnlyPiAuth(
+  const auth = piLogin(
     join(options.agentDir, "auth.json"),
     keyMode ? { skip: (providerId) => providerId === "openai" } : {},
   );
@@ -334,7 +335,7 @@ function buildRuntime(options: {
     return Error(`Run /login ${providerId} in Pi or configure credentials for ${name}.`);
   }
 
-  async function authorize(model?: Model<Api> | ModelRef | string) {
+  async function authorize(model?: Model<Api> | ModelRef | string, signal?: AbortSignal) {
     let providerId = "openai";
     let authModel: Model<Api> | string = "openai";
     if (typeof model === "string") {
@@ -351,7 +352,9 @@ function buildRuntime(options: {
       authModel = model;
     }
     async function currentAuth() {
-      return typeof authModel === "string" ? models.getAuth(authModel) : models.getAuth(authModel);
+      return typeof authModel === "string"
+        ? models.getAuth(authModel, { signal })
+        : models.getAuth(authModel, { signal });
     }
     if (providerId === "openai" && keyMode) {
       if (!token(options.lookup("OPENAI_API_KEY")))
@@ -503,6 +506,7 @@ function buildRuntime(options: {
     authorize,
     authInfo,
     matchesPlanLogins: auth.matchesPlanLogins,
+    settleCredentialWrites: auth.settleCredentialWrites,
     authRoute: keyMode ? "API key" : "Pi OAuth",
     refresh,
     status,

@@ -10,6 +10,15 @@ import { guardedModels } from "../dist/session.js";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { openTestSession as openSession, fixture, workspace } from "./fixtures.ts";
+import {
+  checkRefresh,
+  expiredOpenAI,
+  openaiRef,
+  rotatedAccess,
+  rotatedRefresh,
+  rotation,
+  tokenUrl,
+} from "./openai-oauth-fixture.ts";
 
 const realFetch = globalThis.fetch;
 
@@ -157,7 +166,7 @@ test("stale OAuth for another provider fails closed without using an environment
   assert.equal(stored?.type, "api_key");
 });
 
-test("read-only auth preserves extra OAuth fields and refuses mutations", async (t) => {
+test("non-OpenAI auth preserves extra OAuth fields and refuses mutations", async (t) => {
   const dir = await workspace(t);
   const path = join(dir, "auth.json");
   const raw = JSON.stringify({
@@ -1315,4 +1324,51 @@ test("guarded failed streams omit raw upstream errors from forwarded partials", 
   }
   assert.equal(errorMessage, "Provider request failed.");
   assert.doesNotMatch(JSON.stringify(partials), /partial-error-sentinel/);
+});
+
+test("authorize renews expired OpenAI OAuth through pi-ai without falling back to a key", async (t) => {
+  const dir = await workspace(t);
+  const path = join(dir, "auth.json");
+  const old = JSON.stringify({
+    openai: expiredOpenAI,
+    deepseek: { type: "api_key", key: "fixture-peer" },
+  });
+  await writeFile(path, old);
+  let reject = true;
+  let calls = 0;
+  stubFetch(t, async (url, init) => {
+    assert.equal(url, tokenUrl);
+    checkRefresh(init);
+    calls++;
+    return reject ? new Response("invalid_grant with sentinel-body", { status: 400 }) : rotation();
+  });
+  const runtime = await openProviders({ agentDir: dir, env: { OPENAI_API_KEY: "sk-unused" } });
+  await assert.rejects(runtime.authorize(openaiRef), {
+    message: /^OpenAI login renewal failed\.[^.]+\.$/,
+  });
+  assert.equal(await readFile(path, "utf8"), old);
+  reject = false;
+  await runtime.authorize(openaiRef);
+  assert.equal((await runtime.models.getAuth("openai"))?.auth.apiKey, rotatedAccess);
+  assert.equal((await runtime.models.getAuth("deepseek"))?.auth.apiKey, "fixture-peer");
+  const saved = await piLogin(path).read("openai");
+  assert.ok(saved?.type === "oauth" && saved.expires > Date.now());
+  assert.deepEqual(saved, {
+    ...expiredOpenAI,
+    access: rotatedAccess,
+    refresh: rotatedRefresh,
+    expires: saved.expires,
+    scopes: ["chatgpt.tokens.use.direct"],
+  });
+  assert.equal(calls, 2);
+  const key = await openProviders({
+    agentDir: dir,
+    env: { OPENAI_API_KEY: "sk-fixture", WU_AUTH: "api-key" },
+  });
+  await writeFile(path, old);
+  await key.authorize(openaiRef);
+  assert.equal((await key.models.getAuth("openai"))?.auth.apiKey, "sk-fixture");
+  assert.equal((await key.models.getAuth("deepseek"))?.auth.apiKey, "fixture-peer");
+  assert.equal(await readFile(path, "utf8"), old);
+  assert.equal(calls, 2);
 });

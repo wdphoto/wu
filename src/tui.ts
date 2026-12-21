@@ -76,6 +76,7 @@ export type InteractiveOptions = {
   matchesPlanLogins?: MatchPlanLogins;
   clipboard?: (text: string) => Promise<void>;
   reloaded?: boolean;
+  signal?: AbortSignal;
 };
 
 export async function interactive(
@@ -93,21 +94,32 @@ export async function interactive(
     process.exitCode = signal === "SIGINT" ? 130 : signal === "SIGHUP" ? 129 : 143;
     exit.resolve("quit");
   }
-  process.on("SIGHUP", shutdown);
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  const signal = options.signal;
+  const stop = () => {
+    shuttingDown = true;
+    exit.resolve("quit");
+  };
+  if (signal) signal.addEventListener("abort", stop, { once: true });
+  else {
+    process.on("SIGHUP", shutdown);
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  }
   try {
     let next: Exit;
     try {
-      next = await edit(session, exit, authInfo, options);
+      next = signal?.aborted ? "quit" : await edit(session, exit, authInfo, options);
     } finally {
       await session.close();
     }
     return shuttingDown ? "quit" : next;
   } finally {
-    process.off("SIGHUP", shutdown);
-    process.off("SIGINT", shutdown);
-    process.off("SIGTERM", shutdown);
+    if (signal) signal.removeEventListener("abort", stop);
+    else {
+      process.off("SIGHUP", shutdown);
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+    }
   }
 }
 

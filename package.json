@@ -27,7 +27,8 @@
     "@earendil-works/pi-durable": "1.10.0",
     "@earendil-works/pi-mcp": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
-    "@smithy/core": "3.42.1"
+    "@smithy/core": "3.42.1",
+    "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

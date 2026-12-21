@@ -1,11 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { openProviders } from "../dist/providers.js";
 import { openTestSession as openSession, childEnv, workspace } from "./fixtures.ts";
+import { barrier } from "./gates.ts";
+import {
+  answer,
+  checkRefresh,
+  expiredOpenAI,
+  freshOpenAI,
+  openaiRef,
+  rotatedAccess,
+  rotation,
+  tokenUrl,
+  urlOf,
+} from "./openai-oauth-fixture.ts";
 
 const realFetch = globalThis.fetch;
 
@@ -595,5 +607,165 @@ test("an idle conversation does not silently switch auth routes on the next prom
     assert.equal(requests, 0);
   } finally {
     await session.close();
+  }
+});
+
+for (const interrupted of [false, true]) {
+  test(`same-route OpenAI renewal ${interrupted ? "resumes interrupted work" : "preserves an idle pin"}`, async (t) => {
+    const cwd = await workspace(t);
+    const path = join(cwd, "auth.json");
+    const file = join(cwd, "oauth.sqlite");
+    await writeFile(path, JSON.stringify({ openai: freshOpenAI }));
+    let refreshes = 0;
+    const used: (string | null)[] = [];
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (urlOf(input) === tokenUrl) {
+          refreshes++;
+          checkRefresh(init);
+          return rotation();
+        }
+        assert.equal(urlOf(input), "https://api.openai.com/v1/responses");
+        used.push(new Headers(init?.headers).get("authorization"));
+        return answer("Same route");
+      },
+    );
+    const runtime = await openProviders({ agentDir: cwd, env: { OPENAI_API_KEY: "sk-never" } });
+    if (interrupted) {
+      const crashed = spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, "route-crash.ts"), cwd, file, "openai"],
+        {
+          cwd,
+          env: childEnv(cwd),
+          encoding: "utf8",
+          timeout: 6000,
+        },
+      );
+      assert.ifError(crashed.error);
+      assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
+    }
+    const session = await openSession(
+      file,
+      cwd,
+      runtime.models,
+      interrupted ? undefined : openaiRef,
+      runtime.authorize,
+    );
+    try {
+      if (!interrupted) assert.equal(await session.send("first"), "Same route");
+      await writeFile(path, JSON.stringify({ openai: expiredOpenAI }));
+      if (interrupted) {
+        assert.match(session.recovery ?? "", /Interrupted work/);
+        await session.resume();
+        await session.root.waitForIdle(ctx);
+      } else assert.equal(await session.send("second"), "Same route");
+      assert.equal(refreshes, 1);
+      assert.deepEqual(
+        used,
+        interrupted
+          ? [`Bearer ${rotatedAccess}`]
+          : [`Bearer ${freshOpenAI.access}`, `Bearer ${rotatedAccess}`],
+      );
+    } finally {
+      await session.close();
+      await runtime.settleCredentialWrites();
+    }
+  });
+}
+
+test("OpenAI refresh refusal or cancellation never dispatches inference", async (t) => {
+  const cwd = await workspace(t);
+  const path = join(cwd, "auth.json");
+  const before = JSON.stringify({ openai: expiredOpenAI });
+  await writeFile(path, before);
+  const refresh = barrier();
+  let count = 0;
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0]) => {
+    if (urlOf(input) !== tokenUrl) {
+      requests++;
+      return answer("Unexpected request");
+    }
+    if (++count === 1) return new Response("secret invalid_grant", { status: 400 });
+    await refresh.pause();
+    return rotation();
+  });
+  const runtime = await openProviders({ agentDir: cwd, env: { OPENAI_API_KEY: "sk-never" } });
+  const session = await openSession(
+    join(cwd, "abort.sqlite"),
+    cwd,
+    runtime.models,
+    openaiRef,
+    runtime.authorize,
+  );
+  try {
+    await assert.rejects(session.send("refused"), {
+      message: /^OpenAI login renewal failed\.[^.]+\.$/,
+    });
+    assert.equal(await readFile(path, "utf8"), before);
+    const sending = assert.rejects(session.send("abort before inference"), /aborted/);
+    await refresh.started;
+    await session.abort();
+    await sending;
+    assert.equal(requests, 0);
+    refresh.release();
+  } finally {
+    refresh.release();
+    await session.close();
+    await runtime.settleCredentialWrites();
+  }
+  assert.match(await readFile(path, "utf8"), /new-access-sentinel/);
+  assert.equal(requests, 0);
+});
+
+test("a tool round can renew OpenAI OAuth and continue on the active route", async (t) => {
+  const cwd = await workspace(t);
+  const path = join(cwd, "auth.json");
+  await writeFile(path, JSON.stringify({ openai: freshOpenAI }));
+  const requests: (string | null)[] = [];
+  let refreshes = 0;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (urlOf(input) === tokenUrl) {
+        refreshes++;
+        return rotation();
+      }
+      assert.equal(urlOf(input), "https://api.openai.com/v1/responses");
+      requests.push(new Headers(init?.headers).get("authorization"));
+      if (requests.length !== 1) return answer("Active route kept");
+      await writeFile(path, JSON.stringify({ openai: expiredOpenAI }));
+      const tool = { type: "function_call", id: "fc_same", call_id: "call_same", name: "bash" };
+      const event = (type: string, fields: object) =>
+        streamChunk({ type, output_index: 0, ...fields });
+      return new Response(
+        event("response.output_item.added", { item: { ...tool, arguments: "" } }) +
+          event("response.output_item.done", {
+            item: { ...tool, arguments: JSON.stringify({ command: "printf offline" }) },
+          }) +
+          event("response.completed", { response: { status: "completed", output: [] } }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+  );
+  const runtime = await openProviders({ agentDir: cwd, env: {} });
+  const session = await openSession(
+    join(cwd, "active.sqlite"),
+    cwd,
+    runtime.models,
+    openaiRef,
+    runtime.authorize,
+  );
+  try {
+    assert.equal(await session.send("Make a tool call"), "Active route kept");
+    assert.deepEqual(requests, [`Bearer ${freshOpenAI.access}`, `Bearer ${rotatedAccess}`]);
+    assert.equal(refreshes, 1);
+  } finally {
+    await session.close();
+    await runtime.settleCredentialWrites();
   }
 });

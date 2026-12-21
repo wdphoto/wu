@@ -3,6 +3,7 @@ import { openTestSession as openSession } from "./fixtures.ts";
 // with the original route pin.
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { openProviders } from "../dist/providers.js";
+import { openaiRef } from "./openai-oauth-fixture.ts";
 
 const [cwd, file, mode] = process.argv.slice(2);
 if (!cwd || !file) throw Error("Expected cwd and session file");
@@ -15,7 +16,7 @@ const session = await openSession(
   file,
   cwd,
   runtime.models,
-  { provider: "local", modelId: "model" },
+  mode === "openai" ? openaiRef : { provider: "local", modelId: "model" },
   (model) => runtime.authorize(model),
 );
 if (mode === "old") {

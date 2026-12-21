@@ -76,10 +76,17 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Resolve aliases to exact provider/model IDs. New defaults must not silently
   repin saved sessions. Reject unsupported thinking levels before dispatch.
   Switching providers can send retained context to the new provider.
-- Read Pi provider credentials without modifying Pi configuration. Do not
-  silently change authentication or billing routes. A configured login is not
-  proof of model access. Report unavailable quota as unavailable, not as zero
-  or a previous provider's reading.
+- Pi owns provider logins. Wu may renew only an existing Pi OpenAI OAuth
+  credential when resolving auth, in place under Pi's lock, without creating
+  the file or changing other logins or Pi configuration. Graceful shutdown
+  and reload wait for an in-flight rotation to settle. Project `--read-only`
+  does not disable renewal. `WU_AUTH=api-key` bypasses the Pi OpenAI entry
+  and does not renew it; other providers can still read their own entries.
+  Never silently switch account, authentication or billing routes. Lock
+  contention can be retried; distinguish a rejected renewal from a rotation
+  that may not have been saved. A configured login is not proof of model
+  access. Report unavailable quota as unavailable, not as zero or a previous
+  provider's reading.
 
 ## Tools and integrations
 
@@ -94,6 +101,9 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
   `$WU_HOME/mcp-auth.json` (`$WU_HOME` defaults to `~/.wu`). It does not inherit
   Pi or project MCP configuration. Read-only and inspect-only sessions do not
   connect to servers. Configuration is trusted: it can launch local commands.
+  An MCP server configured to use OpenAI provider auth is not contacted if
+  Wu cannot resolve its bearer token. Wu lets these HTTP sessions expire on
+  the server rather than sending a teardown request with a cached bearer.
 - Use `pi-mcp` for the client, stdio and Streamable HTTP, shared validation,
   naming, OAuth primitives and model-content conversion. Use Durable's tool
   registry, codemode and tool search. Pi's coding-agent extension requires a

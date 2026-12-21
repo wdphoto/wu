@@ -857,3 +857,71 @@ test("MCP CLI accepts escaped dash-leading server names without consuming comman
   assert.equal(removed.status, 0, removed.stderr);
   assert.deepEqual(loadMcpConfig(join(cwd, "mcp.json")).servers, []);
 });
+
+for (const mode of ["discovery", "tool call", "normal close", "other provider"] as const) {
+  test(`MCP cached teardown respects provider auth (${mode})`, async (t) => {
+    const cwd = await workspace(t);
+    const provider = mode === "other provider" ? "radius" : "openai";
+    const endpoint = "https://mcp.invalid/mcp";
+    const config = await writeConfig(cwd, { fixture: { url: endpoint, auth: { provider } } });
+    let signedIn = true;
+    const rpc: string[] = [];
+    const deletes: (string | null)[] = [];
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        assert.equal(String(input), endpoint);
+        const headers = new Headers(init?.headers);
+        if (init?.method === "DELETE") {
+          deletes.push(headers.get("authorization"));
+          return new Response(null, { status: 204 });
+        }
+        if (init?.method === "GET") return new Response(null, { status: 405 });
+        assert.equal(init?.method, "POST");
+        assert.equal(headers.get("authorization"), "Bearer provider-fixture");
+        assert.equal(typeof init?.body, "string");
+        const body: unknown = JSON.parse(String(init?.body));
+        assert.ok(record(body) && typeof body.method === "string");
+        rpc.push(body.method);
+        if (body.method === "initialize") {
+          if (mode === "discovery") signedIn = false;
+          return Response.json(httpRpc(body), {
+            headers: { "Mcp-Session-Id": "stateful-fixture" },
+          });
+        }
+        if (!Object.hasOwn(body, "id")) return new Response(null, { status: 202 });
+        return Response.json(httpRpc(body));
+      },
+    );
+    const manager = new McpManager({
+      cwd,
+      loaded: loadMcpConfig(config),
+      authPath: join(cwd, "mcp-auth.json"),
+      providerToken: async () => (signedIn ? "provider-fixture" : undefined),
+    });
+    try {
+      manager.start();
+      await manager.waitForAll();
+      const connection = manager.connection("fixture");
+      assert.ok(connection);
+      assert.equal(rpc[0], "initialize");
+      if (mode === "discovery") {
+        assert.equal(connection.state, "needs-auth");
+        assert.deepEqual(rpc, ["initialize"]);
+      } else {
+        assert.equal(connection.state, "connected");
+        assert.ok(rpc.includes("tools/list"));
+        if (mode === "tool call") {
+          signedIn = false;
+          await assert.rejects(connection.callTool("echo", {}, {}), /requires sign-in/);
+          assert.equal(connection.state, "needs-auth");
+          assert.ok(!rpc.includes("tools/call"));
+        }
+      }
+    } finally {
+      await manager.close();
+    }
+    assert.deepEqual(deletes, provider === "openai" ? [] : ["Bearer provider-fixture"]);
+  });
+}

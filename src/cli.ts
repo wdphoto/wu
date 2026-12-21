@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import manifest from "../package.json" with { type: "json" };
-import { openProviders, type ModelRef } from "./providers.js";
+import { openProviders, type ModelRef, type ProviderRuntime } from "./providers.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { latest, project, type SessionSummary } from "./storage.js";
 import { defaultModelChoice, modelRefText, refOf, resolveModel } from "./names.js";
@@ -33,10 +33,10 @@ const help = `wu ${manifest.version} — a local Durable coding agent
 Use only in trusted projects. The agent can run shell commands and edit files
 with your account's permissions. In Wu, type /help for controls.`;
 
-async function main() {
+async function main(signal: AbortSignal, trackProviders: (providers: ProviderRuntime) => void) {
   const rawArgs = process.argv.slice(2);
   if (rawArgs[0] === "mcp") {
-    process.exitCode = await runMcpCommand(rawArgs.slice(1));
+    process.exitCode = await runMcpCommand(rawArgs.slice(1), { signal });
     return;
   }
   const { values } = parseArgs({
@@ -82,11 +82,14 @@ async function main() {
   const readOnly = values["read-only"];
   const reader = readOnly ? projectReader(cwd) : undefined;
   const providers = await openProviders();
+  trackProviders(providers);
+  signal.throwIfAborted();
   const { models, authorize } = providers;
   // Radius is the only provider with a dynamic catalog. Its refresh is scoped
   // to that provider, honors timeout/abort, and never blocks another provider
   // on failure. Static catalogs are unchanged.
-  await providers.refresh();
+  await providers.refresh({ signal });
+  signal.throwIfAborted();
   const radiusNotice = (await providers.authInfo("radius")).catalogNote;
   const loadedPreferences = loadPreferences();
   const preparedPreferences = preparePreferences(
@@ -121,6 +124,7 @@ async function main() {
       : undefined;
 
   while (mode !== "quit") {
+    signal.throwIfAborted();
     const history = await project(cwd, readOnly);
     let target: string | SessionSummary;
     let targetFile: string;
@@ -176,7 +180,7 @@ async function main() {
             );
           }
           if (!visible.length) console.log("No matches. Try /text or / to reset.");
-          const choice = (await picker.question("Session (Enter to exit): ")).trim();
+          const choice = (await picker.question("Session (Enter to exit): ", { signal })).trim();
           if (!choice) return;
           if (choice.startsWith("/")) {
             const query = choice.slice(1).trim().toLowerCase();
@@ -243,11 +247,21 @@ async function main() {
       ...(override ? { override } : {}),
       ...(expectedFileForOpen ? { expectedFile: expectedFileForOpen } : {}),
     };
-    const session = await openSession(target, cwd, models, model, authorize, reader, openOptions);
+    signal.throwIfAborted();
+    const session = await openSession(
+      target,
+      cwd,
+      models,
+      model,
+      (model, admission) =>
+        authorize(model, admission ? AbortSignal.any([signal, admission]) : signal),
+      reader,
+      openOptions,
+    );
     if (values.print) {
       try {
         if (session.notice) console.error("wu: " + clean(session.notice));
-        await print(session, values.print);
+        await print(session, values.print, stdout, signal);
       } catch (err) {
         // A consumer such as head closed stdout. Match shell SIGPIPE status.
         if (!(err instanceof Error && "code" in err && err.code === "EPIPE")) throw err;
@@ -260,9 +274,12 @@ async function main() {
     const next = await interactive(session, (ref) => providers.authInfo(ref), {
       reloaded,
       matchesPlanLogins: providers.matchesPlanLogins,
+      signal,
     });
     reloaded = false;
     if (next === "reload") {
+      await providers.settleCredentialWrites();
+      signal.throwIfAborted();
       const env = { ...process.env };
       delete env.WU_RELOAD_SESSION;
       delete env.WU_RELOAD_FRESH;
@@ -297,13 +314,38 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  // The session has closed. A full stdout pipe can keep Node alive even
-  // after destroy(), so don't wait for a reader after an explicit interrupt.
+const stop = new AbortController();
+let providers: ProviderRuntime | undefined;
+let signalStatus: number | undefined;
+const signals = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
+function shutdown(signal: keyof typeof signals) {
+  if (stop.signal.aborted) return;
+  signalStatus = signals[signal];
+  stop.abort();
+  // Close renewal admission even if startup or a background auth producer
+  // hasn't entered modify yet. Hold the signal handlers through cleanup.
+  void providers?.settleCredentialWrites();
+}
+const watched = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
+for (const signal of watched) process.on(signal, shutdown);
+let interrupted = false;
+try {
+  await main(stop.signal, (runtime) => {
+    providers = runtime;
+  });
+} catch (err) {
   if (err instanceof PrintInterrupted) {
+    interrupted = true;
     if ("cause" in err) console.error("wu:", err.message);
-    process.exit(130);
+  } else if (!stop.signal.aborted) {
+    console.error("wu:", clean(err instanceof Error ? err.message : String(err)));
+    process.exitCode = 1;
   }
-  console.error("wu:", clean(err.message ?? String(err)));
-  process.exitCode = 1;
-});
+} finally {
+  await providers?.settleCredentialWrites();
+  for (const signal of watched) process.off(signal, shutdown);
+}
+if (signalStatus !== undefined) process.exitCode = signalStatus;
+// A full stdout pipe can hold Node open after destroy(). Only exit forcibly
+// after closing the session and waiting for every in-flight renewal.
+if (interrupted) process.exit(signalStatus ?? 130);

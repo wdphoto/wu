@@ -7,6 +7,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { openProviders } from "../dist/providers.js";
 import { loadPlanUsage } from "../dist/plan-usage.js";
 import { cli, workspace } from "./fixtures.ts";
+import { expiredOpenAI, rotation, tokenUrl, urlOf } from "./openai-oauth-fixture.ts";
 import { codexToken, nativeToken } from "./provider-usage-fixture.ts";
 import { runTerminal } from "./terminal.ts";
 
@@ -299,4 +300,45 @@ test("a native login change during final companion lookup cannot publish stale q
     ),
     /login changed/,
   );
+});
+
+test("quota uses the just-renewed OpenAI login, then fails closed if renewal fails", async (t) => {
+  const cwd = await workspace(t);
+  await setup(cwd);
+  const path = join(cwd, "auth.json");
+  const old = JSON.stringify({ openai: expiredOpenAI, "openai-codex": oauth(codexToken) });
+  await writeFile(path, old);
+  let refreshes = 0;
+  let quota = 0;
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0]) => {
+    assert.equal(urlOf(input), tokenUrl);
+    return ++refreshes === 1
+      ? rotation(nativeToken)
+      : new Response("secret invalid_grant", { status: 400 });
+  });
+  const { models, matchesPlanLogins } = await openProviders({ agentDir: cwd, env: {} });
+  const model = models.getModel("openai", "gpt-6-sol");
+  assert.ok(model);
+  const load = () =>
+    loadPlanUsage(
+      model,
+      models,
+      new AbortController().signal,
+      async (url, init) => {
+        quota++;
+        assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${codexToken}`);
+        return String(url).endsWith("/apps")
+          ? Response.json({ items: [{ id: "wu-test-registration" }] })
+          : Response.json({
+              rate_limit: { primary_window: { limit_window_seconds: 18000, used_percent: 25 } },
+            });
+      },
+      matchesPlanLogins,
+    );
+  assert.match((await load()).details(Date.now()), /25% used/);
+  assert.equal(quota, 2);
+  await writeFile(path, old);
+  await assert.rejects(load(), { message: /^Quota check failed/ });
+  assert.equal(quota, 2);
+  assert.equal(refreshes, 2);
 });
