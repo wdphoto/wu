@@ -47,6 +47,7 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import {
   AgentDoc,
   AssistantEntry,
+  CompactionEntry,
   createRegistry,
   defineDoc,
   defineEntry,
@@ -2084,6 +2085,7 @@ async function openSessionAttempt(
       let cancelGate = Promise.withResolvers<void>();
       let admissionAbort = new AbortController();
       let closing = false;
+      let settlingRecoveredRun = false;
       function invalidatePending() {
         generation++;
         cancelGate.resolve();
@@ -2498,19 +2500,53 @@ async function openSessionAttempt(
             }, ctx);
             return cleared;
           }),
-        resume: () =>
-          admit(async (cancel) => {
+        async resume() {
+          const resumed = await admit(async (cancel) => {
             const check = () => {
               cancel.check();
-              const problem = checkoutProblem();
-              if (problem) throw Error(problem);
+              assertInspectable();
             };
+            const active = await harness.snapshot(LiveDoc, root.id, ctx);
             check();
             await recovery.resume(check);
-            check();
-          }, true),
+            settlingRecoveredRun = active?.run !== undefined;
+            return settlingRecoveredRun;
+          }, true);
+          if (!resumed) return;
+          try {
+            // The original send and compact waiters died with the old process.
+            // A follow-up can start in the commit ending the recovered turn.
+            // Wait for Durable's idle boundary, off the admission line so
+            // Escape and busy inputs can still reach it.
+            await root.waitForIdle(ctx);
+            return await ordered(async () => {
+              if (closing) throw new Cancelled();
+              assertInspectable();
+              const settled = await harness.snapshot(LiveDoc, root.id, ctx);
+              let discarded = false;
+              if (settled?.runFailure && !settled.run) {
+                const inbox = await harness.snapshot(InboxDoc, root.id, ctx);
+                for (const item of inbox?.items ?? []) {
+                  if (item.mode !== "write" || item.entry.kind !== CompactionEntry.kind) continue;
+                  assertInspectable();
+                  if ((await harness.abortSubmission(item.id, ctx, root.id)) === "aborted")
+                    discarded = true;
+                }
+              }
+              await reconcilePendingPrompts();
+              if (discarded)
+                return "Discarded an unplaced compaction summary from a failed turn. Run /compact again.";
+            });
+          } finally {
+            settlingRecoveredRun = false;
+          }
+        },
         async compact(instructions?: string) {
-          const id = await admit(() => root.compact(instructions?.trim() || undefined, ctx));
+          const id = await admit(() => {
+            if (settlingRecoveredRun)
+              throw Error("Wait for recovered work to settle before compacting.");
+            return root.compact(instructions?.trim() || undefined, ctx);
+          });
           // Neither wait belongs on the admission queue: Escape must still reach Durable.
           const { outcome } = (await harness.waitForTask(id, ctx)).state;
           if (outcome.status === "aborted") throw Error("Compaction aborted");
@@ -2536,10 +2572,14 @@ async function openSessionAttempt(
           ]);
           if (outcomePromise.kind === "idle") {
             if (outcomePromise.status.status === "queued") {
-              await harness.abortSubmission(submissionId, ctx);
-              throw Error(
-                "Compaction summary was not placed because the active turn failed; run /compact again.",
-              );
+              const result = await harness.abortSubmission(submissionId, ctx, root.id);
+              if (result === "aborted")
+                throw Error(
+                  "Compaction summary was not placed because the active turn failed; run /compact again.",
+                );
+              if (result === "not_found") throw Error("Missing compaction write");
+              // A new boundary can place the write after the idle snapshot.
+              // The submission receipt, not the older snapshot, is final.
             }
             if (outcomePromise.status.status === "unanswered")
               throw Error("Compaction not placed: " + outcomePromise.status.reason);
@@ -2676,6 +2716,11 @@ async function openSessionAttempt(
         ) {
           const prompt = await admit(async () => {
             const accepted = await root.commit(async (tx) => {
+              // Don't let an idle admission place a failed recovered run's
+              // summary before its waiter can clean up. Checking on Durable's
+              // line still allows steering and follow-ups during generation.
+              if (settlingRecoveredRun && !(await tx.doc(LiveDoc, root.id)).run)
+                throw Error("Recovered work is still settling. Try sending again.");
               const id = await root.admit(tx, { type: "input", content, whenBusy });
               const doc = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
               const prompt: PendingPrompt = { seq: doc.nextSeq++, id, text: content };

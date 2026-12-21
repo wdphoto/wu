@@ -45,7 +45,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   never silence or estimated token speed. The terminal does not start polls.
 - Reload and resume reopen the selected session. Pending work is not a new user
   prompt. Recovery must distinguish completed effects from uncertain ones. Never
-  silently replay a potentially mutating call whose outcome is unknown.
+  silently replay a potentially mutating call whose outcome is unknown. After a
+  resumed run fails, show any withdrawn prompts without requiring another reopen
+  and discard any of its summaries still waiting to be placed.
 - For terminal prompts, Enter steers while busy and Alt+Enter queues a follow-up.
   Durable decides when to place each input; the terminal shows its inbox in
   order and labels steers and follow-ups separately. Alt+Enter does not run
@@ -61,7 +63,8 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   nonempty draft. On narrow terminals, prioritize the numbered recovery commands
   over preview text.
 - `/compact [instructions]` uses Durable's manual compaction task. Pass trimmed
-  instructions when supplied; otherwise use the default summary prompt.
+  instructions when supplied; otherwise use the default summary prompt. Wait
+  for a resumed run to settle before starting another manual compaction.
 - Ctrl+R inspects tool groups, calls and page controls in the transcript.
   Up and Down move the pointer, Enter activates it and Esc returns to the
   unchanged draft. Open paged results also offer a clickable page control.

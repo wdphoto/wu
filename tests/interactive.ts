@@ -340,8 +340,23 @@ if (process.env.GATE_CLOSE) {
     process.stderr.write("[closed]");
   };
 }
-if (session.recovery)
-  fake.setResponses([reply("Finished the command."), reply("Follow-up answered.")]);
+if (session.recovery) {
+  if (process.env.COPIED_RECOVERY_TEST === "complete") {
+    fake.setResponses([
+      ({ messages }) => {
+        assert.equal(messages.filter(({ role }) => role === "toolResult").length, 1);
+        return reply("Recovered original answer.");
+      },
+      ({ messages }) => {
+        assert.equal(messages.at(-1)?.content, "queued before reopen");
+        assert.match(JSON.stringify(messages), /Recovered compaction memo/);
+        return reply("Recovered follow-up answer.");
+      },
+    ]);
+  } else if (process.env.COPIED_RECOVERY_TEST !== "abort") {
+    fake.setResponses([reply("Finished the command."), reply("Follow-up answered.")]);
+  }
+}
 try {
   const options = process.env.CLIPBOARD_OUT
     ? {

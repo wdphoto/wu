@@ -315,6 +315,62 @@ test("a failed turn resolves a queued compaction summary without leaving it stuc
   }
 });
 
+test("compaction reports placement if a new admission wins the withdrawal race", {
+  timeout: 8000,
+}, async (t) => {
+  const { fake, open } = await fixture(t);
+  const turn = barrier();
+  const withdraw = barrier();
+  const queued = Promise.withResolvers<void>();
+  const openHarness = Harness.open;
+  t.mock.method(Harness, "open", async (...args: Parameters<typeof openHarness>) => {
+    const harness = await openHarness(...args);
+    const abortSubmission = harness.abortSubmission.bind(harness);
+    harness.abortSubmission = async (...args) => {
+      await withdraw.pause();
+      return abortSubmission(...args);
+    };
+    return harness;
+  });
+  fake.setResponses([
+    reply("one"),
+    reply("two"),
+    async () => {
+      await turn.pause();
+      return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+    },
+    reply("racing memo"),
+    ({ messages }) => {
+      assert.match(JSON.stringify(messages), /racing memo/);
+      return reply("new answer");
+    },
+  ]);
+  const session = await open();
+  session.watch.start(async (event) => {
+    if (event.kind === "value" && hasQueuedWrite(event.value.docs["pi.inbox"])) queued.resolve();
+  });
+  try {
+    await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
+    await session.send("first");
+    await session.send("second");
+    const failed = assert.rejects(session.send("third"), /model_error|permanent/);
+    await turn.started;
+    const compact = session.compact();
+    void compact.catch(() => {});
+    await queued.promise;
+    turn.release();
+    await failed;
+    await withdraw.started;
+    assert.equal(await session.send("after failure"), "new answer");
+    withdraw.release();
+    assert.equal(await compact, "Compacted");
+  } finally {
+    turn.release();
+    withdraw.release();
+    await session.close();
+  }
+});
+
 test("recovery discards a queued-only summary explicitly instead of clearing silently", {
   timeout: 8000,
 }, async (t) => {

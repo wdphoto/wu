@@ -1156,8 +1156,10 @@ async function edit(
       if (session.recovery) throw Error("Resolve interrupted work first");
       note = await session.compact(arg);
     } else if (cmd === "/continue") {
-      if (session.recovery) await session.resume();
-      else note = help;
+      if (session.recovery) {
+        const result = await session.resume();
+        if (result) note = result;
+      } else note = help;
     }
   }
 

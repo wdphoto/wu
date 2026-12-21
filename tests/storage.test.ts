@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, link, mkdir, rename, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  link,
+  mkdir,
+  readFile,
+  rename,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -196,22 +206,49 @@ test("even an identical copy cannot replace a picked file", async (t) => {
   });
 });
 
-test("an unsupported schema is not mistaken for an empty conversation", async (t) => {
-  const cwd = await workspace(t);
-  await withHome(cwd, async () => {
-    const history = await project(cwd);
-    await conversation(cwd, history.fresh(), "older");
-    const file = history.fresh();
-    await conversation(cwd, file, "newer prompt");
-    const db = new DatabaseSync(file);
-    try {
-      db.exec("UPDATE durable_schema SET version = version + 1");
-    } finally {
-      db.close();
-    }
-    assert.throws(() => latest(history.sessions), /wu -r/);
+for (const mismatch of [-1, 1] as const) {
+  test(`a schema version ${mismatch < 0 ? "below" : "above"} Wu's supported version is refused without rewriting history`, async (t) => {
+    const cwd = await workspace(t);
+    await withHome(cwd, async () => {
+      const history = await project(cwd);
+      const older = history.fresh();
+      await conversation(cwd, older, "older");
+      const file = history.fresh();
+      await conversation(cwd, file, "newer prompt");
+      const db = new DatabaseSync(file);
+      try {
+        // Synthetic version mismatch, not a historical layout or migration.
+        db.prepare("UPDATE durable_schema SET version = version + ?").run(mismatch);
+      } finally {
+        db.close();
+      }
+      const original = await readFile(file);
+      const other = await readFile(older);
+      assert.throws(() => latest(history.sessions), /wu -r/);
+      await assert.rejects(fauxSession(cwd, file).open(), /Unsupported Durable schema/);
+      const print = runCli(cwd, ["-c", "-p", "must not fall back to another session"]);
+      assert.equal(print.status, 1);
+      assert.equal(print.stdout, "");
+      assert.match(print.stderr, /Cannot determine the latest session/);
+      const position = history.inspectable.findIndex((item) => item.file === file) + 1;
+      assert.ok(position > 0);
+      await runTerminal(
+        cwd,
+        cli,
+        env,
+        async (tty, expect) => {
+          await expect("[unavailable]");
+          tty.write(`${position}\r`);
+          await expect("Session unavailable or changed");
+        },
+        ["-r"],
+        1,
+      );
+      assert.deepEqual(await readFile(file), original);
+      assert.deepEqual(await readFile(older), other);
+    });
   });
-});
+}
 
 test("a title left before admission is not a conversation", async (t) => {
   const cwd = await workspace(t);
