@@ -1,6 +1,6 @@
 /** Build Wu's model collection from Pi credentials, the pinned
  * pi-ai built-in providers, a scoped Radius refresh, and one explicitly
- * trusted static user-level models.json subset for compatible endpoints. */
+ * trusted user-level models.json subset for compatible endpoints and context windows. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type {
   AnthropicMessagesCompat,
+  AnyModel,
   Api,
   ApiKeyAuth,
   AuthContext,
@@ -27,7 +28,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { createModels, createProvider, isModelType } from "@earendil-works/pi-ai/models";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { piLogin, token, type MatchPlanLogins } from "./pi-auth.js";
 
@@ -169,10 +170,32 @@ function radiusCatalogNote(issue: "timeout" | "failed") {
   );
 }
 
+function withContextWindows(provider: Provider, definition: unknown): Provider {
+  if (!record(definition) || !record(definition.modelOverrides)) return provider;
+  const overrides = definition.modelOverrides;
+  function apply<T extends AnyModel>(model: T): T {
+    if (!isModelType(model, "chat")) return model;
+    const entry = overrides[model.id];
+    const contextWindow = record(entry) ? entry.contextWindow : undefined;
+    return typeof contextWindow === "number" &&
+      Number.isSafeInteger(contextWindow) &&
+      contextWindow > 0
+      ? { ...model, contextWindow }
+      : model;
+  }
+  // Project the current catalogs without replacing Pi's refresh or credential filters.
+  return {
+    ...provider,
+    getModels: () => provider.getModels().map(apply),
+    getAllModels: () => (provider.getAllModels?.() ?? provider.getModels()).map(apply),
+  };
+}
+
 function buildRuntime(options: {
   agentDir: string;
   lookup: (name: string) => string | undefined;
   env?: Record<string, string | undefined>;
+  modelDefinitions?: Record<string, unknown>;
   customProviders: Provider[];
   refreshTimeoutMs: number;
 }): ProviderRuntime {
@@ -201,6 +224,9 @@ function buildRuntime(options: {
       )
       .digest("hex");
   }
+  function setBuiltin(provider: Provider) {
+    models.setProvider(withContextWindows(provider, options.modelDefinitions?.[provider.id]));
+  }
   for (const provider of builtinProviders()) {
     if (provider.id === "radius") {
       const original = provider;
@@ -208,7 +234,7 @@ function buildRuntime(options: {
       const oauth = original.auth.oauth;
       const getAllModels = original.getAllModels;
       const refreshModels = original.refreshModels;
-      models.setProvider({
+      setBuiltin({
         ...original,
         getModels: () =>
           original.getModels().filter(usableCatalogModel).map(cleanCatalogAuthHeaders),
@@ -300,12 +326,12 @@ function buildRuntime(options: {
       continue;
     }
     if (provider.id !== "openai") {
-      models.setProvider(provider);
+      setBuiltin(provider);
       continue;
     }
     // Keep OpenAI's route explicit: Pi OAuth normally, or an exported key only
     // when WU_AUTH=api-key was requested. Never silently fall back between them.
-    models.setProvider({
+    setBuiltin({
       ...provider,
       auth: keyMode
         ? provider.auth.apiKey
@@ -518,14 +544,13 @@ export async function openProviders(options: ProviderOptions = {}): Promise<Prov
   const lookup = envLookupFor(options.env);
   const agentDir = options.agentDir ?? agentDirFor(lookup);
   const builtinIds = new Set(builtinProviders().map((provider) => provider.id));
-  const customProviders = await loadStaticProviders(join(agentDir, "models.json"), {
-    builtinIds,
-    lookup,
-  });
+  const modelDefinitions = await loadModelDefinitions(join(agentDir, "models.json"));
+  const customProviders = parseStaticProviders(modelDefinitions, { builtinIds, lookup });
   return buildRuntime({
     agentDir,
     lookup,
     ...(options.env === undefined ? {} : { env: options.env }),
+    modelDefinitions,
     customProviders,
     refreshTimeoutMs: options.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS,
   });
@@ -1141,18 +1166,12 @@ function parseModel(
   return model;
 }
 
-async function loadStaticProviders(
-  path: string,
-  context: {
-    builtinIds: ReadonlySet<string>;
-    lookup: (name: string) => string | undefined;
-  },
-): Promise<Provider[]> {
+async function loadModelDefinitions(path: string): Promise<Record<string, unknown>> {
   let content: string;
   try {
     content = await readFile(path, "utf8");
   } catch (err) {
-    if (record(err) && err.code === "ENOENT") return [];
+    if (record(err) && err.code === "ENOENT") return {};
     throw Error("Cannot read Pi models.json. Check the file in Pi.");
   }
   let parsed: unknown;
@@ -1162,18 +1181,27 @@ async function loadStaticProviders(
     throw Error("Invalid Pi models.json. Fix the file and retry Wu.");
   }
   if (!record(parsed)) throw Error("Invalid Pi models.json. Expected an object.");
-  if (!("providers" in parsed) || parsed.providers === undefined) return [];
+  if (!("providers" in parsed) || parsed.providers === undefined) return {};
   if (!record(parsed.providers)) throw Error("Invalid Pi models.json providers.");
+  return parsed.providers;
+}
+
+function parseStaticProviders(
+  definitions: Record<string, unknown>,
+  context: {
+    builtinIds: ReadonlySet<string>;
+    lookup: (name: string) => string | undefined;
+  },
+): Provider[] {
   const providers: Provider[] = [];
-  for (const [providerId, raw] of Object.entries(parsed.providers)) {
-    // Never inherit overrides or additions to built-in providers.
+  for (const [providerId, raw] of Object.entries(definitions)) {
+    // Built-in definitions are only consulted for context windows, not routes or additions.
     if (context.builtinIds.has(providerId)) continue;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(providerId))
       throw Error("Pi models.json has an invalid provider id.");
     if (!record(raw)) throw Error(`Pi models.json provider "${providerId}" must be an object.`);
-    // Pi also stores modelOverrides for built-in/extension providers (for
-    // example llama.cpp). Wu does not inherit overrides; ignore them, and skip
-    // an entry that only exists to carry them.
+    // Ignore overrides for non-built-in providers, including entries that
+    // only carry overrides for a Pi extension (for example llama.cpp).
     const configured = Object.keys(raw).filter((key) => key !== "modelOverrides");
     if (configured.length === 0) continue;
     const allowed = [

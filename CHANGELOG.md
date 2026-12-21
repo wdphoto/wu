@@ -35,6 +35,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Fixed
 
+- Built-in chat models honor valid context-window overrides from Pi’s user-level `models.json` without changing endpoints, credentials, or other model settings.
+
 - Standalone `/review` requests appear in the session picker without exposing child conversations. `/usage` includes reviewer tokens once in the committed session model total.
 
 - When recovered work fails, withdrawn prompts are available without reopening again, and unplaced compaction summaries are discarded. If a new prompt places a summary before withdrawal, `/compact` reports the actual placement.

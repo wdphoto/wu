@@ -31,6 +31,8 @@ Pi owns provider logins. Wu can renew an existing OpenAI OAuth login in place un
 
 OpenAI uses Pi OAuth unless you explicitly set `WU_AUTH=api-key` with `OPENAI_API_KEY`. Key mode skips the Pi OpenAI entry; other providers can still read their own entries. Wu never falls back silently. Switching providers while idle sends retained conversation context to the new provider on the next request.
 
+For built-in chat models, Wu reads `providers.<provider>.modelOverrides.<modelId>.contextWindow` from Pi’s user-level `models.json`. Set it to a positive safe integer (tokens); an invalid or missing value leaves the catalog default in place. Wu ignores other built-in overrides and model additions, leaving endpoints and credentials unchanged.
+
 Trusted static user-level `models.json` entries add compatible endpoints. They support `openai-completions`, `openai-responses`, `anthropic-messages` and `google-generative-ai`, need an `apiKey` or authorization header, and accept `$VAR` or `${VAR}` credential references. `!command`, project-relative `PI_CODING_AGENT_DIR`, and project config are rejected. Compatible models need at least an 8k context window for tool use and compaction. Example:
 
 ```json

@@ -11,6 +11,7 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { openTestSession as openSession, fixture, workspace } from "./fixtures.ts";
 import {
+  answer,
   checkRefresh,
   expiredOpenAI,
   openaiRef,
@@ -214,8 +215,6 @@ test("trusted static models.json adds a compatible endpoint and preserves full I
           },
         ],
       },
-      // Built-in entries in Pi's models.json are never inherited.
-      openai: { modelOverrides: { "gpt-6-luna": { contextWindow: 123 } } },
       "llama.cpp": {
         modelOverrides: {
           "unsloth/Qwen4-35B-A3B-GGUF:Q4_K_XL": { contextWindow: 123, reasoning: true },
@@ -240,7 +239,7 @@ test("trusted static models.json adds a compatible endpoint and preserves full I
   assert.equal(model.reasoning, true);
   assert.deepEqual(model.thinkingLevelMap, { high: "high", low: null });
   assert.deepEqual(model.compat, { supportsDeveloperRole: false, supportsReasoningEffort: false });
-  assert.notEqual(runtime.models.getModel("openai", "gpt-6-luna")?.contextWindow, 123);
+  assert.equal(runtime.models.getProvider("llama.cpp"), undefined);
   assert.equal(runtime.models.getProvider("anthropic")?.baseUrl, "https://api.anthropic.com");
   assert.equal(existsSync(marker), false);
   assert.deepEqual(
@@ -260,6 +259,154 @@ test("trusted static models.json adds a compatible endpoint and preserves full I
   assert.equal((await runtime.models.getAuth(model))?.auth.headers?.["X-Wu-Test"], "header-value");
   assert.equal(await readFile(modelsPath, "utf8"), before);
   assert.equal(existsSync(join(dir, "auth.json")), false);
+});
+
+test("built-in context overrides change 272k windows, not the model route or credential", async (t) => {
+  const dir = await workspace(t);
+  const modelsPath = join(dir, "models.json");
+  const authPath = join(dir, "auth.json");
+  const auth = JSON.stringify({ openai: validOpenAI });
+  await writeFile(authPath, auth);
+  const modelId = "gpt-6.1-sol";
+  const ids = [modelId, "gpt-6.1-terra", "gpt-6.2-sol"];
+  const unsafe = {
+    name: "Do not inherit",
+    api: "openai-completions",
+    baseUrl: "https://not-the-provider.invalid/v1",
+    apiKey: "not-the-credential",
+    headers: { Authorization: "Bearer not-the-credential", "X-Do-Not-Send": "injected" },
+  };
+  const config = JSON.stringify({
+    providers: {
+      openai: {
+        ...unsafe,
+        oauth: "radius",
+        authHeader: true,
+        models: [{ id: "not-a-catalog-model", contextWindow: 500000 }],
+        modelOverrides: {
+          [modelId]: {
+            ...unsafe,
+            contextWindow: 500000,
+            reasoning: false,
+            maxTokens: 1,
+            input: ["text"],
+            cost: { input: 0 },
+            samplingParams: { temperature: 0 },
+            compat: { supportsStrictMode: false },
+            thinkingLevelMap: { low: null },
+          },
+          "gpt-6.1-terra": { contextWindow: 500000 },
+          "gpt-6.2-sol": { contextWindow: 500000 },
+          "gpt-6-luna": { contextWindow: 200000 },
+          "missing-model": { contextWindow: 500000 },
+        },
+      },
+    },
+  });
+  const exportKey = "fixture-environment-key";
+  const userEnv = { PI_CODING_AGENT_DIR: dir, OPENAI_API_KEY: exportKey };
+  const keyEnv = { ...userEnv, WU_AUTH: "api-key" };
+  const originalOAuth = await openProviders({ env: userEnv });
+  const originalKey = await openProviders({ env: keyEnv });
+
+  const requests: (string | null)[] = [];
+  stubFetch(t, async (url, init) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.has("X-Do-Not-Send"), false);
+    const body: unknown = JSON.parse(String(init?.body));
+    assert.ok(body && typeof body === "object" && "model" in body);
+    assert.equal(body.model, modelId);
+    requests.push(headers.get("authorization"));
+    return answer("Same route");
+  });
+  async function dispatch(runtime: Awaited<ReturnType<typeof openProviders>>) {
+    const model = runtime.models.getModel("openai", modelId);
+    assert.ok(model);
+    await runtime.authorize(model);
+    let route: string | undefined;
+    const guarded = guardedModels(runtime.models, (_model, fingerprint) => {
+      route = fingerprint;
+      return undefined;
+    });
+    const reply = await guarded
+      .streamSimple(model, {
+        messages: [{ role: "user", content: "Offline fixture", timestamp: Date.now() }],
+      })
+      .result();
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    assert.ok(route);
+    return route;
+  }
+  const beforeRoutes = [await dispatch(originalOAuth), await dispatch(originalKey)];
+  await writeFile(modelsPath, config);
+  const runtime = await openProviders({ env: userEnv });
+  const key = await openProviders({ env: keyEnv });
+  assert.deepEqual([await dispatch(runtime), await dispatch(key)], beforeRoutes);
+  assert.deepEqual(requests, [
+    `Bearer ${validOpenAI.access}`,
+    `Bearer ${exportKey}`,
+    `Bearer ${validOpenAI.access}`,
+    `Bearer ${exportKey}`,
+  ]);
+  assert.equal(await readFile(authPath, "utf8"), auth);
+  assert.equal(await readFile(modelsPath, "utf8"), config);
+
+  const available = await runtime.models.getAllAvailable("openai");
+  for (const id of ids) {
+    const original = originalOAuth.models.getModel("openai", id);
+    const configured = runtime.models.getModel("openai", id);
+    assert.equal(original?.contextWindow, 272000, id);
+    assert.equal(configured?.contextWindow, 500000, id);
+    assert.deepEqual(configured, { ...original, contextWindow: 500000 });
+    assert.deepEqual(
+      available.find((model) => model.id === id),
+      configured,
+    );
+  }
+  assert.equal(runtime.models.getModel("openai", "gpt-6.3-astra")?.contextWindow, 272000);
+  assert.equal(runtime.models.getModel("openai", "gpt-6-luna")?.contextWindow, 200000);
+  const classifier = originalOAuth.models.getModelOfType("classifier", "openai", "gpt-6-luna");
+  assert.ok(classifier);
+  assert.deepEqual(runtime.models.getModelOfType("classifier", "openai", "gpt-6-luna"), classifier);
+  assert.equal(
+    available.some((model) => model.type === "classifier"),
+    false,
+  );
+  assert.deepEqual(await key.models.getAvailableOfType("classifier", "openai"), [classifier]);
+  assert.equal(runtime.models.getModel("openai", "not-a-catalog-model"), undefined);
+  assert.equal(runtime.models.getModel("openai", "missing-model"), undefined);
+  assert.equal(runtime.customProviders.has("openai"), false);
+  const noLogin = await workspace(t);
+  await writeFile(join(noLogin, "models.json"), config);
+  const withoutCredentials = await openProviders({ agentDir: noLogin, env: {} });
+  await assert.rejects(
+    withoutCredentials.authorize({ provider: "openai", modelId }),
+    /login openai/,
+  );
+});
+
+test("malformed built-in context overrides retain the catalog default", async (t) => {
+  const dir = await workspace(t);
+  const modelId = "gpt-6.1-sol";
+  const entries = [
+    "null",
+    "[]",
+    "{}",
+    ...['"500000"', "true", "null", "0", "-1", "1.5", "1e999", "9007199254740992"].map(
+      (value) => `{"contextWindow":${value}}`,
+    ),
+  ];
+  for (const raw of [
+    "null",
+    "[]",
+    '"overrides"',
+    ...entries.map((entry) => `{"${modelId}":${entry}}`),
+  ]) {
+    await writeFile(join(dir, "models.json"), `{"providers":{"openai":{"modelOverrides":${raw}}}}`);
+    const runtime = await openProviders({ agentDir: dir, env: {} });
+    assert.equal(runtime.models.getModel("openai", modelId)?.contextWindow, 272000, raw);
+  }
 });
 
 test("trusted static models.json rejects commands and ignores project config", async (t) => {
@@ -371,12 +518,20 @@ test("trusted static models.json rejects commands and ignores project config", a
           apiKey: "project-key",
           models: [{ id: "project-model" }],
         },
+        openai: { modelOverrides: { "gpt-6.1-sol": { contextWindow: 123456 } } },
       },
     }),
   );
   const clean = await workspace(t);
-  const runtime = await openProviders({ agentDir: clean, env: { PI_CODING_AGENT_DIR: clean } });
-  assert.equal(runtime.models.getProvider("project-only"), undefined);
+  const previous = process.cwd();
+  process.chdir(project);
+  try {
+    const runtime = await openProviders({ env: { PI_CODING_AGENT_DIR: clean } });
+    assert.equal(runtime.models.getProvider("project-only"), undefined);
+    assert.equal(runtime.models.getModel("openai", "gpt-6.1-sol")?.contextWindow, 272000);
+  } finally {
+    process.chdir(previous);
+  }
 });
 
 test("routes each request to the selected provider's endpoint and credential", async (t) => {
@@ -453,6 +608,14 @@ test("Radius refresh replaces baseline, survives failures and handles removal", 
     join(dir, "auth.json"),
     JSON.stringify({ radius: { type: "api_key", key: "radius-key" } }),
   );
+  await writeFile(
+    join(dir, "models.json"),
+    JSON.stringify({
+      providers: {
+        radius: { modelOverrides: { "radius-account-only": { contextWindow: 180000 } } },
+      },
+    }),
+  );
   const requests: { url: string; authorization: string | null }[] = [];
   let config: unknown = {
     baseUrl: "https://radius.example/v1",
@@ -475,6 +638,7 @@ test("Radius refresh replaces baseline, survives failures and handles removal", 
   });
   const runtime = await openProviders({ agentDir: dir, env: {}, refreshTimeoutMs: 100 });
   assert.ok(runtime.models.getModel("radius", "claude-fable-5"));
+  assert.equal(runtime.models.getModel("radius", "radius-account-only"), undefined);
   const result = await runtime.refresh();
   assert.equal(result.aborted, false);
   assert.equal(result.timedOut, false);
@@ -487,6 +651,11 @@ test("Radius refresh replaces baseline, survives failures and handles removal", 
     ["radius-account-only"],
   );
   assert.equal(runtime.models.getModel("radius", "claude-fable-5"), undefined);
+  assert.equal(runtime.models.getModel("radius", "radius-account-only")?.contextWindow, 180000);
+  assert.equal(
+    runtime.models.getModelOfType("chat", "radius", "radius-account-only")?.contextWindow,
+    180000,
+  );
   assert.equal(
     (await runtime.status({ provider: "radius", modelId: "radius-account-only" })).inCatalog,
     true,

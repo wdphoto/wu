@@ -100,6 +100,13 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Resolve aliases to exact provider/model IDs. New defaults must not silently
   repin saved sessions. Reject unsupported thinking levels before dispatch.
   Switching providers can send retained context to the new provider.
+- For an existing chat model in a built-in provider's catalog, use a positive
+  safe-integer `providers.<provider>.modelOverrides.<modelId>.contextWindow`
+  from Pi's user-level `models.json` (`~/.pi/agent` or an absolute
+  `PI_CODING_AGENT_DIR`). Missing or invalid overrides leave the catalog value
+  unchanged. This is context metadata, not proof of account capacity. Do not
+  inherit other built-in fields, add models to built-in providers, or change
+  routes or credentials. Project config is not a source.
 - Pi owns provider logins. Wu may renew only an existing Pi OpenAI OAuth
   credential when resolving auth, in place under Pi's lock, without creating
   the file or changing other logins or Pi configuration. Graceful shutdown
@@ -196,7 +203,7 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
 | --- | --- |
 | Do the views preserve the session and report outcomes honestly? | `tests/session.test.ts`, `tests/print.test.ts`, `tests/reload.test.ts`, `tests/turns.test.ts` |
 | Can interrupted work resume safely in the right checkout? | `tests/recovery.test.ts`, `tests/project-identity.test.ts`, `tests/read-only.test.ts` |
-| Are model selection, credentials and routes respected? | `tests/selection.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
+| Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
 | Do nested tools and connection changes preserve policy? | `tests/codemode.test.ts`, `tests/mcp.test.ts`, `tests/mcp-lifecycle.test.ts` |
 
 ## Alpha readiness
