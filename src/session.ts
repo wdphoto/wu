@@ -2439,6 +2439,7 @@ async function openSessionAttempt(
           return lastOutcome;
         },
         agent: () => ordered(() => root.agent(ctx)),
+        usage: () => harness.usage(ctx),
         id: basename(file, ".sqlite"),
         get fileIdentity() {
           return fileIdentity;
@@ -2619,7 +2620,7 @@ async function openSessionAttempt(
                 );
                 doc.active = { taskId, scope };
                 await tx.appendEntry(ReviewEntry, root.id, {
-                  data: { taskId, scope, phase: "active" },
+                  data: { taskId, scope, phase: "active", timestamp: Date.now() },
                 });
                 return taskId;
               }, ctx);

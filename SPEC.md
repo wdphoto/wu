@@ -138,6 +138,13 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   a committed sequential tool round. Recovery never dispatches that review.
   The parent can continue with the restored result or diagnostic and make new
   calls in a later round.
+- The session picker lists the root session under its latest prompt or
+  standalone `/review` request. It never lists the child separately or uses
+  the child's transcript as a preview. If saved timestamps cannot establish
+  which session is latest, `wu -c` asks for explicit selection with `wu -r`.
+- `/usage` shows committed session model tokens separately from the last root
+  turn and provider quota. The session total includes reviewer model usage
+  once via Durable's ledger; it is not a provider billing estimate.
 
 ### Tool policy
 

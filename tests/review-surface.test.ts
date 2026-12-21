@@ -11,11 +11,24 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { ConversationTranscript } from "@earendil-works/pi-durable";
+import {
+  ConversationTranscript,
+  createRegistry,
+  Harness,
+  ROOT_CONVERSATION_ID,
+  UsageDoc,
+} from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { print } from "../dist/print.js";
 import { rows } from "../dist/transcript.js";
-import { childEnv, fauxSession, openTestSession, runCli, workspace } from "./fixtures.ts";
-import { snapshotSqlite } from "../dist/storage.js";
+import { childEnv, fauxSession, openTestSession, runCli, withHome, workspace } from "./fixtures.ts";
+import {
+  latest,
+  project,
+  sessionHasPendingWork,
+  snapshotSqlite,
+  verifySelection,
+} from "../dist/storage.js";
 import { runTerminal } from "./terminal.ts";
 
 const native = process.platform === "darwin" ? test : test.skip;
@@ -274,9 +287,12 @@ async function cutReview(t: TestContext, source: "tool" | "command", phase: stri
   const copy = join(cwd, "recovery.sqlite");
   const original = await Promise.all([readFile(file), readFile(`${file}-wal`)]);
   snapshotSqlite(file, copy);
+  assert.equal(sessionHasPendingWork(file), true);
+  assert.equal(sessionHasPendingWork(copy), true);
   return {
     ...fauxSession(cwd, copy),
     async verifyOriginal() {
+      assert.equal(sessionHasPendingWork(copy), false);
       assert.deepEqual(await Promise.all([readFile(file), readFile(`${file}-wal`)]), original);
     },
   };
@@ -373,6 +389,36 @@ native(
     await verifyOriginal();
   },
 );
+
+for (const source of ["tool", "command"] as const) {
+  native(
+    `${source} review remains paused on close and Esc discards its owned work`,
+    { timeout: 10000 },
+    async (t) => {
+      const { file, open, fake, verifyOriginal } = await cutReview(t, source, "in-flight");
+      const paused = await open();
+      try {
+        assert.match(paused.recovery ?? "", /Interrupted work:.*read-only review/);
+        assert.doesNotMatch(paused.recovery ?? "", /check files/);
+        await assert.rejects(print(paused, `/review ${scope}`), /Interrupted work/);
+      } finally {
+        await paused.close();
+      }
+      assert.equal(sessionHasPendingWork(file), true);
+      const reopened = await open();
+      try {
+        assert.match(reopened.recovery ?? "", /\/continue or Esc to discard/);
+        await reopened.abort();
+        assert.equal(reopened.recovery, undefined);
+        assert.equal(fake.state.callCount, 0);
+        assert.doesNotMatch(JSON.stringify(await currentView(reopened)), /Validate the count/);
+      } finally {
+        await reopened.close();
+      }
+      await verifyOriginal();
+    },
+  );
+}
 
 native("review uses the active route guard before dispatching the child", async (t) => {
   const { open, fake } = await fixture(t);
@@ -473,11 +519,126 @@ native(
         await expect("Count can be negative.");
         tty.write("/review Try another scope\r");
         await expect("[second review ready]");
+        tty.write("/quit\r");
+        await expect("Esc to stop work first");
         tty.write("\x1b");
         await expect("Review stopped");
         assert.doesNotMatch(data, /Discarded review finding/);
         tty.write("/quit\r");
         await expect("\x1b[?2004l");
+      },
+    );
+  },
+);
+
+native("the picker lists a standalone review once, under the root request", async (t) => {
+  const { cwd } = await fixture(t);
+  await withHome(cwd, async () => {
+    const history = await project(cwd);
+    const file = history.fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([reply(finding)]);
+    const session = await open();
+    try {
+      assert.equal(await session.review(scope), undefined);
+    } finally {
+      await session.close();
+    }
+    assert.equal(sessionHasPendingWork(file), false);
+    assert.deepEqual(
+      history.inspectable.map(({ preview }) => preview),
+      [`/review ${scope}`],
+    );
+    const selected = latest(history.sessions);
+    assert.equal(selected.file, file);
+    assert.ok(selected.time);
+    await verifySelection(selected);
+    const normal = history.fresh();
+    const modelReview = fauxSession(cwd, normal);
+    modelReview.fake.setResponses([reviewCall(), reply(finding), reply("Parent answer")]);
+    const parent = await modelReview.open();
+    try {
+      assert.equal(await parent.send("Parent visible prompt"), "Parent answer");
+      assert.deepEqual(history.inspectable.map(({ preview }) => preview).sort(), [
+        `/review ${scope}`,
+        "Parent visible prompt",
+      ]);
+      modelReview.fake.setResponses([reply(finding)]);
+      assert.equal(await parent.review("A later root request"), undefined);
+      assert.deepEqual(history.inspectable.map(({ preview }) => preview).sort(), [
+        "/review A later root request",
+        `/review ${scope}`,
+      ]);
+    } finally {
+      await parent.close();
+    }
+  });
+});
+
+async function usageSnapshot(cwd: string, copyName: string) {
+  const file = join(cwd, "test.sqlite");
+  assert.equal(sessionHasPendingWork(file), false);
+  const copy = join(cwd, copyName);
+  snapshotSqlite(file, copy);
+  const storage = await openNodeSqliteStorage(copy);
+  const conversations = await storage.scanConversations({}, 10, undefined, ctx);
+  assert.equal(conversations.next, undefined);
+  const harness = await Harness.open(
+    storage,
+    { readOnly: true, models: createModels(), registry: createRegistry() },
+    ctx,
+  );
+  try {
+    const tokens = (usage?: { models: Record<string, { totalTokens: number }> }) =>
+      Object.values(usage?.models ?? {}).reduce((sum, model) => sum + model.totalTokens, 0);
+    const children: number[] = [];
+    for (const child of conversations.items.filter(({ id }) => id !== ROOT_CONVERSATION_ID)) {
+      assert.ok(child.owner);
+      const owner = await harness.getTask(child.owner.taskId, ctx);
+      assert.equal(owner?.kind, "wu.review");
+      assert.equal(owner?.conversationId, ROOT_CONVERSATION_ID);
+      children.push(tokens(await harness.snapshot(UsageDoc, child.id, ctx)));
+    }
+    return { root: tokens(await harness.snapshot(UsageDoc, ROOT_CONVERSATION_ID, ctx)), children };
+  } finally {
+    await harness.close(ctx);
+  }
+}
+
+native(
+  "real TTY usage includes standalone and model reviewers once, separate from the last turn",
+  { timeout: 16000 },
+  async (t) => {
+    const cwd = await workspace(t);
+    await runTerminal(
+      cwd,
+      join(import.meta.dirname, "interactive.ts"),
+      { REVIEW_USAGE_TEST: "1" },
+      async (tty, expect) => {
+        await expect("Idle");
+        tty.write("/review Check the first subject\r");
+        await expect("Review complete");
+        const first = await usageSnapshot(cwd, "first.sqlite");
+        assert.equal(first.root, 0);
+        assert.equal(first.children.length, 1);
+        const [standalone] = first.children;
+        assert.ok(standalone && standalone > 0);
+        tty.write("/usage\r");
+        await expect("Usage unavailable for the last turn.");
+        await expect(`Session model usage: ${standalone} tokens`);
+        tty.write("Please get a new review\r");
+        await expect("Parent finished.");
+        await expect("Done");
+        const second = await usageSnapshot(cwd, "second.sqlite");
+        assert.equal(second.children.length, 2);
+        const [prior, tool] = second.children;
+        assert.equal(prior, standalone);
+        assert.ok(tool && tool > 0 && second.root > 0);
+        tty.write("/usage\r");
+        await expect(`Last turn: ${second.root} tokens`);
+        await expect(`Session model usage: ${second.root + standalone + tool} tokens`);
+        tty.write("/quit\r");
+        await expect("[cooked]");
       },
     );
   },

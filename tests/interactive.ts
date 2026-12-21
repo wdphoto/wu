@@ -55,6 +55,16 @@ if (process.env.REVIEW_TEST) {
     },
   ]);
 }
+if (process.env.REVIEW_USAGE_TEST) {
+  fake.setResponses([
+    reply("Standalone finding."),
+    reply(fauxToolCall("review", { scope: "Check the second subject." }), {
+      stopReason: "toolUse",
+    }),
+    reply("Tool finding."),
+    reply("Parent finished."),
+  ]);
+}
 if (process.env.QUEUE_TEST) {
   fake.setResponses([
     async () => {

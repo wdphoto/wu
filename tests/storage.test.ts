@@ -17,7 +17,9 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { latest, project } from "../dist/storage.js";
+import { ROOT_CONVERSATION_ID, UserEntry } from "@earendil-works/pi-durable";
+import { ReviewEntry, reviewTaskName } from "../dist/review.js";
+import { latest, project, verifySelection } from "../dist/storage.js";
 import {
   openTestSession as openSession,
   childEnv,
@@ -309,6 +311,97 @@ test("tied prompt times need an explicit choice, never a filename tiebreak", asy
     });
   });
 });
+
+const timestampSources = ["prompt", "review admission", "native review start"] as const;
+
+for (const source of timestampSources) {
+  const storageTest = source === "prompt" || process.platform === "darwin" ? test : test.skip;
+  storageTest(
+    `a malformed ${source} timestamp cannot redirect -c to an older session`,
+    async (t) => {
+      const cwd = await workspace(t);
+      const offline = {
+        ...env,
+        NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+      };
+      await withHome(cwd, async () => {
+        const history = await project(cwd);
+        const prompt = source === "prompt" ? "newer prompt" : "/review newer scope";
+        assert.equal(runCli(cwd, ["-p", "older prompt"], offline).status, 0);
+        const older = latest(history.sessions).file;
+        const created = runCli(cwd, ["-p", prompt], { ...offline, REVIEW_PRINT: "command" });
+        assert.equal(created.status, 0, created.stderr);
+        const original = latest(history.sessions);
+        const newer = original.file;
+        assert.notEqual(newer, older);
+
+        const changeTimestamp = (value: string) => {
+          const db = new DatabaseSync(newer);
+          try {
+            // Rewrite only the selected field on a real, disposable CLI session.
+            const entryKind = source === "prompt" ? UserEntry.kind : ReviewEntry.kind;
+            const path = source === "prompt" ? "$.model[0].timestamp" : "$.data.timestamp";
+            const edit = db.prepare(`
+            UPDATE entries SET record = CASE WHEN ?1 IS NULL THEN json_remove(record, ?2)
+                                            ELSE json_set(record, ?2, json(?1)) END
+            WHERE conversation_id = ?3 AND json_extract(record, '$.kind') = ?4
+              AND (?4 = ?5 OR json_extract(record, '$.data.phase') = 'active')
+          `);
+            assert.equal(
+              edit.run(
+                source === "native review start" ? null : value,
+                path,
+                ROOT_CONVERSATION_ID,
+                entryKind,
+                UserEntry.kind,
+              ).changes,
+              1,
+            );
+            if (source === "native review start") {
+              assert.equal(
+                db
+                  .prepare(`
+              UPDATE tasks SET record = json_set(record, '$.startedAt', json(?))
+              WHERE conversation_id = ? AND kind = ?
+            `)
+                  .run(value, ROOT_CONVERSATION_ID, reviewTaskName).changes,
+                1,
+              );
+            }
+          } finally {
+            db.close();
+          }
+        };
+        if (source === "native review start") {
+          assert.ok(original.time !== undefined);
+          changeTimestamp(String(original.time));
+          const selected = latest(history.sessions);
+          assert.equal(selected.file, newer);
+          assert.equal(selected.time, original.time);
+        }
+        for (const value of ["true", "null", "1.0", '"1"', "9223372036854775807"]) {
+          changeTimestamp(value);
+          const before = await Promise.all([readFile(older), readFile(newer)]);
+          const result = runCli(cwd, ["-c", "-p", "must not fall back"], offline);
+          assert.equal(result.status, 1, `${value}: ${result.stderr || result.stdout}`);
+          assert.equal(result.stdout, "");
+          assert.match(result.stderr, /Cannot determine the latest session/);
+          assert.throws(
+            () => latest(history.sessions),
+            /Cannot determine the latest session/,
+            value,
+          );
+          const selected = history.inspectable.find(({ file }) => file === newer);
+          assert.ok(selected);
+          assert.equal(selected.time, undefined);
+          assert.equal(selected.preview, prompt);
+          await verifySelection(selected);
+          assert.deepEqual(await Promise.all([readFile(older), readFile(newer)]), before);
+        }
+      });
+    },
+  );
+}
 
 test("a busy latest session never redirects -c to an older one", async (t) => {
   const cwd = await workspace(t);

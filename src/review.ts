@@ -45,7 +45,8 @@ export const CommandReviewDoc = defineDoc({
 // Durable 1.10's transcript watch mounts only built-in documents. An
 // ordinary model-neutral entry lets it show the same review from start to end.
 export const ReviewEntry = defineEntry<
-  CommandReview & ({ phase: "active" } | { phase: "terminal"; result: ReviewResult })
+  CommandReview &
+    ({ phase: "active"; timestamp?: number } | { phase: "terminal"; result: ReviewResult })
 >("wu.review");
 export const lostReview = "Review failed before findings were committed.";
 

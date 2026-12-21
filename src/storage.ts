@@ -10,6 +10,7 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
 import { ROOT_CONVERSATION_ID, UserEntry } from "@earendil-works/pi-durable";
 import { projectIdentity } from "./project-identity.js";
+import { ReviewEntry, reviewTaskName } from "./review.js";
 
 // Two names for one database would have different .writer files. Reject
 // links and special files before opening either SQLite connection.
@@ -373,19 +374,47 @@ function inspect(
       if (metadata?.version !== 3 || typeof metadata.next_seq !== "number") {
         throw Error("Unsupported Durable schema");
       }
-      const row = db
-        .prepare(`
-        SELECT json_extract(record, '$.model[0].content') AS prompt,
-               CASE WHEN json_type(record, '$.model[0].timestamp') = 'integer'
-                    THEN json_extract(record, '$.model[0].timestamp') END AS time
-        FROM entries
-        WHERE conversation_id = ? AND json_extract(record, '$.kind') = ?
-        ORDER BY id DESC LIMIT 1
-      `)
-        .get(ROOT_CONVERSATION_ID, UserEntry.kind);
+      const preview = db.prepare(`
+        SELECT
+          CASE WHEN json_extract(e.record, '$.kind') = ?1
+            THEN json_extract(e.record, '$.model[0].content')
+            ELSE '/review ' || json_extract(e.record, '$.data.scope') END AS prompt,
+          -- json_extract turns booleans into 0/1. Check the JSON type before
+          -- extraction, and fall back only when the admission time is absent.
+          CASE
+            WHEN json_extract(e.record, '$.kind') = ?1 THEN
+              CASE WHEN json_type(e.record, '$.model[0].timestamp') = 'integer'
+                THEN json_extract(e.record, '$.model[0].timestamp') END
+            WHEN json_type(e.record, '$.data.timestamp') = 'integer'
+              THEN json_extract(e.record, '$.data.timestamp')
+            WHEN json_type(e.record, '$.data.timestamp') IS NULL
+              AND json_type(t.record, '$.startedAt') = 'integer'
+              THEN json_extract(t.record, '$.startedAt')
+          END AS time
+        FROM entries e
+        -- Earlier review entries have no admission time. Use the native
+        -- task's start time when available, never the child prompt or mtime.
+        LEFT JOIN tasks t ON t.id = json_extract(e.record, '$.data.taskId')
+                         AND t.conversation_id = e.conversation_id AND t.kind = ?4
+        WHERE e.conversation_id = ?2
+          AND (json_extract(e.record, '$.kind') = ?1
+            OR (json_extract(e.record, '$.kind') = ?3
+              AND json_extract(e.record, '$.data.phase') = 'active'))
+        ORDER BY e.id DESC LIMIT 1
+      `);
+      // Keep an oversized SQLite integer from throwing before we can still
+      // offer the preview for manual selection. Date rejects out-of-range times.
+      preview.setReadBigInts(true);
+      const row = preview.get(
+        UserEntry.kind,
+        ROOT_CONVERSATION_ID,
+        ReviewEntry.kind,
+        reviewTaskName,
+      );
       if (!row) return; // Blank terminals and orphaned legacy .title files.
-      const { prompt, time } = row;
+      const { prompt } = row;
       if (typeof prompt !== "string") throw Error("Invalid prompt");
+      const time = typeof row.time === "bigint" ? Number(row.time) : undefined;
       const project = db
         .prepare(`
         SELECT json_extract(r.content, '$.identity') AS identity
@@ -406,8 +435,7 @@ function inspect(
         identity: key,
         revision: metadata.next_seq,
         preview: prompt.replace(/\s+/g, " ").slice(0, 80),
-        time:
-          typeof time === "number" && Number.isFinite(new Date(time).getTime()) ? time : undefined,
+        time: time !== undefined && Number.isFinite(new Date(time).getTime()) ? time : undefined,
         projectIdentity: recorded,
         checkoutIdentity,
         projectCwd,

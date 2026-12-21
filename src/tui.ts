@@ -1008,7 +1008,16 @@ async function edit(
       note = `\nAGENTS.md: ${session.instructionStatus} at open\nLaunch directory only: ${session.cwd}`;
     else if (cmd === "/context") note = { kind: "context" };
     else if (cmd === "/usage") {
-      const tokens = turnUsage(view);
+      const lastTurn = turnUsage(view);
+      // The root transcript is only the last turn's own model calls. Durable's
+      // committed ledger includes the reviewer conversations without charging
+      // their tokens again through the folded tool results.
+      const ledger = await session.usage().catch(() => undefined);
+      const total = Object.values(ledger?.models ?? {}).reduce(
+        (sum, model) => sum + model.totalTokens,
+        0,
+      );
+      const tokens = `${lastTurn}\n${total > 0 ? `Session model usage: ${total} tokens` : "Session model usage unavailable."}`;
       const state = syncUsageSource();
       if (!state) note = tokens;
       else {
