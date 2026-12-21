@@ -102,6 +102,16 @@ Wu checks quota in the background when you switch providers and about every five
 
 On macOS, building with Apple Command Line Tools enables both searches. `grep` reports paths and line numbers, not excerpts. It checks up to 128 files within a 1 MiB read budget and skips binary files. Both searches skip common dependency and build directories, not arbitrary `.gitignore` rules. An empty `find` query lists files. Search stops at 4,096 entries, 64 directories, 12 levels, 100 results or 16 KB of output and flags partial results.
 
+## Development
+
+Run `npm run pi:drift` to compare the checkout’s Pi pins and lockfile with
+npm’s `latest` versions and GitHub’s latest Pi release. Published differences
+and watch-only changes on upstream `main` are reported separately. The report
+flags possible API, task-version, storage and recovery changes for review.
+Use `npm run pi:drift -- --all-files` to list every changed path in the
+newly fetched snapshots. The report uses public metadata only, does not
+install or modify anything, and exits nonzero if the comparison is incomplete.
+
 ## Specs
 
 - **Runtime:** Node.js 24+ with Bash

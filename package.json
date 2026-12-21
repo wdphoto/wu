@@ -18,7 +18,8 @@
     "lint": "biome lint --diagnostic-level=warn --error-on-warnings",
     "typecheck": "npm run build && tsc -p tests",
     "check": "npm run format:check && npm run lint && npm run typecheck",
-    "test": "npm run typecheck && node --test tests/*.test.ts"
+    "test": "npm run typecheck && node --test tests/*.test.ts",
+    "pi:drift": "node src/pi-drift.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.10.0",
