@@ -29,6 +29,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Fixed
 
+- Pasted absolute paths and other unrecognized leading-slash text are sent as ordinary terminal prompts, not treated as commands.
+
 - Wu automatically renews an existing OpenAI OAuth login under Pi’s credential lock instead of asking you to renew it in Pi every time it nears expiry. Other providers and OpenAI API-key mode are unchanged.
 
 - Withdrawn prompts put recovery commands on a second line when the preview would hide them. `/more N` confirms the selected page in the footer even when the tool is offscreen.

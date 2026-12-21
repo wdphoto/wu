@@ -34,6 +34,39 @@ test("startup intro shows the two-hands mark, version, keys, and context", async
   });
 });
 
+for (const [name, prompt] of [
+  ["spaced absolute path", "/Users/example/Desktop/Screenshot 2026-12-20 at 11.43.33.png"],
+  ["unspaced absolute path", "/Users/example/Desktop/note.txt"],
+  ["unknown slash text", "/not-a-command  keep both spaces"],
+  ["command name followed by a path separator", "/help/notes.txt"],
+]) {
+  test(`the terminal sends ${name} as a prompt`, async (t) => {
+    const cwd = await workspace(t);
+    await runTerminal(cwd, script, { EXPECT_PROMPT: prompt }, async (tty, expect) => {
+      await expect("faux-1");
+      tty.write(`\x1b[200~${prompt}\x1b[201~\r`);
+      await expect("Exact prompt received.");
+      tty.write("/quit\r");
+    });
+  });
+}
+
+test("recognized terminal commands still validate their arguments", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, {}, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("/quit extra\r");
+    await expect("Unexpected argument. See /help.");
+    tty.write("/help\r");
+    await expect("/dismiss [N]");
+    tty.write("/fold 1 2\r");
+    await expect("Unexpected argument. See /help.");
+    tty.write("\x1b[200~/fold\n1\x1b[201~\r");
+    await expect("Use /fold N with a displayed tool number.");
+    tty.write("/quit\r");
+  });
+});
+
 test("Ctrl+X and /copy copy the last committed reply", async (t) => {
   const cwd = await workspace(t);
   const out = join(cwd, "clipboard.txt");

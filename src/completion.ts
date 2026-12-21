@@ -7,8 +7,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { directoryEntries } from "./directory.js";
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
-
-export type CommandChoice = { value: string; label: string; description?: string };
+import { commandMatches, type CommandChoice } from "./commands.js";
 
 type Entry = { path: string; isDir: boolean };
 
@@ -266,12 +265,9 @@ export function createCompletionProvider(
     async getSuggestions(lines, cursorLine, cursorCol, options) {
       if (options.signal.aborted) return null;
       const before = (lines[cursorLine] ?? "").slice(0, cursorCol);
-      const trimmed = before.trimStart();
-      if (cursorLine === 0 && !options.force && trimmed.startsWith("/") && !trimmed.includes(" ")) {
-        const items = commands
-          .filter((item) => item.value.startsWith(trimmed) && item.value !== trimmed)
-          .map((item) => ({ value: item.value, label: item.label }));
-        return items.length ? { items, prefix: trimmed } : null;
+      if (cursorLine === 0 && !options.force) {
+        const match = commandMatches(before, commands);
+        if (match) return match.items.length ? match : null;
       }
       if (readOnly) return null;
       const token = tokenBeforeCursor(before);
@@ -306,12 +302,6 @@ export function createCompletionProvider(
     applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
       const current = lines[cursorLine] ?? "";
       const before = current.slice(0, cursorCol - prefix.length);
-      if (prefix.startsWith("/") && item.value.startsWith("/") && before.trim() === "") {
-        const after = current.slice(cursorCol);
-        const next = [...lines];
-        next[cursorLine] = before + item.value + after;
-        return { lines: next, cursorLine, cursorCol: before.length + item.value.length };
-      }
       const after = current.slice(cursorCol);
       const unquoted = item.value.endsWith('"') ? item.value.slice(0, -1) : item.value;
       const isDir = unquoted.endsWith("/");
@@ -327,7 +317,7 @@ export function createCompletionProvider(
     shouldTriggerFileCompletion(lines, cursorLine, cursorCol) {
       if (readOnly) return false;
       const text = (lines[cursorLine] ?? "").slice(0, cursorCol);
-      return !(text.trim().startsWith("/") && !text.trim().includes(" "));
+      return cursorLine !== 0 || !commandMatches(text, commands);
     },
   };
 }

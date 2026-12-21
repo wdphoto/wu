@@ -1,0 +1,48 @@
+const descriptions = {
+  "/context": "Explain context estimate",
+  "/copy": "Copy last answer",
+  "/compact": "Summarize context",
+  "/continue": "Resume interrupted work",
+  "/dismiss": undefined,
+  "/earlier": "Load older messages",
+  "/fold": "Toggle one tool result by number",
+  "/help": "Show commands",
+  "/hotkeys": "Show keys",
+  "/instructions": "Show project instructions",
+  "/mcp": undefined,
+  "/model": "Choose model",
+  "/more": "Page tool output",
+  "/new": "Start a session",
+  "/quit": "Exit Wu",
+  "/reload": undefined,
+  "/restore": undefined,
+  "/resume": "Choose session",
+  "/session": "Show session details",
+  "/theme": "Choose dark, light or terminal",
+  "/thinking": "Set thinking level",
+  "/usage": "Last turn tokens",
+};
+
+export type CommandChoice = { value: string; label?: string };
+
+// Some commands are listed in /help without appearing in the compact menu.
+const commands = Object.entries(descriptions).map(([value, description]) => ({
+  value,
+  label: description && `${value}  ${description}`,
+}));
+
+export function commandName(text: string) {
+  const [name] = text.split(/\s+/, 1);
+  return name && Object.hasOwn(descriptions, name) ? name : undefined;
+}
+
+export function commandMatches(text: string, choices: readonly CommandChoice[] = commands) {
+  const prefix = text.trimStart();
+  if (!/^\/[^/\s]*$/.test(prefix)) return undefined;
+  const matches = choices.filter((item) => item.value.startsWith(prefix));
+  if (!matches.length) return undefined;
+  const items = matches.flatMap(({ value, label }) =>
+    value !== prefix && label !== undefined ? [{ value, label }] : [],
+  );
+  return { prefix, items };
+}

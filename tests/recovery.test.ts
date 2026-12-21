@@ -51,7 +51,13 @@ test("the terminal shows queued input before continuing a not-yet-started comman
     await expect("bash not started");
     await expect("Paused");
     assert.equal(existsSync(join(cwd, "marker")), false);
-    tty.write("/continue\r");
+    const path = "/Users/example/Desktop/Screenshot with spaces.png";
+    tty.write(`\x1b[200~${path}\x1b[201~\r`);
+    await expect("Draft kept. Esc to abort interrupted work.");
+    assert.equal(existsSync(join(cwd, "marker")), false);
+    tty.write("!");
+    await expect(path + "!");
+    tty.write("\x15/continue\r");
     await expect("Finished the command.");
     assert.equal(await readFile(join(cwd, "marker"), "utf8"), "once\n");
     tty.write("/quit\r");

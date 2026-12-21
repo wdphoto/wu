@@ -26,6 +26,11 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Interactive and print mode use the same session machinery. Given the same
   session, model and access mode, changing the view does not change tool authority
   or recovery rules. Interactive editor shortcuts are not print-mode commands.
+- The terminal treats input as a slash command only when the first
+  whitespace-delimited token exactly names a Wu command. Recognized commands
+  still validate their arguments. Other leading-slash text (including absolute
+  paths with spaces) is an ordinary prompt and follows normal recovery rules.
+  Slash completion suggests known command names, not absolute paths.
 - The terminal distinguishes work in progress from committed output. A streamed
   answer appears once in history. A failed or interrupted turn is not success.
   Print mode keeps diagnostics off answer stdout and reports incomplete output

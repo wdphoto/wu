@@ -179,6 +179,21 @@ if (process.env.FOLD_TEST === "reopen" || process.env.BATCH_TEST === "reopen") {
   };
 }
 if (process.env.PREFLIGHT_TEST) fake.setResponses([reply("Accepted.")]);
+if (process.env.EXPECT_PROMPT)
+  fake.setResponses([
+    ({ messages }) => {
+      const message = messages.at(-1);
+      assert.equal(message?.role, "user");
+      const content = message.content;
+      assert.equal(
+        typeof content === "string"
+          ? content
+          : content.map((item) => (item.type === "text" ? item.text : "[image]")).join(""),
+        process.env.EXPECT_PROMPT,
+      );
+      return reply("Exact prompt received.");
+    },
+  ]);
 if (process.env.SHELL_FIXTURE)
   fake.setResponses(
     ["context.json", "second.json"].map(

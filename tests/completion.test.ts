@@ -9,6 +9,22 @@ import { workspace } from "./fixtures.ts";
 const helper = join(import.meta.dirname, "../dist/wu-entries");
 const hasHelper = existsSync(helper);
 
+test("only known command prefixes suppress file completion", async (t) => {
+  const cwd = await workspace(t);
+  const commands = [{ value: "/help", label: "Show commands" }];
+  const provider = createCompletionProvider(cwd, false, commands);
+  const signal = new AbortController().signal;
+  for (const text of ["/", "/he", "/help"]) {
+    assert.equal(provider.shouldTriggerFileCompletion?.([text], 0, text.length), false);
+  }
+  for (const text of ["/Users/example/Desktop/note.txt", "/help/notes", "/no-command"]) {
+    assert.equal(provider.shouldTriggerFileCompletion?.([text], 0, text.length), true, text);
+    for (const force of [false, true]) {
+      assert.equal(await provider.getSuggestions([text], 0, text.length, { signal, force }), null);
+    }
+  }
+});
+
 test("completion stays bounded to the checkout and disabled for files in read-only", {
   skip: !hasHelper,
 }, async (t) => {

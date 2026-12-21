@@ -50,6 +50,7 @@ import { spawn } from "node:child_process";
 import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
 import { userShell } from "./user-shell.js";
+import { commandName } from "./commands.js";
 
 const help =
   "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
@@ -955,28 +956,25 @@ async function edit(
     // The result can be offscreen. Keep the page ahead of long MCP names.
     setStatus({ page: `${index} · page ${tool.count - offset}/${tool.count}`, type: tool.type });
   }
-  async function command(text: string) {
+  async function command(cmd: string, text: string) {
     note = "";
     clearStatus();
-    const [cmd] = text.split(/\s+/, 1);
-    if (!cmd) return;
     const rest = text.slice(cmd.length).trim();
     const [arg, extra] = cmd === "/model" ? [rest, undefined] : rest.split(/\s+/, 2);
     const next = exitCommands.get(cmd);
     if (
-      cmd.startsWith("/") &&
-      ((extra && cmd !== "/mcp") ||
-        (arg &&
-          ![
-            "/fold",
-            "/more",
-            "/restore",
-            "/dismiss",
-            "/model",
-            "/thinking",
-            "/theme",
-            "/mcp",
-          ].includes(cmd)))
+      (extra && cmd !== "/mcp") ||
+      (arg &&
+        ![
+          "/fold",
+          "/more",
+          "/restore",
+          "/dismiss",
+          "/model",
+          "/thinking",
+          "/theme",
+          "/mcp",
+        ].includes(cmd))
     )
       throw Error("Unexpected argument. See /help.");
     if (next) {
@@ -1155,10 +1153,10 @@ async function edit(
     } else if (cmd === "/compact") {
       if (session.recovery) throw Error("Resolve interrupted work first");
       note = await session.compact();
-    } else if (session.recovery) {
-      if (text !== "/continue") throw Error("Resolve interrupted work first");
-      await session.resume();
-    } else note = help;
+    } else if (cmd === "/continue") {
+      if (session.recovery) await session.resume();
+      else note = help;
+    }
   }
 
   function run(action: () => Promise<void>) {
@@ -1223,7 +1221,8 @@ async function edit(
       render();
       return;
     }
-    if (session.recovery && !text.startsWith("/")) {
+    const cmd = commandName(text);
+    if (session.recovery && !cmd) {
       editor.setText(value);
       note = "Draft kept. Esc to abort interrupted work.";
       render();
@@ -1255,7 +1254,7 @@ async function edit(
     remember(text);
     editor.setText("");
     const ticket = revision;
-    if (text.startsWith("/")) return run(() => command(text));
+    if (cmd) return run(() => command(cmd, text));
     note = "";
     clearStatus();
     // Reserve the context synchronously so rapid Enter cannot attach it twice.

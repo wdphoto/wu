@@ -30,6 +30,7 @@ import {
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
+import { commandMatches } from "./commands.js";
 import { paintAccent, paintLine, type Theme } from "./theme.js";
 import { StatusLight, lightTerm, reducedMotion, type LightPhase } from "./status-light.js";
 import { formatDuration, formatElapsed, WorkTimer } from "./timing.js";
@@ -134,27 +135,6 @@ function sentPrompt(text: string): Component {
   };
 }
 
-const commands = Object.entries({
-  "/context": "Explain context estimate",
-  "/copy": "Copy last answer",
-  "/compact": "Summarize context",
-  "/continue": "Resume interrupted work",
-  "/earlier": "Load older messages",
-  "/fold": "Toggle one tool result by number",
-  "/help": "Show commands",
-  "/hotkeys": "Show keys",
-  "/instructions": "Show project instructions",
-  "/model": "Choose model",
-  "/more": "Page tool output",
-  "/new": "Start a session",
-  "/quit": "Exit Wu",
-  "/resume": "Choose session",
-  "/session": "Show session details",
-  "/theme": "Choose dark, light or terminal",
-  "/thinking": "Set thinking level",
-  "/usage": "Last turn tokens",
-}).map(([value, description]) => ({ value, label: value + "  " + description }));
-
 const selectList = {
   selectedPrefix: accent,
   selectedText: bold,
@@ -254,7 +234,7 @@ export class CommandEditor extends Editor {
         const prefix = this.menuPrefix;
         this.dismissMenu();
         if (!item) return;
-        if (kind === "commands") this.insertTextAtCursor(item.value.slice(this.getText().length));
+        if (kind === "commands") this.insertTextAtCursor(item.value.slice(prefix.length));
         else {
           const lines = this.getLines();
           const cursor = this.getCursor();
@@ -287,11 +267,12 @@ export class CommandEditor extends Editor {
       this.dismissMenu();
       return;
     }
-    if (text.startsWith("/") && !text.includes(" ") && !text.includes("\n")) {
+    const matches = commandMatches(text);
+    if (matches) {
       this.cancelMenuRequest();
-      const items = commands.filter((c) => c.value.startsWith(text) && c.value !== text);
+      const { prefix, items } = matches;
       this.menuKind = "commands";
-      this.menuPrefix = text;
+      this.menuPrefix = prefix;
       this.menuLine = cursor.line;
       this.menuCol = cursor.col;
       this.menu = items.length ? new SelectList(items, 5, selectList) : undefined;

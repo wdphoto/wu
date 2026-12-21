@@ -9,7 +9,7 @@ import { runTerminal } from "./terminal.ts";
 
 const script = join(import.meta.dirname, "interactive.ts");
 test("command menu filters, completes without submitting, and tolerates a narrow pane", async (t) => {
-  await runTerminal(await workspace(t), script, {}, async (tty, expect) => {
+  await runTerminal(await workspace(t), script, { EXPECT_PROMPT: "/mzz" }, async (tty, expect) => {
     await expect("faux-1");
     tty.write("/m");
     await expect("Choose model");
@@ -24,7 +24,7 @@ test("command menu filters, completes without submitting, and tolerates a narrow
     tty.write("zz");
     await expect("/mzz");
     tty.write("\r");
-    await expect("/quit");
+    await expect("Exact prompt received.");
     tty.write("/qu");
     await expect("Exit Wu");
     tty.write("\r");
