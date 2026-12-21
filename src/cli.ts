@@ -11,7 +11,13 @@ import manifest from "../package.json" with { type: "json" };
 import { openProviders, type ModelRef, type ProviderRuntime } from "./providers.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { latest, project, type SessionSummary } from "./storage.js";
-import { defaultModelChoice, modelRefText, refOf, resolveModel } from "./names.js";
+import {
+  defaultModelChoice,
+  mayResolveRadius,
+  modelRefText,
+  refOf,
+  resolveModel,
+} from "./names.js";
 import { defaultModel, openSession, type OpenSessionOptions } from "./session.js";
 import { projectReader } from "./project-read.js";
 import { print, PrintInterrupted } from "./print.js";
@@ -33,7 +39,11 @@ const help = `wu ${manifest.version} — a local Durable coding agent
 Use only in trusted projects. The agent can run shell commands and edit files
 with your account's permissions. In Wu, type /help for controls.`;
 
-async function main(signal: AbortSignal, trackProviders: (providers: ProviderRuntime) => void) {
+async function main(
+  signal: AbortSignal,
+  catalog: AbortController,
+  trackProviders: (providers: ProviderRuntime) => void,
+) {
   const rawArgs = process.argv.slice(2);
   if (rawArgs[0] === "mcp") {
     process.exitCode = await runMcpCommand(rawArgs.slice(1), { signal });
@@ -85,29 +95,30 @@ async function main(signal: AbortSignal, trackProviders: (providers: ProviderRun
   trackProviders(providers);
   signal.throwIfAborted();
   const { models, authorize } = providers;
-  // Radius is the only provider with a dynamic catalog. Its refresh is scoped
-  // to that provider, honors timeout/abort, and never blocks another provider
-  // on failure. Static catalogs are unchanged.
-  await providers.refresh({ signal });
-  signal.throwIfAborted();
-  const radiusNotice = (await providers.authInfo("radius")).catalogNote;
-  const loadedPreferences = loadPreferences();
-  const preparedPreferences = preparePreferences(
-    models,
-    loadedPreferences.preferences,
-    loadedPreferences.warnings,
-  );
-  function resolveInput(input: string) {
+  // Share one discovery attempt across sessions and the picker, but start it
+  // only when selection needs the account catalog rather than the local index.
+  const catalogSignal = AbortSignal.any([signal, catalog.signal]);
+  let radiusRefresh: Promise<void> | undefined;
+  let radiusReady = false;
+  function refreshRadius() {
+    if (radiusReady) return;
+    radiusRefresh ??= providers.refresh({ signal: catalogSignal }).then(() => {
+      catalogSignal.throwIfAborted();
+      radiusReady = true;
+    });
+    return radiusRefresh;
+  }
+  const { preferences, warnings } = loadPreferences();
+  async function resolveInput(input: string, scope?: readonly ModelRef[]) {
+    if (mayResolveRadius(models, input, scope)) await refreshRadius();
+    signal.throwIfAborted();
     try {
-      return refOf(resolveModel(models, input, preparedPreferences.scope));
+      return refOf(resolveModel(models, input, scope));
     } catch (error) {
-      if (
-        radiusNotice &&
-        /^radius\//.test(input.trim()) &&
-        error instanceof Error &&
-        error.message.startsWith("Unknown model:")
-      )
-        throw Error(`${error.message}\n${radiusNotice}`);
+      if (error instanceof Error && error.message.startsWith("Unknown model: radius/")) {
+        const { catalogNote } = await providers.authInfo("radius");
+        if (catalogNote) throw Error(`${error.message}\n${catalogNote}`);
+      }
       throw error;
     }
   }
@@ -118,10 +129,7 @@ async function main(signal: AbortSignal, trackProviders: (providers: ProviderRun
       : values.continue
         ? "continue"
         : "new";
-  let pendingStartupOverride =
-    !reloadTarget && !reloadFresh && mode !== "new" && values.model !== undefined
-      ? resolveInput(values.model)
-      : undefined;
+  let pendingStartupOverride = !reloadTarget && mode !== "new" ? values.model : undefined;
 
   while (mode !== "quit") {
     signal.throwIfAborted();
@@ -200,14 +208,22 @@ async function main(signal: AbortSignal, trackProviders: (providers: ProviderRun
         picker.close();
       }
     }
+    // Validate any Radius-dependent preferences after local session selection.
+    if (
+      preferences.defaultModel?.provider === "radius" ||
+      preferences.models.some(({ ref }) => ref.provider === "radius")
+    )
+      await refreshRadius();
+    const preparedPreferences = preparePreferences(models, preferences, warnings);
+    const scope = preparedPreferences.scope;
     // Reopening uses the saved exact ref. WU_MODEL and preferences only seed
     // new sessions; an explicit launch --model overrides an idle reopened pin.
     const launchNotices = [...preparedPreferences.warnings];
     let model: ModelRef | undefined;
     let preferredThinking: ModelThinkingLevel | undefined;
     if (mode === "new") {
-      if (values.model !== undefined) model = resolveInput(values.model);
-      else if (process.env.WU_MODEL) model = resolveInput(process.env.WU_MODEL);
+      if (values.model !== undefined) model = await resolveInput(values.model, scope);
+      else if (process.env.WU_MODEL) model = await resolveInput(process.env.WU_MODEL, scope);
       else if (preparedPreferences.defaultModel) model = preparedPreferences.defaultModel;
       else {
         model = refOf(defaultModelChoice(models));
@@ -227,7 +243,10 @@ async function main(signal: AbortSignal, trackProviders: (providers: ProviderRun
           (entry) => entry.ref.provider === model?.provider && entry.ref.modelId === model?.modelId,
         )?.thinking ?? preparedPreferences.defaultThinking;
     }
-    const override = pendingStartupOverride;
+    const override =
+      pendingStartupOverride === undefined
+        ? undefined
+        : await resolveInput(pendingStartupOverride, scope);
     pendingStartupOverride = undefined;
     if (model && !models.getModel(model.provider, model.modelId))
       throw Error("Unknown model: " + modelRefText(model));
@@ -258,6 +277,16 @@ async function main(signal: AbortSignal, trackProviders: (providers: ProviderRun
       reader,
       openOptions,
     );
+    try {
+      // Read the saved pin from the opened session, not from a second SQL
+      // interpretation of Durable state. No frontend can dispatch before this.
+      if (!model && !override && (await session.settings()).ref?.provider === "radius")
+        await refreshRadius();
+      signal.throwIfAborted();
+    } catch (error) {
+      await session.close();
+      throw error;
+    }
     if (values.print) {
       try {
         if (session.notice) console.error("wu: " + clean(session.notice));
@@ -273,11 +302,13 @@ async function main(signal: AbortSignal, trackProviders: (providers: ProviderRun
     }
     const next = await interactive(session, (ref) => providers.authInfo(ref), {
       reloaded,
+      refreshRadius,
       matchesPlanLogins: providers.matchesPlanLogins,
       signal,
     });
     reloaded = false;
     if (next === "reload") {
+      catalog.abort();
       await providers.settleCredentialWrites();
       signal.throwIfAborted();
       const env = { ...process.env };
@@ -315,6 +346,7 @@ async function main(signal: AbortSignal, trackProviders: (providers: ProviderRun
 }
 
 const stop = new AbortController();
+const catalog = new AbortController();
 let providers: ProviderRuntime | undefined;
 let signalStatus: number | undefined;
 const signals = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
@@ -330,7 +362,7 @@ const watched = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
 for (const signal of watched) process.on(signal, shutdown);
 let interrupted = false;
 try {
-  await main(stop.signal, (runtime) => {
+  await main(stop.signal, catalog, (runtime) => {
     providers = runtime;
   });
 } catch (err) {
@@ -342,6 +374,7 @@ try {
     process.exitCode = 1;
   }
 } finally {
+  catalog.abort();
   await providers?.settleCredentialWrites();
   for (const signal of watched) process.off(signal, shutdown);
 }

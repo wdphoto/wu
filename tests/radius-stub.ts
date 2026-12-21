@@ -1,4 +1,6 @@
 // Offline Radius /v1/config and usage stub for CLI verification tests.
+import { once } from "node:events";
+
 let contextCalls = 0;
 globalThis.fetch = async (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -29,6 +31,17 @@ globalThis.fetch = async (input, init) => {
     return Response.json({ ok: true, currency: "USD", balance: { available: 4.25 } });
   if (url !== "https://radius.pi.dev/v1/config")
     throw Error(`Unexpected fetch ${url} (${auth ?? "no auth"})`);
+  if (process.env.RADIUS_HOLD === "1") {
+    const signal = init?.signal ?? undefined;
+    const release = once(process, "SIGUSR2", { signal });
+    process.stderr.write("[radius config requested]\n");
+    try {
+      await release;
+    } catch (error) {
+      if (signal?.aborted) process.stderr.write("[radius config aborted]\n");
+      throw error;
+    }
+  }
   if (process.env.RADIUS_FAIL === "1")
     return Response.json({ error: "upstream-secret-sentinel" }, { status: 500 });
   return Response.json({

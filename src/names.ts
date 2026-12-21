@@ -164,6 +164,18 @@ function ambiguous(input: string, choices: readonly ModelRef[]) {
   return Error(`Ambiguous model "${input}". Use provider/modelId: ${labels.join(" · ")}`);
 }
 
+/** Bare names can acquire a new match (or ambiguity) after Radius discovery. */
+export function mayResolveRadius(models: Models, input: string, scope?: readonly ModelRef[]) {
+  const value = input.trim();
+  if (!value) return false;
+  const slash = value.indexOf("/");
+  if (slash > 0 && slash < value.length - 1) {
+    const provider = value.slice(0, slash);
+    if (models.getProvider(provider)) return provider === "radius";
+  }
+  return !scope?.length || scope.some(({ provider }) => provider === "radius");
+}
+
 /** Resolve an explicit provider/modelId, a unique bare ID, or an unambiguous
  * short alias. Saved exact refs bypass this and are never rewritten. When a
  * preference scope is active, exact provider/modelId refs remain an escape

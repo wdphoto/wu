@@ -21,7 +21,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import manifest from "../package.json" with { type: "json" };
-import { modelRefText, refOf, resolveModel, shortName } from "./names.js";
+import { mayResolveRadius, modelRefText, refOf, resolveModel, shortName } from "./names.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { supportedThinkingLevels } from "./thinking.js";
 import type { MatchPlanLogins } from "./pi-auth.js";
@@ -77,6 +77,7 @@ export type InteractiveOptions = {
   matchesPlanLogins?: MatchPlanLogins;
   clipboard?: (text: string) => Promise<void>;
   reloaded?: boolean;
+  refreshRadius?: () => Promise<void> | undefined;
   signal?: AbortSignal;
 };
 
@@ -575,7 +576,7 @@ async function edit(
     return raw?.model;
   }
 
-  function pickerCatalog(current: ModelRef | undefined) {
+  function pickerCatalog(current: ModelRef | undefined, includeRadius: boolean) {
     const entries: PickerEntry[] = [];
     if (current && !models.getModel(current.provider, current.modelId)) {
       entries.push({
@@ -589,6 +590,7 @@ async function edit(
     const scope = session.modelScope;
     const allowed = scope.length ? new Set(scope.map(modelRefText)) : undefined;
     for (const model of models.getModels()) {
+      if (!includeRadius && model.provider === "radius") continue;
       const key = modelRefText({ provider: model.provider, modelId: model.id });
       if (allowed && !allowed.has(key)) continue;
       entries.push({
@@ -605,7 +607,7 @@ async function edit(
     return entries;
   }
 
-  function filterPicker() {
+  function filterPicker(keepKey?: string) {
     if (!picker) return;
     pickerRowVisible = false;
     const query = picker.query.trim().toLowerCase();
@@ -619,22 +621,48 @@ async function edit(
       : picker.all;
     const currentIndex = picker.entries.findIndex((entry) => entry.current);
     const availableIndex = picker.entries.findIndex((entry) => !entry.unavailable);
-    picker.index = !query && currentIndex >= 0 ? currentIndex : Math.max(0, availableIndex);
+    const keptIndex = keepKey ? picker.entries.findIndex((entry) => entry.key === keepKey) : -1;
+    picker.index =
+      keptIndex >= 0
+        ? keptIndex
+        : !query && currentIndex >= 0
+          ? currentIndex
+          : Math.max(0, availableIndex);
     pickerNotice = "";
     render();
   }
 
   function openPicker() {
     editor.dismissMenu();
-    const current = currentRef();
-    const all = pickerCatalog(current);
-    picker = { query: "", all, entries: all, index: 0 };
+    const scope = session.modelScope;
+    const refresh =
+      !scope.length || scope.some(({ provider }) => provider === "radius")
+        ? options.refreshRadius?.()
+        : undefined;
+    // Do not offer bundled Radius routes that the account catalog may remove.
+    // Keep local rows usable while discovery runs, then keep query and highlight.
+    const all = pickerCatalog(currentRef(), !refresh);
+    const opened = { query: "", all, entries: all, index: 0 };
+    picker = opened;
     const currentIndex = all.findIndex((entry) => entry.current);
     const availableIndex = all.findIndex((entry) => !entry.unavailable);
     picker.index = currentIndex >= 0 ? currentIndex : Math.max(0, availableIndex);
     pickerNotice = "";
     pickerRowVisible = false;
     render();
+    void refresh?.then(
+      () => {
+        if (stopped || picker !== opened) return;
+        const key = opened.entries[opened.index]?.key;
+        opened.all = pickerCatalog(currentRef(), true);
+        filterPicker(key);
+      },
+      (error) => {
+        if (stopped || picker !== opened) return;
+        pickerNotice = String(error);
+        render();
+      },
+    );
   }
 
   function closePicker() {
@@ -1228,6 +1256,7 @@ async function edit(
   // that a recalled prompt might share with an unrelated draft.
   let explicitShell = "";
   let dequeuing = false;
+  let pendingModel: PromiseWithResolvers<boolean> | undefined;
   function dequeue() {
     if (dequeuing) return;
     dequeuing = true;
@@ -1262,7 +1291,7 @@ async function edit(
       return;
     }
     const text = input.replace(/^\\(?=\\*!)/, "");
-    if (shell || attachingShell || dequeuing) {
+    if (pendingModel || shell || attachingShell || dequeuing) {
       editor.setText(value);
       note = "Draft kept. Esc to stop work first.";
       render();
@@ -1301,6 +1330,27 @@ async function edit(
     remember(text);
     editor.setText("");
     const ticket = revision;
+    if (cmd === "/model") {
+      const input = text.slice(cmd.length);
+      const refresh = mayResolveRadius(models, input, session.modelScope)
+        ? options.refreshRadius?.()
+        : undefined;
+      if (refresh) {
+        // Reserve the change before processing another key: until the target
+        // resolves, a following prompt must not go to the previous model.
+        const cancelled = Promise.withResolvers<boolean>();
+        pendingModel = cancelled;
+        return run(async () => {
+          try {
+            if (!(await Promise.race([refresh.then(() => true), cancelled.promise])) || stopped)
+              return;
+          } finally {
+            pendingModel = undefined;
+          }
+          await command(cmd, text);
+        });
+      }
+    }
     if (cmd) return run(() => command(cmd, text));
     note = "";
     clearStatus();
@@ -1393,6 +1443,14 @@ async function edit(
         return { consume: true };
       }
     }
+    if (pendingModel && (matchesKey(data, "escape") || matchesKey(data, "ctrl+c"))) {
+      pendingModel.resolve(false);
+      // Cancel the pending selection, without swallowing an abort of active
+      // or interrupted session work.
+      if (!session.recovery && !busy()) return { consume: true };
+    }
+    if (pendingModel && (matchesKey(data, "ctrl+l") || matchesKey(data, "shift+tab")))
+      return { consume: true };
     if (matchesKey(data, "ctrl+l")) {
       openPicker();
       return { consume: true };

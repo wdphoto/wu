@@ -100,6 +100,11 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Resolve aliases to exact provider/model IDs. New defaults must not silently
   repin saved sessions. Reject unsupported thinking levels before dispatch.
   Switching providers can send retained context to the new provider.
+- Local session history does not wait for Radius catalog discovery. Opening a
+  session waits for discovery only when its saved or requested model,
+  model-name resolution, or preferences need the Radius catalog. Use the last
+  available catalog if discovery fails or times out; do not replace saved
+  pins. The model picker can show other models while discovery runs.
 - For an existing chat model in a built-in provider's catalog, use a positive
   safe-integer `providers.<provider>.modelOverrides.<modelId>.contextWindow`
   from Pi's user-level `models.json` (`~/.pi/agent` or an absolute
@@ -204,7 +209,7 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
 | --- | --- |
 | Do the views preserve the session and report outcomes honestly? | `tests/session.test.ts`, `tests/print.test.ts`, `tests/reload.test.ts`, `tests/turns.test.ts` |
 | Can interrupted work resume safely in the right checkout? | `tests/recovery.test.ts`, `tests/project-identity.test.ts`, `tests/read-only.test.ts` |
-| Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/picker.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
+| Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/picker.test.ts`, `tests/radius-refresh.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
 | Do nested tools and connection changes preserve policy? | `tests/codemode.test.ts`, `tests/mcp.test.ts`, `tests/mcp-lifecycle.test.ts` |
 
 ## Alpha readiness

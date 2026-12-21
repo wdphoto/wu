@@ -35,6 +35,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Fixed
 
+- Local session history and startup that do not need the Radius catalog no longer wait for Radius discovery.
+
 - The model picker shows credential configuration for each exact model instead of sharing the status across its provider's models.
 
 - Built-in chat models honor valid context-window overrides from Pi’s user-level `models.json` without changing endpoints, credentials, or other model settings.
