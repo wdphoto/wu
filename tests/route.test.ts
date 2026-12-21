@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { UserEntry } from "@earendil-works/pi-durable";
 import { openProviders } from "../dist/providers.js";
 import { openTestSession as openSession, childEnv, workspace } from "./fixtures.ts";
 import { barrier } from "./gates.ts";
@@ -767,5 +769,191 @@ test("a tool round can renew OpenAI OAuth and continue on the active route", asy
   } finally {
     await session.close();
     await runtime.settleCredentialWrites();
+  }
+});
+
+function routePinCount(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const row = db
+      .prepare("SELECT count(*) AS n FROM documents WHERE kind = 'wu.route' AND retired_at IS NULL")
+      .get();
+    assert.ok(row && typeof row.n === "number");
+    return row.n;
+  } finally {
+    db.close();
+  }
+}
+
+function submissionCount(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT count(*) AS n FROM submissions").get();
+    assert.ok(row && typeof row.n === "number");
+    return row.n;
+  } finally {
+    db.close();
+  }
+}
+
+function routePinRows(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return db
+      .prepare(`
+        SELECT d.id, d.retired_at, r.seq, r.kind, r.content
+        FROM documents d JOIN document_revisions r ON r.document_id = d.id
+        WHERE d.kind = 'wu.route'
+        ORDER BY d.id, r.seq
+      `)
+      .all();
+  } finally {
+    db.close();
+  }
+}
+
+test("Escape while first-prompt route verification is held admits no prompt or pin", {
+  timeout: 5000,
+}, async (t) => {
+  const dir = await staticModel(t);
+  const file = join(dir, "cancel-route.sqlite");
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return textStream("model", "next answer");
+  };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const runtime = await openProviders({ agentDir: dir, env: {} });
+  const session = await openSession(
+    file,
+    dir,
+    runtime.models,
+    { provider: "local", modelId: "model" },
+    (model) => runtime.authorize(model),
+  );
+  const gate = barrier();
+  const lateReturned = Promise.withResolvers<void>();
+  const original = session.models.getAuth.bind(session.models);
+  let held = false;
+  t.mock.method(session.models, "getAuth", async (...args: Parameters<typeof original>) => {
+    if (!held && args[1]?.signal) {
+      held = true;
+      const resolution = await original(...args);
+      await gate.pause();
+      assert.equal(args[1].signal.aborted, true);
+      lateReturned.resolve();
+      return resolution;
+    }
+    return original(...args);
+  });
+  try {
+    const sending = assert.rejects(session.send("cancel before commit"), /aborted|withdrawn/);
+    await gate.started;
+    const aborting = session.abort();
+    await Promise.all([sending, aborting]);
+    assert.equal(requests, 0);
+    gate.release();
+    await lateReturned.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(requests, 0);
+    assert.equal(routePinCount(file), 0);
+    assert.equal(routePinRows(file).length, 0);
+    assert.equal(submissionCount(file), 0);
+    const page = await session.root.entries({ order: "ascending" }, 20, undefined, ctx);
+    assert.equal(page.items.filter(UserEntry.is).length, 0);
+    assert.equal(await session.send("next prompt"), "next answer");
+    assert.equal(requests, 1);
+    assert.equal(routePinCount(file), 1);
+    const after = await session.root.entries({ order: "ascending" }, 20, undefined, ctx);
+    assert.equal(after.items.filter(UserEntry.is).length, 1);
+  } finally {
+    gate.release();
+    await session.close();
+  }
+});
+
+test("Escape during pending route verification discards recovery without inference", {
+  timeout: 5000,
+}, async (t) => {
+  const dir = await staticModel(t);
+  const file = join(dir, "pending-route-cancel.sqlite");
+  const script = join(import.meta.dirname, "route-crash.ts");
+  const crashed = spawnSync(process.execPath, [script, dir, file], {
+    cwd: dir,
+    env: childEnv(dir),
+    encoding: "utf8",
+    timeout: 6000,
+  });
+  assert.ifError(crashed.error);
+  assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return textStream("model", "fresh answer");
+  };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const runtime = await openProviders({ agentDir: dir, env: {} });
+  const session = await openSession(file, dir, runtime.models, undefined, (model) =>
+    runtime.authorize(model),
+  );
+  const authGate = barrier();
+  const discardGate = barrier();
+  const lateReturned = Promise.withResolvers<void>();
+  const original = session.models.getAuth.bind(session.models);
+  let held = false;
+  t.mock.method(session.models, "getAuth", async (...args: Parameters<typeof original>) => {
+    if (!held && args[1]?.signal) {
+      held = true;
+      const resolution = await original(...args);
+      await authGate.pause();
+      assert.equal(args[1].signal.aborted, true);
+      lateReturned.resolve();
+      return resolution;
+    }
+    return original(...args);
+  });
+  const originalAbort = session.root.abort.bind(session.root);
+  t.mock.method(session.root, "abort", async (...args: Parameters<typeof originalAbort>) => {
+    await discardGate.pause();
+    return originalAbort(...args);
+  });
+  try {
+    assert.ok(session.recovery);
+    const entriesBefore = (
+      await session.root.entries({ order: "ascending" }, 20, undefined, ctx)
+    ).items.filter(UserEntry.is).length;
+    const pinsBefore = routePinRows(file);
+    const submissionsBefore = submissionCount(file);
+    const resuming = assert.rejects(session.resume(), /aborted/);
+    await authGate.started;
+    const aborting = session.abort();
+    await resuming;
+    await discardGate.started;
+    assert.ok(session.recovery);
+    assert.equal(requests, 0);
+    authGate.release();
+    await lateReturned.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(requests, 0);
+    assert.ok(session.recovery);
+    assert.deepEqual(routePinRows(file), pinsBefore);
+    assert.equal(submissionCount(file), submissionsBefore);
+    const entriesAfter = (
+      await session.root.entries({ order: "ascending" }, 20, undefined, ctx)
+    ).items.filter(UserEntry.is).length;
+    assert.equal(entriesAfter, entriesBefore);
+    discardGate.release();
+    await aborting;
+    assert.equal(session.recovery, undefined);
+    assert.equal(await session.send("fresh prompt"), "fresh answer");
+    assert.equal(requests, 1);
+  } finally {
+    authGate.release();
+    discardGate.release();
+    await session.close();
   }
 });
