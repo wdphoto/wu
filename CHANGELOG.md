@@ -35,6 +35,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Fixed
 
+- The model picker shows credential configuration for each exact model instead of sharing the status across its provider's models.
+
 - Built-in chat models honor valid context-window overrides from Pi’s user-level `models.json` without changing endpoints, credentials, or other model settings.
 
 - Standalone `/review` requests appear in the session picker without exposing child conversations. `/usage` includes reviewer tokens once in the committed session model total.

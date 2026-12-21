@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,6 +16,98 @@ function pause(ms = 80) {
 }
 const script = join(import.meta.dirname, "interactive.ts");
 const leave = "\x1b[?2004l";
+
+const headerSecret = "picker-fixture-private-header";
+
+async function pickerAuthWorkspace(t: TestContext) {
+  const cwd = await workspace(t);
+  await writeFile(
+    join(cwd, "models.json"),
+    JSON.stringify({
+      providers: {
+        "picker-auth": {
+          baseUrl: "http://127.0.0.1:19994/v1",
+          // This header satisfies the Anthropic adapter, but not OpenAI's.
+          headers: { "x-api-key": headerSecret },
+          models: [
+            { id: "header-model", api: "anthropic-messages" },
+            { id: "key-model", api: "openai-completions" },
+          ],
+        },
+      },
+    }),
+  );
+  return cwd;
+}
+
+test("picker auth status is per model and does not authorize dispatch", async (t) => {
+  const cwd = await pickerAuthWorkspace(t);
+  let output = "";
+  await runTerminal(
+    cwd,
+    cli,
+    { ...offline, WU_MODEL: "picker-auth/header-model" },
+    async (tty, expect) => {
+      tty.onData((chunk) => {
+        output += chunk;
+      });
+      await expect("header-model");
+      tty.write("\x0c");
+      await expect("auth: Pi models.json headers · configured · draft preserved below");
+      tty.write("picker-auth/key-model");
+      await expect("filter › picker-auth/key-model");
+      await expect("auth: not configured · draft preserved below");
+      // Missing credentials are informational in the picker; the send guard
+      // must still reject the selected model's request without a fetch.
+      tty.write("\r");
+      await expect("Model set: picker-auth/key-model · account access not checked");
+      await expect("Auth: not configured · credentials not configured");
+      tty.write("must not reach the provider\r");
+      await expect("Authentication for picker-auth (picker-auth) is not configured");
+      // A rejected send returns the prompt to the editor.
+      tty.write("\x15/quit\r");
+      await expect(leave);
+    },
+  );
+  const text = stripVTControlCharacters(output);
+  assert.ok(!text.includes(headerSecret), "picker leaked a credential");
+  assert.doesNotMatch(text, /picker-auth\/key-model +Pi models\.json headers · configured/);
+});
+
+test("picker auth results stay with their model when the second lookup finishes first", async (t) => {
+  const cwd = await pickerAuthWorkspace(t);
+  let output = "";
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "picker-auth-tty.ts"),
+    {},
+    async (tty, expect) => {
+      tty.onData((chunk) => {
+        output += chunk;
+      });
+      await expect("header-model");
+      tty.write("\x0c");
+      await expect("Model picker");
+      tty.write("\x1b[B");
+      await expect("auth: not configured · draft preserved below");
+      // The first lookup is still held. Its late result must not replace the
+      // second model's cached status, and repainting must not start more lookups.
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("[first auth released]");
+      tty.write("\x1b[A");
+      await expect("auth: Pi models.json headers · configured · draft preserved below");
+      tty.write("\x1b[B");
+      await expect("auth: not configured · draft preserved below");
+      tty.write("\x0c/quit\r");
+      await expect(leave);
+    },
+  );
+  const text = stripVTControlCharacters(output);
+  assert.ok(!text.includes(headerSecret), "picker leaked a credential");
+  assert.match(text, /picker-auth\/header-model +Pi models\.json headers · configured/);
+  assert.match(text, /picker-auth\/key-model +not configured/);
+  assert.doesNotMatch(text, /picker-auth\/key-model +Pi models\.json headers · configured/);
+});
 
 test("Ctrl+L opens an in-pane picker, filters provider-qualified IDs, and preserves the draft cursor", async (t) => {
   const cwd = await workspace(t);

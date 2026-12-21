@@ -544,17 +544,16 @@ async function edit(
 
   function loadPickerMeta() {
     if (!picker) return;
-    for (const entry of pickerVisibleEntries) {
-      if (entry.unavailable) continue;
-      if (pickerAuthMeta.has(entry.provider) || pickerAuthPending.has(entry.provider)) continue;
-      pickerAuthPending.add(entry.provider);
-      const provider = entry.provider;
-      const modelId = entry.modelId;
+    for (const { key, provider, modelId, unavailable } of pickerVisibleEntries) {
+      if (unavailable) continue;
+      // Models under the same provider can have different auth requirements.
+      if (pickerAuthMeta.has(key) || pickerAuthPending.has(key)) continue;
+      pickerAuthPending.add(key);
       void (async () => {
         try {
           const auth = await authInfo({ provider, modelId });
           pickerAuthMeta.set(
-            provider,
+            key,
             auth.configured
               ? `${auth.route} · configured`
               : auth.route === "not configured"
@@ -564,7 +563,7 @@ async function edit(
         } catch {
           /* Leave meta blank if auth status cannot be described. */
         } finally {
-          pickerAuthPending.delete(provider);
+          pickerAuthPending.delete(key);
           if (picker && !stopped) render();
         }
       })();
@@ -716,7 +715,7 @@ async function edit(
 
   function pickerMetaFor(entry: PickerEntry) {
     if (entry.unavailable) return "not in catalog";
-    return pickerAuthMeta.get(entry.provider) ?? "";
+    return pickerAuthMeta.get(entry.key) ?? "";
   }
 
   function pickerRowMeta(entry: PickerEntry) {

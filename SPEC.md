@@ -116,8 +116,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   Never silently switch account, authentication or billing routes. Lock
   contention can be retried; distinguish a rejected renewal from a rotation
   that may not have been saved. A configured login is not proof of model
-  access. Report unavailable quota as unavailable, not as zero or a previous
-  provider's reading.
+  access. The model picker shows credential configuration for each exact model;
+  its display does not authorize requests. Report unavailable quota as
+  unavailable, not as zero or a previous provider's reading.
 
 ## Tools and integrations
 
@@ -203,7 +204,7 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
 | --- | --- |
 | Do the views preserve the session and report outcomes honestly? | `tests/session.test.ts`, `tests/print.test.ts`, `tests/reload.test.ts`, `tests/turns.test.ts` |
 | Can interrupted work resume safely in the right checkout? | `tests/recovery.test.ts`, `tests/project-identity.test.ts`, `tests/read-only.test.ts` |
-| Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
+| Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/picker.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
 | Do nested tools and connection changes preserve policy? | `tests/codemode.test.ts`, `tests/mcp.test.ts`, `tests/mcp-lifecycle.test.ts` |
 
 ## Alpha readiness
