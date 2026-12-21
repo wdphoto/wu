@@ -45,6 +45,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - The footer distinguishes an automatic provider wait from recovery requiring
   user input. Only Durable’s deferred response state signals a provider wait,
   never silence or estimated token speed. The terminal does not start polls.
+- Session discovery and previews do not migrate saved databases. Wu refuses to
+  open unsupported schemas. If an unavailable file might be the latest, `wu -c`
+  refuses to guess rather than continuing another session.
 - Reload and resume reopen the selected session. Pending work is not a new user
   prompt. Recovery must distinguish completed effects from uncertain ones. Never
   silently replay a potentially mutating call whose outcome is unknown. After a
@@ -209,6 +212,7 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
 | --- | --- |
 | Do the views preserve the session and report outcomes honestly? | `tests/session.test.ts`, `tests/print.test.ts`, `tests/reload.test.ts`, `tests/turns.test.ts` |
 | Can interrupted work resume safely in the right checkout? | `tests/recovery.test.ts`, `tests/project-identity.test.ts`, `tests/read-only.test.ts` |
+| Do history and selection preserve existing databases and reject unsupported schemas? | `tests/storage.test.ts`, `tests/session-upgrade.test.ts` |
 | Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/picker.test.ts`, `tests/radius-refresh.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
 | Do nested tools and connection changes preserve policy? | `tests/codemode.test.ts`, `tests/mcp.test.ts`, `tests/mcp-lifecycle.test.ts` |
 

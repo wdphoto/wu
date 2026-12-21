@@ -280,6 +280,14 @@ export function snapshotSqlite(source: string, destination: string) {
   }
 }
 
+// The direct readers below are checked against Durable's default SQLite v3
+// layout. `classifySession` gates opening an existing file; `inspect` gates
+// discovery and selection within one read snapshot. Keep the literal version
+// checks until the queries and old-store fixtures have been verified against a
+// new schema. Durable's SQLite opener runs migrations before Harness options
+// (including inspect-only) can apply. `sessionHasPendingWork` and
+// `sessionReadOnly` are open-time details, not independent compatibility checks.
+
 /** Whether the session has live tasks or unsettled submissions that a
  * writable harness open may reconcile or commit. */
 export function sessionHasPendingWork(file: string): boolean {
@@ -350,9 +358,8 @@ export function classifySession(file: string, checkoutIdentity: string | undefin
   }
 }
 
-// File mtimes measure checkpoints, not conversation activity. A single read
-// sees committed WAL frames too. Durable 1.10's storage opener runs migrations
-// even in read-only mode, so keep this schema-dependent query here.
+// File mtimes measure checkpoints, not conversation activity. The preview
+// reads the latest committed root activity, including frames in the WAL.
 function inspect(
   file: string,
   checkoutIdentity: string | undefined,
