@@ -88,6 +88,8 @@ Use `/mcp` in the interactive terminal to show configured servers, state, tools 
 
 Sessions created by Wu 0.0.39 or earlier lack checkout identity tracking. Wu excludes them from `wu -c` and shows them as inspect-only history in `wu -r`; editing, prompting, discarding and `/continue` are refused, and the original session is left untouched. Start a new session to work in that directory.
 
+While Wu is busy, Enter sends a steering prompt and Alt+Enter queues a follow-up. Alt+Up returns queued prompts to the editor ahead of your draft; any prompt that already left the queue stays out of the draft. Use `/compact [instructions]` to summarize context, optionally with a focus such as `/compact keep the failing test and its cause`.
+
 Withdrawn queued prompts are recorded compactly in the conversation with their reason and order after a failed or aborted turn. `/restore N` puts the full prompt back in the editor without sending it or overwriting a non-empty draft. `/dismiss N` clears one withdrawn note, and `/dismiss` clears all of them without rewriting durable history. Output-limit replies are marked incomplete in history; print mode exits nonzero with an actionable stderr notice after writing any committed partial answer once.
 
 Use `/theme dark` for Wax or `/theme light` for Paper in a truecolor terminal. Wu remembers your choice. `/theme terminal` restores the default terminal colors. The footer's single status light carries activity: it stays solid green when a turn finishes until the next prompt, and `WU_REDUCED_MOTION=1` keeps it steady instead of blinking.

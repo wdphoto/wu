@@ -47,9 +47,11 @@ test("the terminal shows queued input before continuing a not-yet-started comman
   await crash(cwd, file, "tool");
   const script = join(import.meta.dirname, "interactive.ts");
   await runTerminal(cwd, script, {}, async (tty, expect) => {
-    await expect("Queued 1: queued follow-up");
+    await expect("Follow-up: queued follow-up");
     await expect("bash not started");
     await expect("Paused");
+    tty.write("\x1b[1;3A");
+    await expect("Resolve interrupted work first");
     assert.equal(existsSync(join(cwd, "marker")), false);
     const path = "/Users/example/Desktop/Screenshot with spaces.png";
     tty.write(`\x1b[200~${path}\x1b[201~\r`);
@@ -59,6 +61,7 @@ test("the terminal shows queued input before continuing a not-yet-started comman
     await expect(path + "!");
     tty.write("\x15/continue\r");
     await expect("Finished the command.");
+    await expect("Follow-up answered.");
     assert.equal(await readFile(join(cwd, "marker"), "utf8"), "once\n");
     tty.write("/quit\r");
   });

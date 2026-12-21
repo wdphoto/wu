@@ -9,12 +9,16 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Added
 
+- Alt+Up withdraws queued prompts back to the editor ahead of the current draft. `/compact [instructions]` accepts an optional focus for Durable's summary.
+
 - The footer shows a slow blue pulse and an automatic wait message when Durable is polling a deferred provider response. ANSI terminals alternate faint and normal blue. A quiet stream alone does not trigger it.
 
 - Wu-owned MCP support through `$WU_HOME/mcp.json` (stdio and Streamable HTTP servers, exposures `codemode`/`deferred`/`direct`/`hidden`, env/header interpolation, OAuth credentials in `$WU_HOME/mcp-auth.json`, provider-token auth). Connected tools use `mcp__<server>__<tool>` names behind Wu's guard, checkout identity and unsafe replay policy; codemode namespaces, automatic `tool_search` for deferred tools, bounded results with full-output spill, images, read-only exclusion and clean shutdown are included. Added `wu mcp add|remove|list|login|logout|reconnect` and `/mcp` session controls.
 - Offline MCP fixture tests cover config validation, stdio/HTTP transports, headers, OAuth tokens, direct/codemode/deferred tools, tool-list changes, output limits, errors, images, checkout blocking, read-only isolation, CLI commands and the interactive `/mcp` view.
 
 ### Changed
+
+- Enter steers while a turn is active; Alt+Enter queues a follow-up. Queued rows distinguish `Steering:` from `Follow-up:` using Durable's inbox.
 
 - Ctrl+R inspects tool groups, calls and inline page controls without replacing the draft. Open results can also be paged by clicking Earlier page or Latest page.
 - Sent prompts now wrap under a literal `>` gutter distinct from assistant quotes.

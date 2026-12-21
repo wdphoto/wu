@@ -6,7 +6,8 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { cli, workspace, fauxSession, withHome } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 import { project } from "../dist/storage.js";
-import { live } from "../dist/session.js";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
+import { live, withdrawn } from "../dist/session.js";
 
 const script = join(import.meta.dirname, "interactive.ts");
 const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "unused" };
@@ -270,9 +271,9 @@ test("queued prompts stay in Durable order across an interrupted turn", async (t
       tty.write("first\r");
       await expect("[waiting]");
       tty.write("second\r");
-      await expect("Queued 1: second");
+      await expect("Steering: second");
       tty.write("third\r");
-      await expect("Queued 2: third");
+      await expect("Steering: third");
       await expect("1/3");
       process.kill(tty.pid, "SIGUSR2");
     },
@@ -299,8 +300,8 @@ test("queued prompts stay in Durable order across an interrupted turn", async (t
     await again.close();
   }
   await runTerminal(cwd, script, {}, async (tty, expect) => {
-    await expect("Queued 1: second");
-    await expect("Queued 2: third");
+    await expect("Steering: second");
+    await expect("Steering: third");
     await expect("1/3");
     tty.write("\x1b");
     await expect("aborted");
@@ -455,3 +456,126 @@ test("a retired saved model can be replaced without quitting", async (t) => {
     ["-c"],
   );
 });
+
+test("Enter steers at a Durable tool boundary and Alt+Enter follows the answer", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, { NATIVE_QUEUE_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[native queue waiting]");
+    tty.write("/quit\r");
+    await expect("Esc to stop work first");
+    tty.write("later follow-up\x1b[13;3u");
+    await expect("Follow-up: later follow-up");
+    tty.write("steer now\r");
+    await expect("Steering: steer now");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Steered answer.");
+    await expect("Queued answer.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("Alt+Up restores Durable queued prompts before the current draft without sending", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, { QUEUE_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("first queued\r");
+    await expect("Steering: first queued");
+    tty.write("second queued\x1b[13;3u");
+    await expect("Follow-up: second queued");
+    tty.write("current draft\x1b[1;3A");
+    await expect("Restored 2 queued prompts to the editor");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("First done.");
+    tty.write("\r");
+    await expect("Follow-up done.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+  const session = await fauxSession(cwd).open();
+  try {
+    assert.deepEqual(
+      session.watch.value.entries
+        .flatMap((entry) => entry.model ?? [])
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+      ["first", "first queued\n\nsecond queued\n\ncurrent draft"],
+    );
+    const transcript = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    );
+    assert.deepEqual(withdrawn(transcript.merge(session.watch.value)), []);
+    assert.equal(session.promptTotal, 4);
+  } finally {
+    await session.close();
+  }
+});
+
+for (const boundary of ["abort", "commit"] as const) {
+  test(`shutdown with Alt+Up held after Durable ${boundary} does not lose queued drafts`, async (t) => {
+    const cwd = await workspace(t);
+    let output = "";
+    await runTerminal(
+      cwd,
+      script,
+      { DEQUEUE_SHUTDOWN_TEST: boundary },
+      async (tty, expect) => {
+        tty.onData((data) => {
+          output += data;
+        });
+        await expect("faux-1");
+        tty.write("first\r");
+        await expect("[provider started]");
+        tty.write("first queued\r");
+        await expect("Steering: first queued");
+        tty.write("second queued\x1b[13;3u");
+        await expect("Follow-up: second queued");
+        tty.write("current draft\x1b[1;3A");
+        await expect("[dequeue held]");
+        process.kill(tty.pid, "SIGHUP");
+        await expect("[cooked]");
+      },
+      [],
+      129,
+    );
+    const reopened = await fauxSession(cwd).open();
+    try {
+      const transcript = new ConversationTranscript((q, n, c) =>
+        reopened.root.entries(q, n, undefined, c),
+      );
+      const recovered = withdrawn(transcript.merge(reopened.watch.value)).map(({ text }) => text);
+      assert.deepEqual(
+        { delivered: output.includes("[editor received queued draft]"), recovered },
+        boundary === "abort"
+          ? { delivered: false, recovered: ["first queued", "second queued"] }
+          : { delivered: true, recovered: [] },
+      );
+    } finally {
+      await reopened.close();
+    }
+  });
+}
+
+for (const [mode, command] of [
+  ["custom", "/compact    Keep the failing test and its cause.   "],
+  ["default", "/compact"],
+]) {
+  test(`/compact uses ${mode} instructions through Durable`, async (t) => {
+    const cwd = await workspace(t);
+    await runTerminal(cwd, script, { COMPACT_INPUT_TEST: mode }, async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("first\r");
+      await expect("First answer.");
+      tty.write("second\r");
+      await expect("Second answer.");
+      tty.write(`${command}\r`);
+      await expect("Compacted");
+      tty.write("/quit\r");
+      await expect(leave);
+    });
+  });
+}

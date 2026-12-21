@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { ConversationTranscript } from "@earendil-works/pi-durable";
+import { ConversationTranscript, Harness } from "@earendil-works/pi-durable";
 import {
   fauxAssistantMessage as reply,
   fauxToolCall as call,
@@ -101,6 +101,66 @@ test("withdrawn follow-ups are durable, ordered and keep the primary failure", a
     );
   } finally {
     await reopened.close();
+  }
+});
+
+test("dequeue skips input placed after the inbox snapshot and restores only successful aborts", {
+  timeout: 8000,
+}, async (t) => {
+  const { fake, open } = await fixture(t);
+  const round = barrier();
+  const steered = barrier();
+  const abort = barrier();
+  const openHarness = Harness.open;
+  t.mock.method(Harness, "open", async (...args: Parameters<typeof openHarness>) => {
+    const harness = await openHarness(...args);
+    const abortSubmission = harness.abortSubmission.bind(harness);
+    harness.abortSubmission = async (...args) => {
+      await abort.pause();
+      return abortSubmission(...args);
+    };
+    return harness;
+  });
+  fake.setResponses([
+    async () => {
+      await round.pause();
+      return reply(call("bash", { command: "echo round" }), { stopReason: "toolUse" });
+    },
+    async () => {
+      await steered.pause();
+      return reply("Steered answer.");
+    },
+  ]);
+  const session = await open();
+  try {
+    const first = session.send("first");
+    await round.started;
+    const steering = Promise.withResolvers<void>();
+    const followUp = Promise.withResolvers<void>();
+    const steer = session.send("placed while dequeuing", steering.resolve, "steer");
+    const later = session.send("still queued", followUp.resolve, "followUp");
+    const cancelled = assert.rejects(later, { name: "Cancelled" });
+    await Promise.all([steering.promise, followUp.promise]);
+    const drafts: string[] = [];
+    const dequeue = session.dequeue((texts) => {
+      drafts.push(...texts);
+      return true;
+    });
+    await abort.started;
+    round.release();
+    await steered.started;
+    abort.release();
+    assert.deepEqual(await dequeue, { restored: 1, skipped: 1 });
+    assert.deepEqual(drafts, ["still queued"]);
+    await cancelled;
+    steered.release();
+    assert.deepEqual(await Promise.all([first, steer]), ["Steered answer.", "Steered answer."]);
+    assert.deepEqual(withdrawn(await viewOf(session)), []);
+  } finally {
+    round.release();
+    abort.release();
+    steered.release();
+    await session.close();
   }
 });
 

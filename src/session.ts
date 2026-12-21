@@ -54,6 +54,7 @@ import {
   GenerationTask,
   Harness,
   hook,
+  InboxDoc,
   LiveDoc,
   ToolTask,
   section,
@@ -188,7 +189,7 @@ export const withdrawn = (view: Pick<TranscriptView, "items">): WithdrawnPrompt[
   return prompts.sort((a, b) => a.seq - b.seq);
 };
 
-/** Pending admission was cancelled by Escape, not failed. */
+/** An admission cancelled by Escape, or queued input returned to the editor. */
 export class Cancelled extends Error {
   constructor() {
     super("aborted");
@@ -1915,8 +1916,10 @@ async function openSessionAttempt(
       }
 
       async function recordWithdrawnPrompt(prompt: PendingPrompt, reason: string, detail?: string) {
-        await root.commit(async (tx) => {
+        return root.commit(async (tx) => {
           const pending = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
+          if (!pending.prompts.some((item) => item.id === prompt.id))
+            return pending.withdrawn?.includes(prompt.id) ?? false;
           pending.prompts = pending.prompts.filter((item) => item.id !== prompt.id);
           pending.withdrawn ??= [];
           if (!pending.withdrawn.includes(prompt.id)) {
@@ -1931,6 +1934,7 @@ async function openSessionAttempt(
               },
             });
           }
+          return true;
         }, ctx);
       }
 
@@ -2435,6 +2439,41 @@ async function openSessionAttempt(
         get queued() {
           return recovery.queued;
         },
+        dequeue: (deliver: (texts: readonly string[]) => boolean) =>
+          ordered(async () => {
+            if (closing) throw new Cancelled();
+            assertInspectable();
+            recovery.ready();
+            const inbox = await harness.snapshot(InboxDoc, root.id, ctx);
+            const restored: string[] = [];
+            const removed = new Set<SubmissionId>();
+            let skipped = 0;
+            for (const item of inbox?.items ?? []) {
+              // Wu submits text. Never withdraw compaction writes or turn
+              // structured input into an incomplete draft.
+              if (item.mode === "write" || typeof item.content !== "string") continue;
+              if (closing) throw new Cancelled();
+              assertInspectable();
+              if ((await harness.abortSubmission(item.id, ctx, root.id)) === "aborted") {
+                restored.push(item.content);
+                removed.add(item.id);
+              } else skipped++;
+            }
+            if (!removed.size) return { restored: 0, skipped };
+            if (closing) throw new Cancelled();
+            assertInspectable();
+            // Hand off to the live editor before removing the recovery record.
+            // If shutdown wins or an abort fails, the ledger stays intact for
+            // the send waiter (ordered behind this action) or the next opener.
+            if (!deliver(restored)) return { restored: 0, skipped };
+            await root.commit(async (tx) => {
+              const doc = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
+              if (closing) throw new Cancelled();
+              assertInspectable();
+              doc.prompts = doc.prompts.filter((item) => !removed.has(item.id));
+            }, ctx);
+            return { restored: restored.length, skipped };
+          }),
         dismiss: (ids?: readonly SubmissionId[]) =>
           ordered(async () => {
             assertInspectable();
@@ -2470,8 +2509,8 @@ async function openSessionAttempt(
             await recovery.resume(check);
             check();
           }, true),
-        async compact() {
-          const id = await admit(() => root.compact("", ctx));
+        async compact(instructions?: string) {
+          const id = await admit(() => root.compact(instructions?.trim() || undefined, ctx));
           // Neither wait belongs on the admission queue: Escape must still reach Durable.
           const { outcome } = (await harness.waitForTask(id, ctx)).state;
           if (outcome.status === "aborted") throw Error("Compaction aborted");
@@ -2630,10 +2669,14 @@ async function openSessionAttempt(
             return { ref, selected, levels, thinkingLevel: next, unchanged: false };
           });
         },
-        async send(content: string, onAdmitted?: () => void) {
+        async send(
+          content: string,
+          onAdmitted?: () => void,
+          whenBusy: "steer" | "followUp" = "followUp",
+        ) {
           const prompt = await admit(async () => {
             const accepted = await root.commit(async (tx) => {
-              const id = await root.admit(tx, { type: "input", content });
+              const id = await root.admit(tx, { type: "input", content, whenBusy });
               const doc = (await tx.doc(PendingPromptsDoc, root.id)) as unknown as PendingPrompts;
               const prompt: PendingPrompt = { seq: doc.nextSeq++, id, text: content };
               doc.prompts.push(prompt);
@@ -2665,7 +2708,10 @@ async function openSessionAttempt(
           }
           if (result.type === "input" && result.entry === undefined) {
             const detail = detailText(result.detail);
-            await recordWithdrawnPrompt(prompt, result.reason, detail);
+            const withdrawn = await ordered(() =>
+              recordWithdrawnPrompt(prompt, result.reason, detail),
+            );
+            if (!withdrawn && result.reason === "aborted") throw new Cancelled();
             throw new WithdrawnPromptError(content, result.reason, detail);
           }
           await removePendingPrompt(submissionId);

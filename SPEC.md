@@ -46,9 +46,22 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Reload and resume reopen the selected session. Pending work is not a new user
   prompt. Recovery must distinguish completed effects from uncertain ones. Never
   silently replay a potentially mutating call whose outcome is unknown.
-- Preserve withdrawn prompts for deliberate recovery. Restoring a prompt puts it
-  in the editor without sending it or overwriting a nonempty draft. On narrow
-  terminals, prioritize the numbered recovery commands over preview text.
+- For terminal prompts, Enter steers while busy and Alt+Enter queues a follow-up.
+  Durable decides when to place each input; the terminal shows its inbox in
+  order and labels steers and follow-ups separately. Alt+Enter does not run
+  slash or shell commands.
+- Alt+Up asks Durable to withdraw queued text inputs, not compaction writes or
+  interrupted work awaiting recovery. Only successful withdrawals return to the
+  editor, in queue order ahead of the current draft, without sending. Report
+  inputs that are no longer queued rather than restoring them. Successful edits
+  return to the draft, not the numbered recovery list. If shutdown prevents
+  delivery to the editor, withdrawn prompts remain available for recovery.
+- Preserve prompts withdrawn by a failed or aborted turn for deliberate recovery.
+  `/restore N` puts a prompt in the editor without sending it or overwriting a
+  nonempty draft. On narrow terminals, prioritize the numbered recovery commands
+  over preview text.
+- `/compact [instructions]` uses Durable's manual compaction task. Pass trimmed
+  instructions when supplied; otherwise use the default summary prompt.
 - Ctrl+R inspects tool groups, calls and page controls in the transcript.
   Up and Down move the pointer, Enter activates it and Esc returns to the
   unchanged draft. Open paged results also offer a clickable page control.

@@ -143,7 +143,7 @@ test("moving to a new line dismisses a stale completion menu", { skip: !hasHelpe
     await expect("faux-1");
     tty.write("Read @scre");
     await expect("src/screen.ts");
-    tty.write("\x1b\r");
+    tty.write("\x1b[13;2u"); // Shift+Enter; legacy Esc+CR is also used for Alt+Enter.
     await expect("Read @scre");
     tty.write("\r");
     await expect("copy me answer");
@@ -310,9 +310,9 @@ test("withdrawn notes compact and /dismiss clears them durably", async (t) => {
     tty.write("first\r");
     await expect("[waiting]");
     tty.write("second\r");
-    await expect("Queued 1: second");
+    await expect("Steering: second");
     tty.write("third\r");
-    await expect("Queued 2: third");
+    await expect("Steering: third");
     process.kill(tty.pid, "SIGUSR2");
     await expect("Withdrawn #2 · second · run_failed · /restore 2 · /dismiss 2");
     await expect("Withdrawn #3 · third · run_failed · /restore 3 · /dismiss 3");

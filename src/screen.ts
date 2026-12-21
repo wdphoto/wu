@@ -811,7 +811,7 @@ function directory(cwd: string) {
 function queuedPrompts(inbox: unknown) {
   if (!inbox || typeof inbox !== "object" || !("items" in inbox) || !Array.isArray(inbox.items))
     return [];
-  const prompts: string[] = [];
+  const prompts: { mode: "steer" | "followUp"; text: string }[] = [];
   const items: unknown[] = inbox.items;
   for (const item of items) {
     if (!item || typeof item !== "object" || !("mode" in item) || !("content" in item)) continue;
@@ -834,7 +834,7 @@ function queuedPrompts(inbox: unknown) {
               )
               .join("")
           : "[unavailable]";
-    prompts.push(clean(text));
+    prompts.push({ mode: item.mode, text: clean(text) });
   }
   return prompts;
 }
@@ -1602,8 +1602,9 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const pending = queuedPrompts(
       session.queued ? { items: session.queued } : view.docs["pi.inbox"],
     );
-    for (const [index, prompt] of pending.entries()) {
-      body.addChild(new Text(dim("Queued " + (index + 1) + ": " + prompt), 1, 0));
+    for (const { mode, text } of pending) {
+      const label = mode === "steer" ? "Steering:" : "Follow-up:";
+      body.addChild(new Text(dim(`${label} ${text}`), 1, 0));
     }
     const liveEntries: LiveEntry[] = [];
     for (const slot of activeSlots) {

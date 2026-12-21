@@ -1,6 +1,7 @@
 /** PTY child: run the real editor and Durable scheduler with a controllable model. */
 import assert from "node:assert/strict";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { Harness } from "@earendil-works/pi-durable";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import {
@@ -10,6 +11,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { Markdown } from "@earendil-works/pi-tui";
+import { CommandEditor } from "../dist/screen.js";
 import { interactive } from "../dist/tui.js";
 import { fauxSession } from "./fixtures.ts";
 
@@ -47,6 +49,27 @@ if (process.env.QUEUE_TEST) {
     },
     reply("Follow-up done."),
     reply("Draft done."),
+  ]);
+}
+if (process.env.NATIVE_QUEUE_TEST) {
+  fake.setResponses([
+    async () => {
+      const release = once(process, "SIGUSR2");
+      process.stderr.write("[native queue waiting]");
+      await release;
+      return reply(fauxToolCall("bash", { command: "echo round" }), { stopReason: "toolUse" });
+    },
+    ({ messages }) => {
+      const inputs = messages
+        .filter((message) => message.role === "user")
+        .map((message) => message.content);
+      assert.deepEqual(inputs, ["first", "steer now"]);
+      return reply("Steered answer.");
+    },
+    ({ messages }) => {
+      assert.equal(messages.at(-1)?.content, "later follow-up");
+      return reply("Queued answer.");
+    },
   ]);
 }
 if (process.env.TYPE_TEST) {
@@ -135,6 +158,26 @@ if (process.env.FOLD_TEST === "mixed") {
     reply("Mixed done."),
   ]);
 }
+const shutdownBoundary = process.env.DEQUEUE_SHUTDOWN_TEST;
+const releaseDequeue = Promise.withResolvers<void>();
+async function holdDequeue() {
+  process.stderr.write("[dequeue held]");
+  await releaseDequeue.promise;
+}
+if (shutdownBoundary === "abort") {
+  const openHarness = Harness.open;
+  Harness.open = async (...args) => {
+    const harness = await openHarness(...args);
+    const abortSubmission = harness.abortSubmission.bind(harness);
+    let aborted = 0;
+    harness.abortSubmission = async (...args) => {
+      const outcome = await abortSubmission(...args);
+      if (outcome === "aborted" && ++aborted === 2) await holdDequeue();
+      return outcome;
+    };
+    return harness;
+  };
+}
 let first = true;
 const session = await open(
   process.env.PREFLIGHT_TEST
@@ -148,6 +191,58 @@ const session = await open(
       }
     : undefined,
 );
+if (shutdownBoundary) {
+  const finished = Promise.withResolvers<void>();
+  let dequeuing = false;
+  const dequeue = session.dequeue;
+  session.dequeue = async (...args) => {
+    dequeuing = true;
+    try {
+      return await dequeue(...args);
+    } finally {
+      dequeuing = false;
+      finished.resolve();
+    }
+  };
+  if (shutdownBoundary === "commit") {
+    const commit = session.root.commit.bind(session.root);
+    session.root.commit = async (...args) => {
+      const result = await commit(...args);
+      if (dequeuing) await holdDequeue();
+      return result;
+    };
+  }
+  const setText = CommandEditor.prototype.setText;
+  CommandEditor.prototype.setText = function (text) {
+    setText.call(this, text);
+    if (text === "first queued\n\nsecond queued\n\ncurrent draft")
+      process.stderr.write("[editor received queued draft]");
+  };
+  const close = session.close;
+  session.close = async () => {
+    // The real TUI has stopped. Unblock the operation before closing storage
+    // so the handoff is tested independently of a fetch on a closed database.
+    releaseDequeue.resolve();
+    await finished.promise;
+    await close();
+  };
+}
+if (process.env.COMPACT_INPUT_TEST) {
+  await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
+  fake.setResponses([
+    reply("First answer."),
+    reply("Second answer."),
+    ({ messages }) => {
+      const content = messages.at(-1)?.content;
+      assert.ok(Array.isArray(content));
+      const text = content.map((part) => (part.type === "text" ? part.text : "")).join("");
+      if (process.env.COMPACT_INPUT_TEST === "default")
+        assert.doesNotMatch(text, /Additional focus:/);
+      else assert.ok(text.endsWith("\n\nAdditional focus: Keep the failing test and its cause."));
+      return reply("Compacted details.");
+    },
+  ]);
+}
 if (process.env.COPY_TEST === "1") fake.setResponses([reply("copy me answer")]);
 if (process.env.COPY_TEST === "2")
   fake.setResponses([

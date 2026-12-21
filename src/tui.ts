@@ -53,9 +53,9 @@ import { userShell } from "./user-shell.js";
 import { commandName } from "./commands.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact [instructions] · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
 const hotkeys =
-  "Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
+  "Enter steer · Alt+Enter follow-up · Alt+Up edit queued prompts · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
 export type AuthDescribe = (ref?: ModelRef) => AuthInfo | Promise<AuthInfo>;
 const defaultAuth: AuthDescribe = () => ({ route: "custom", configured: false });
@@ -960,7 +960,8 @@ async function edit(
     note = "";
     clearStatus();
     const rest = text.slice(cmd.length).trim();
-    const [arg, extra] = cmd === "/model" ? [rest, undefined] : rest.split(/\s+/, 2);
+    const [arg, extra] =
+      cmd === "/model" || cmd === "/compact" ? [rest, undefined] : rest.split(/\s+/, 2);
     const next = exitCommands.get(cmd);
     if (
       (extra && cmd !== "/mcp") ||
@@ -971,6 +972,7 @@ async function edit(
           "/restore",
           "/dismiss",
           "/model",
+          "/compact",
           "/thinking",
           "/theme",
           "/mcp",
@@ -1152,7 +1154,7 @@ async function edit(
       }
     } else if (cmd === "/compact") {
       if (session.recovery) throw Error("Resolve interrupted work first");
-      note = await session.compact();
+      note = await session.compact(arg);
     } else if (cmd === "/continue") {
       if (session.recovery) await session.resume();
       else note = help;
@@ -1205,7 +1207,32 @@ async function edit(
   // the exact shell action to have been visible, not supplied by a marker
   // that a recalled prompt might share with an unrelated draft.
   let explicitShell = "";
-  editor.onSubmit = (value) => {
+  let dequeuing = false;
+  function dequeue() {
+    if (dequeuing) return;
+    dequeuing = true;
+    run(async () => {
+      try {
+        const { restored, skipped } = await session.dequeue((texts) => {
+          if (stopped) return false;
+          const draft = editor.getExpandedText();
+          const text = promptDraft(texts.join("\n\n"));
+          editor.setText(draft ? `${text}\n\n${draft}` : text);
+          render();
+          return true;
+        });
+        if (stopped) return;
+        const restoredNote = restored
+          ? `Restored ${restored} queued prompt${restored === 1 ? "" : "s"} to the editor`
+          : "";
+        const skippedNote = skipped ? `Skipped ${skipped} no longer queued` : "";
+        statusNote([restoredNote, skippedNote].filter(Boolean).join(" · ") || "No queued prompts");
+      } finally {
+        dequeuing = false;
+      }
+    });
+  }
+  function submit(value: string, whenBusy: "steer" | "followUp") {
     const input = value.trim();
     if (!input) return;
     if (input.startsWith("!") && input !== explicitShell) {
@@ -1215,7 +1242,7 @@ async function edit(
       return;
     }
     const text = input.replace(/^\\(?=\\*!)/, "");
-    if (shell || attachingShell) {
+    if (shell || attachingShell || dequeuing) {
       editor.setText(value);
       note = "Draft kept. Esc to stop work first.";
       render();
@@ -1266,15 +1293,19 @@ async function edit(
       // it back in the editor could replay tools on the next Enter.
       let admitted = false;
       try {
-        await session.send(text + attachment, () => {
-          followSubmittedPrompt();
-          if (attachment) {
-            pendingShell = "";
-            attachingShell = false;
-          }
-          admitted = true;
-          render();
-        });
+        await session.send(
+          text + attachment,
+          () => {
+            followSubmittedPrompt();
+            if (attachment) {
+              pendingShell = "";
+              attachingShell = false;
+            }
+            admitted = true;
+            render();
+          },
+          whenBusy,
+        );
         if (session.lastOutcome?.incomplete)
           note = "Reply stopped at the output limit; output is incomplete.";
       } catch (error) {
@@ -1283,7 +1314,8 @@ async function edit(
         throw error;
       }
     });
-  };
+  }
+  editor.onSubmit = (value) => submit(value, "steer");
   editor.pickerOpen = () => picker !== undefined;
   editor.pickerLines = (width, available) =>
     picker ? pickerPanelLines(width, available) : undefined;
@@ -1302,6 +1334,8 @@ async function edit(
         matchesKey(data, "ctrl+x") ||
         matchesKey(data, "ctrl+g") ||
         matchesKey(data, "shift+tab") ||
+        matchesKey(data, "alt+enter") ||
+        matchesKey(data, "alt+up") ||
         matchesKey(data, "enter"))
     )
       return { consume: true };
@@ -1352,7 +1386,25 @@ async function edit(
       return { consume: true };
     }
     if (matchesKey(data, "ctrl+g")) {
-      startExternalEditor();
+      // The external editor replaces the draft wholesale on return.
+      if (!dequeuing) startExternalEditor();
+      return { consume: true };
+    }
+    if (matchesKey(data, "alt+enter")) {
+      if (editor.menu) editor.handleInput("\r");
+      else {
+        const draft = editor.getExpandedText();
+        const input = draft.trim();
+        if (input.startsWith("!") || commandName(input)) {
+          statusNote("Use Enter to run a command");
+        } else submit(draft, "followUp");
+      }
+      return { consume: true };
+    }
+    if (matchesKey(data, "alt+up")) {
+      if (session.recovery) {
+        statusNote("Resolve interrupted work first");
+      } else if (!shell && !attachingShell) dequeue();
       return { consume: true };
     }
     if (matchesKey(data, "ctrl+t")) {
