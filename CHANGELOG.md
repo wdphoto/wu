@@ -7,6 +7,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+## [0.0.43] - 2026-12-22
+
 ### Added
 
 - Instructions load as a hierarchy: `$WU_HOME/AGENTS.md` then one file per directory from the checkout root down to the launch directory (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md` candidates). Missing, empty and unreadable files stay distinct, unreadable files stop new work with a warning naming them, each file is its own prompt section keyed by path, and read-only mode reads only the launch directory's project file while still loading the user file. `/instructions` lists loaded files, skills, templates and skipped resources without contents.
@@ -358,7 +360,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.42...HEAD
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.43...HEAD
+[0.0.43]: https://github.com/wdphoto/wu/compare/v0.0.42...v0.0.43
 [0.0.42]: https://github.com/wdphoto/wu/compare/v0.0.41...v0.0.42
 [0.0.41]: https://github.com/wdphoto/wu/compare/v0.0.40...v0.0.41
 [0.0.40]: https://github.com/wdphoto/wu/compare/v0.0.39..v0.0.40
