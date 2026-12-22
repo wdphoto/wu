@@ -57,6 +57,7 @@ import {
   section,
   type AgentState,
   type LiveState,
+  type Conversation,
   type ConversationId,
   type ConversationView,
   type SubmissionId,
@@ -74,6 +75,7 @@ import {
 } from "./tools.js";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { loadMcpConfig, mcpAuthPath, mcpConfigPath, type LoadedMcpConfig } from "./mcp-config.js";
+import { handoffName, historyTools } from "./history.js";
 import { entriesRequireCodemode, McpManager } from "./mcp.js";
 import type { ProjectReader } from "./project-read.js";
 import { defaultToolNames, type ToolName } from "./preferences.js";
@@ -975,6 +977,11 @@ async function openSessionAttempt(
     autoCodemode && !baseTools.includes("codemode") ? [...baseTools, "codemode"] : baseTools;
   const extraAllowed = new Set<string>();
   let rootId: ConversationId | undefined;
+  let rootConversation: Conversation | undefined;
+  const contextTools = historyTools({
+    root: () => rootConversation,
+    rootId: () => rootId,
+  });
   let recoveredReviewRound: TaskId | undefined;
   const review = reviewer({
     reader:
@@ -1003,8 +1010,8 @@ async function openSessionAttempt(
   }
   registry.install(
     reader
-      ? readOnlyTools(reader, toolGuard)
-      : codingToolsFor(toolGuard, selectedTools, () => [...extraAllowed]),
+      ? readOnlyTools(reader, toolGuard, contextTools)
+      : codingToolsFor(toolGuard, selectedTools, () => [...extraAllowed], contextTools),
   );
   registry.install(
     defineExtension({
@@ -1020,6 +1027,15 @@ async function openSessionAttempt(
         ),
         section("cwd", () => cwd),
         section("project", () => instructions?.text ?? ""),
+        ...(reader || selectedTools.includes(handoffName)
+          ? [
+              section(
+                "handoff",
+                () =>
+                  "Use the handoff tool only when the user asks for a context reset/handoff or a clear boundary makes a shorter continuation better. Its text starts a new context as its handoff user message; preserve the goal, decisions, relevant files and next steps. Do not use it to hide failures or unfinished work.",
+              ),
+            ]
+          : []),
       ],
       hooks: [
         hook(GenerationTask, {
@@ -1322,6 +1338,7 @@ async function openSessionAttempt(
               : undefined,
           );
       rootId = root.id;
+      rootConversation = root;
 
       if (!inspectOnly) {
         const currentIdentity = await projectIdentity(cwd);

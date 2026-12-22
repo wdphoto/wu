@@ -87,11 +87,11 @@ native("read-only exposes only project text, including for automatic instruction
   const agent = await session.agent();
   assert.deepEqual(
     agent.tools.map((tool) => tool.name),
-    ["read", "find", "grep"],
+    ["read", "find", "grep", "history_search", "history_read", "handoff"],
   );
   assert.deepEqual(
     agent.callable.map((tool) => tool.name),
-    ["read", "find", "grep"],
+    ["read", "find", "grep", "history_search", "history_read"],
   );
   let seen = "";
   fake.setResponses([

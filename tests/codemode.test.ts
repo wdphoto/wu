@@ -145,7 +145,7 @@ test("read-only sessions ignore defaultTools and never register codemode", async
     const agent = await session.agent();
     assert.deepEqual(
       agent.tools.map((tool) => tool.name),
-      ["read", "find", "grep"],
+      ["read", "find", "grep", "history_search", "history_read", "handoff"],
     );
     assert.equal(await session.send("hi"), "Read only.");
   } finally {
@@ -228,6 +228,9 @@ test("preferences defaultTools +codemode enables the tool and prompt section fro
     "bash",
     "codemode",
     "edit",
+    "handoff",
+    "history_read",
+    "history_search",
     "read",
     ...(process.platform === "darwin" ? ["review"] : []),
     "write",

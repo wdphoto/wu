@@ -551,3 +551,22 @@ native(
     });
   },
 );
+
+test("usage study: handoff starts a new last-turn window while the session ledger keeps both sides", {
+  timeout: 12000,
+}, async (t) => {
+  const { fake, open } = await study(t);
+  fake.steps.push(
+    reply("pre-handoff answer", metered(1)),
+    reply(call("handoff", { text: "handoff note" }), metered(2), { stopReason: "toolUse" }),
+    reply("post-handoff answer", metered(3)),
+  );
+  const session = await open();
+  try {
+    assert.equal(await session.send("pre"), "pre-handoff answer");
+    assert.equal(await session.send("handoff turn"), "post-handoff answer");
+    await observe(t, "handoff split", session, ledger(6), breakdown(3));
+  } finally {
+    await session.close();
+  }
+});

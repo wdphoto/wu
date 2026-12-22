@@ -18,9 +18,26 @@ export const thinkingLevels: readonly ModelThinkingLevel[] = [
   "max",
 ];
 
-export const toolNames = ["read", "write", "edit", "bash", "codemode"] as const;
+export const toolNames = [
+  "read",
+  "write",
+  "edit",
+  "bash",
+  "history_search",
+  "history_read",
+  "handoff",
+  "codemode",
+] as const;
 export type ToolName = (typeof toolNames)[number];
-export const defaultToolNames: readonly ToolName[] = ["read", "write", "edit", "bash"];
+export const defaultToolNames: readonly ToolName[] = [
+  "read",
+  "write",
+  "edit",
+  "bash",
+  "history_search",
+  "history_read",
+  "handoff",
+];
 const knownToolNames = new Set<string>(toolNames);
 
 export function isToolName(value: unknown): value is ToolName {

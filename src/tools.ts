@@ -102,13 +102,16 @@ export function codingToolsFor(
   guard: ToolGuard,
   tools: readonly string[] = ["read", "write", "edit", "bash"],
   extraAllowed?: () => readonly string[],
+  extraTools: readonly ToolRegistration[] = [],
 ) {
   const selected = new Set(tools);
+  const registeredExtra = extraTools.filter((tool) => selected.has(tool.name));
   // The hook also covers codemode and other extensions (MCP/tool_search), which
   // this extension does not register; those wrappers keep their own guards.
-  const baseAllowed = ["read", "write", "edit", "bash", "codemode"].filter((name) =>
-    selected.has(name),
-  );
+  const baseAllowed = [
+    ...["read", "write", "edit", "bash", "codemode"].filter((name) => selected.has(name)),
+    ...registeredExtra.map((tool) => tool.name),
+  ];
   const allowed = () => [...baseAllowed, ...(extraAllowed?.() ?? [])];
   const registered = [
     ["read", createReadTool()],
@@ -118,7 +121,10 @@ export function codingToolsFor(
   ] as const;
   const base = defineExtension({
     name: "coding-tools",
-    tools: registered.filter(([name]) => selected.has(name)).map(([, tool]) => tool),
+    tools: [
+      ...registered.filter(([name]) => selected.has(name)).map(([, tool]) => tool),
+      ...registeredExtra,
+    ],
     hooks: [allow(allowed)],
   });
   return { ...base, tools: withToolGuard(base, guard, baseAllowed) };
@@ -142,11 +148,20 @@ export const codingTools = defineExtension({
 
 // Recovery can skip the hook after intent was committed. Do not register
 // unrestricted implementations at all, even for a resumed tool task.
-export function readOnlyTools(reader: ProjectReader, guard?: ToolGuard) {
-  const allowed = ["read", "find", "grep"];
+export function readOnlyTools(
+  reader: ProjectReader,
+  guard?: ToolGuard,
+  extraTools: readonly ToolRegistration[] = [],
+) {
+  const allowed = ["read", "find", "grep", ...extraTools.map((tool) => tool.name)];
   const base = defineExtension({
     name: "coding-tools",
-    tools: [projectRead(reader.read), projectSearch(reader, "find"), projectSearch(reader, "grep")],
+    tools: [
+      projectRead(reader.read),
+      projectSearch(reader, "find"),
+      projectSearch(reader, "grep"),
+      ...extraTools,
+    ],
     hooks: [allow(allowed)],
   });
   return guard ? { ...base, tools: withToolGuard(base, guard, allowed) } : base;

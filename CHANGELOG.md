@@ -9,6 +9,7 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Added
 
+- The model can call `history_search` and `history_read` to recall committed user and assistant text from its own conversation, including before resets and compaction. History scans and output are bounded, exclude tool results, summaries, resets and review notes, frame recalled text as untrusted, and preserve the reviewer child boundary. The model-only `handoff` tool uses Durable's context reset with a bounded continuation note and a named prompt section; it does not create a user prompt, change the prompt counter, Ctrl+P history or picker preview, and a queued reset still wins. History tools and handoff work in read-only sessions and nested history calls keep the same guard.
 - `/review SCOPE` and the model's `review` tool run a fresh, confined read-only reviewer with the current model and thinking. Findings fold under the review in the terminal and print inline on stdout.
 
 - Alt+Up withdraws queued prompts back to the editor ahead of the current draft. `/compact [instructions]` accepts an optional focus for Durable's summary.

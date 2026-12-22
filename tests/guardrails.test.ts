@@ -73,7 +73,15 @@ test("Wu loads only launch AGENTS.md and no project resources", async (t) => {
   }
   assert.match(seen, /launch-agents-sentinel/);
   for (const sentinel of sentinels) assert.doesNotMatch(seen, new RegExp(sentinel));
-  assert.deepEqual(tools, ["bash", "edit", "read", "write"]);
+  assert.deepEqual(tools, [
+    "bash",
+    "edit",
+    "handoff",
+    "history_read",
+    "history_search",
+    "read",
+    "write",
+  ]);
 });
 
 test("print mode loads only launch AGENTS.md and default tools", async (t) => {
@@ -103,6 +111,9 @@ test("print mode loads only launch AGENTS.md and default tools", async (t) => {
   assert.deepEqual(offered, [
     "bash",
     "edit",
+    "handoff",
+    "history_read",
+    "history_search",
     "read",
     ...(process.platform === "darwin" ? ["review"] : []),
     "write",
@@ -132,7 +143,7 @@ native("read-only mode also loads no project resources", async (t) => {
     }
     assert.match(seen, /launch-agents-sentinel/);
     for (const sentinel of sentinels) assert.doesNotMatch(seen, new RegExp(sentinel));
-    assert.deepEqual(tools, ["read", "find", "grep"]);
+    assert.deepEqual(tools, ["read", "find", "grep", "history_search", "history_read", "handoff"]);
   } finally {
     process.chdir(previous);
   }

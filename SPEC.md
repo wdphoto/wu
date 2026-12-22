@@ -97,9 +97,26 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   writable. Do not run tools or continue interrupted work against a replacement
   checkout.
 - Read-only mode offers bounded project text access on supported systems. Refuse
-  it when required confinement is unavailable. No shell, mutation tools,
-  codemode or MCP. Read-only does not prevent session storage or sending allowed
-  context to the selected provider.
+  it when required confinement is unavailable. It also offers the bounded
+  own-conversation history tools and model-only `handoff`; no shell, mutation
+  tools, codemode or MCP. Read-only does not prevent session storage or sending
+  allowed context to the selected provider.
+- `history_search` and `history_read` recall committed `pi.user` and
+  `pi.assistant` text from the root conversation, including before resets and
+  compaction. They exclude tool results, system prompts, reset and compaction
+  entries, withdrawn prompts and review entries. The scan and output are
+  bounded, report `more`, `incomplete` and a `nextBefore` cursor for older
+  pages, and keep the serialized result valid JSON below Durable's tool output
+  cap. Recalled text is framed as untrusted quoted data. The reviewer child
+  cannot call them; nested calls keep the same guard. No derived history index
+  is maintained.
+- `handoff` is a model-only tool that passes bounded text through Durable's
+  `control.handoff`. It starts a fresh context with that text as the user
+  message, without becoming a user prompt entry, incrementing the prompt
+  counter, changing Ctrl+P history or replacing the picker preview. A queued
+  reset still ends the active run; queued steers land after handoff text and
+  follow-ups wait for the next run. A handoff is a context boundary for last-turn
+  `/usage`; session model usage is unchanged. There is no `/handoff` command.
 - Treat missing, empty and unreadable project instructions differently. An
   unreadable instruction file must not silently become permission to proceed.
 - Resolve aliases to exact provider/model IDs. New defaults must not silently
@@ -217,6 +234,7 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
 | Do history and selection preserve existing databases and reject unsupported schemas? | `tests/storage.test.ts`, `tests/session-upgrade.test.ts` |
 | Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/picker.test.ts`, `tests/radius-refresh.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
 | Do nested tools and connection changes preserve policy? | `tests/codemode.test.ts`, `tests/mcp.test.ts`, `tests/mcp-lifecycle.test.ts` |
+| Do own-history recall and handoff preserve context and prompt boundaries? | `tests/context-continuity.test.ts`, `tests/turns.test.ts` |
 
 ## Alpha readiness
 

@@ -340,7 +340,7 @@ test("read-only sessions never load MCP config or start servers", async (t) => {
   try {
     assert.deepEqual(
       (await session.agent()).tools.map((tool) => tool.name),
-      ["read", "find", "grep"],
+      ["read", "find", "grep", "history_search", "history_read", "handoff"],
     );
     assert.equal(session.mcp.available(), false);
     assert.equal(session.mcp.status().length, 0);

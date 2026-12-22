@@ -119,12 +119,18 @@ test("defaultTools accepts Pi-style deltas and plain selections with strict warn
     "write",
     "edit",
     "bash",
+    "history_search",
+    "history_read",
+    "handoff",
     "codemode",
   ]);
   assert.deepEqual(parse(["+codemode", "-write"]).preferences.defaultTools, [
     "read",
     "edit",
     "bash",
+    "history_search",
+    "history_read",
+    "handoff",
     "codemode",
   ]);
   assert.deepEqual(parse(["-codemode"]).preferences.defaultTools, [
@@ -132,6 +138,9 @@ test("defaultTools accepts Pi-style deltas and plain selections with strict warn
     "write",
     "edit",
     "bash",
+    "history_search",
+    "history_read",
+    "handoff",
   ]);
 
   let parsed = parse(["read", "+codemode"]);
@@ -147,10 +156,26 @@ test("defaultTools accepts Pi-style deltas and plain selections with strict warn
   assert.match(parsed.warnings.join("\n"), /unknown removal "-bogus".*no built-in tools/);
 
   parsed = parse(["-write"]);
-  assert.deepEqual(parsed.preferences.defaultTools, ["read", "edit", "bash"]);
+  assert.deepEqual(parsed.preferences.defaultTools, [
+    "read",
+    "edit",
+    "bash",
+    "history_search",
+    "history_read",
+    "handoff",
+  ]);
 
   parsed = parse(["+codemode", "+nope"]);
-  assert.deepEqual(parsed.preferences.defaultTools, ["read", "write", "edit", "bash", "codemode"]);
+  assert.deepEqual(parsed.preferences.defaultTools, [
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "history_search",
+    "history_read",
+    "handoff",
+    "codemode",
+  ]);
   assert.match(parsed.warnings.join("\n"), /unknown tool "nope"/);
 
   parsed = parse(["write", "nope"]);
