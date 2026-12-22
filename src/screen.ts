@@ -1155,7 +1155,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   editor.choices = () => [
     ...(session.resources?.templates ?? []).map((template) => ({
       value: `/${template.name}`,
-      label: `/${template.name}  ${template.description}`,
+      label: `/${template.name}  ${template.summary}`,
     })),
     ...(session.resources?.skills ?? []).map((skill) => ({
       value: `/skill:${skill.name}`,

@@ -278,6 +278,8 @@ async function edit(
   let shell: AbortController | undefined;
   let shellWork: Promise<void> | undefined;
   let pendingShell = "";
+  /** Text restored from history; it is resent literally, never as a command or template. */
+  let literalDraft: string | undefined;
   let attachingShell = false;
   let showThinking = false;
   let colors = loadTheme();
@@ -1020,8 +1022,12 @@ async function edit(
     if (resources.templates.length === 0) lines.push("Templates: none");
     else {
       lines.push(`Templates: ${resources.templates.length}`);
-      for (const template of resources.templates)
-        lines.push(`  /${template.name}  ${template.description} — ${template.path}`);
+      for (const template of resources.templates) {
+        const described = template.description
+          ? `${template.name}  ${template.description}`
+          : template.name;
+        lines.push(`  /${described} — ${template.path}`);
+      }
     }
     if (resources.diagnostics.length > 0) {
       lines.push(`Skipped: ${resources.diagnostics.length}`);
@@ -1195,6 +1201,7 @@ async function edit(
       if (editor.getText())
         throw Error("Draft not empty; clear it before restoring a withdrawn prompt.");
       editor.setText(promptDraft(item.text));
+      literalDraft = item.text;
       statusNote("Restored withdrawn prompt #" + index + " to the editor (not sent).");
     } else if (cmd === "/dismiss") {
       if (arg) {
@@ -1307,8 +1314,10 @@ async function edit(
         const { restored, skipped } = await session.dequeue((texts) => {
           if (stopped) return false;
           const draft = editor.getExpandedText();
-          const text = promptDraft(texts.join("\n\n"));
+          const queued = texts.join("\n\n");
+          const text = promptDraft(queued);
           editor.setText(draft ? `${text}\n\n${draft}` : text);
+          literalDraft = draft ? undefined : queued;
           render();
           return true;
         });
@@ -1333,13 +1342,15 @@ async function edit(
       return;
     }
     const text = input.replace(/^\\(?=\\*!)/, "");
+    if (literalDraft !== undefined && text !== literalDraft) literalDraft = undefined;
+    const literal = literalDraft !== undefined;
     if (pendingModel || shell || attachingShell || dequeuing) {
       editor.setText(value);
       note = "Draft kept. Esc to stop work first.";
       render();
       return;
     }
-    const cmd = commandName(text);
+    const cmd = literal ? undefined : commandName(text);
     if (session.recovery && !cmd) {
       editor.setText(value);
       note = "Draft kept. Esc to abort interrupted work.";
@@ -1371,6 +1382,7 @@ async function edit(
     }
     remember(text);
     editor.setText("");
+    literalDraft = undefined;
     const ticket = revision;
     if (cmd === "/model") {
       const input = text.slice(cmd.length);
@@ -1406,7 +1418,7 @@ async function edit(
       let admitted = false;
       try {
         await session.send(
-          text + attachment,
+          text,
           () => {
             followSubmittedPrompt();
             if (attachment) {
@@ -1414,9 +1426,11 @@ async function edit(
               attachingShell = false;
             }
             admitted = true;
+            literalDraft = undefined;
             render();
           },
           whenBusy,
+          { literal, attachment },
         );
         if (session.lastOutcome?.incomplete)
           note = "Reply stopped at the output limit; output is incomplete.";

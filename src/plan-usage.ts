@@ -239,8 +239,12 @@ function amount(value: unknown) {
     : undefined;
 }
 
+const isoTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 function dateMillis(value: unknown) {
-  const parsed = typeof value === "string" ? Date.parse(value) : NaN;
+  // Accept only ISO 8601 timestamps; Date.parse would also take loose local formats.
+  if (typeof value !== "string" || !isoTimestamp.test(value)) return undefined;
+  const parsed = Date.parse(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 

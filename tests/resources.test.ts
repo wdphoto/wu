@@ -188,8 +188,8 @@ test("changing one instruction file patches only its own prompt section", async 
     const last = systems.at(-1);
     assert.ok(last && "sections" in last, "expected a later system patch");
     const sections = (last as { sections?: Record<string, string | null> }).sections ?? {};
-    assert.deepEqual(Object.keys(sections), [join(repo, "AGENTS.md")]);
-    assert.match(String(sections[join(repo, "AGENTS.md")]), /root v2/);
+    assert.deepEqual(Object.keys(sections), [`instructions:0:${join(repo, "AGENTS.md")}`]);
+    assert.match(String(Object.values(sections)[0]), /root v2/);
   } finally {
     await session.close();
   }
@@ -528,6 +528,7 @@ test("skillsPrompt omits command-only skills and formats the available block", (
       description: "Extract text",
       path: "/home/u/.wu/skills/pdf-tools/SKILL.md",
       dir: "/home/u/.wu/skills/pdf-tools",
+      body: "Body",
       disableModelInvocation: false,
     },
     {
@@ -535,6 +536,7 @@ test("skillsPrompt omits command-only skills and formats the available block", (
       description: "Hidden",
       path: "/home/u/.wu/skills/quiet/SKILL.md",
       dir: "/home/u/.wu/skills/quiet",
+      body: "Body",
       disableModelInvocation: true,
     },
   ]);
@@ -542,4 +544,210 @@ test("skillsPrompt omits command-only skills and formats the available block", (
   assert.match(text, /<name>pdf-tools<\/name>/);
   assert.doesNotMatch(text, /quiet/);
   assert.equal(skillsPrompt([]), "");
+});
+
+test("adding an ancestor file on reopen keeps root before launch in the prompt", async (t) => {
+  const cwd = await workspace(t);
+  const repo = join(cwd, "repo");
+  const pkg = join(repo, "pkg");
+  await mkdir(join(repo, ".git"), { recursive: true });
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(pkg, "AGENTS.md"), "pkg only");
+  const home = join(cwd, "wu-home");
+  const file = join(cwd, "order.sqlite");
+  const { fake, open } = fauxSession(pkg, file);
+  let session = await open(undefined, false, { wuHome: home });
+  try {
+    fake.setResponses([reply("first")]);
+    await session.send("start");
+  } finally {
+    await session.close();
+  }
+  await writeFile(join(repo, "AGENTS.md"), "root added later");
+  session = await open(undefined, false, { wuHome: home });
+  try {
+    fake.setResponses([reply("second")]);
+    await session.send("again");
+    const page = await session.root.entries({ order: "ascending" }, 50, undefined, ctx);
+    const shown = new Map<string, string>();
+    for (const entry of page.items)
+      for (const message of entry.model ?? []) {
+        if (message.role !== "system" || !("sections" in message) || !message.sections) continue;
+        for (const [key, value] of Object.entries(message.sections))
+          if (value === null) shown.delete(key);
+          else shown.set(key, value);
+      }
+    const keys = [...shown.keys()].filter((key) => key.startsWith("instructions:"));
+    assert.deepEqual(keys, [
+      `instructions:0:${join(repo, "AGENTS.md")}`,
+      `instructions:1:${join(pkg, "AGENTS.md")}`,
+    ]);
+    assert.match(shown.get(keys[0] ?? "") ?? "", /root added later/);
+  } finally {
+    await session.close();
+  }
+});
+
+test("instruction links that leave their root are unreadable, not loaded", async (t) => {
+  const cwd = await workspace(t);
+  const outside = join(cwd, "outside.md");
+  await writeFile(outside, "outside sentinel");
+  const repo = join(cwd, "repo");
+  await mkdir(join(repo, ".git"), { recursive: true });
+  await mkdir(join(repo, "sub"), { recursive: true });
+  await symlink(outside, join(repo, "sub", "AGENTS.md"));
+  const { open } = fauxSession(join(repo, "sub"), join(cwd, "link.sqlite"));
+  const session = await open(undefined, false, { wuHome: join(cwd, "wu-home") });
+  try {
+    assert.equal(session.instructionStatus, "unreadable");
+    assert.match(session.warning, /Cannot read AGENTS\.md/);
+    assert.equal(session.resources?.instructions.files[0]?.status, "unreadable");
+  } finally {
+    await session.close();
+  }
+  // The user-level file has the same containment rule.
+  const home = join(cwd, "wu-home2");
+  await mkdir(home, { recursive: true });
+  await symlink(outside, join(home, "AGENTS.md"));
+  const { open: openUser } = fauxSession(repo, join(cwd, "user-link.sqlite"));
+  const userSession = await openUser(undefined, false, { wuHome: home });
+  try {
+    assert.equal(userSession.instructionStatus, "unreadable");
+    assert.equal(userSession.resources?.instructions.files[0]?.scope, "user");
+  } finally {
+    await userSession.close();
+  }
+});
+
+test("read-only loads the user instructions and only the launch project file", async (t) => {
+  if (process.platform !== "darwin") return;
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(cwd, ".git"), { recursive: true });
+  await mkdir(join(cwd, "sub"), { recursive: true });
+  await mkdir(home, { recursive: true });
+  await writeFile(join(home, "AGENTS.md"), "user scope rules");
+  await writeFile(join(cwd, "AGENTS.md"), "outer scope rules");
+  await writeFile(join(cwd, "sub", "AGENTS.md"), "launch scope rules");
+  const previous = process.cwd();
+  process.chdir(join(cwd, "sub"));
+  try {
+    const { open } = fauxSession(join(cwd, "sub"), join(cwd, "ro-user.sqlite"));
+    const session = await open(undefined, true, { wuHome: home });
+    try {
+      assert.deepEqual(
+        session.resources?.instructions.files.map((file) => [file.scope, file.path]),
+        [
+          ["user", join(home, "AGENTS.md")],
+          ["project", join(cwd, "sub", "AGENTS.md")],
+        ],
+      );
+    } finally {
+      await session.close();
+    }
+  } finally {
+    process.chdir(previous);
+  }
+});
+
+test("skill expansion uses the body validated at load", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  const skillFile = join(home, "skills", "pdf-tools", "SKILL.md");
+  await mkdir(join(home, "skills", "pdf-tools"), { recursive: true });
+  await writeFile(
+    skillFile,
+    "---\nname: pdf-tools\ndescription: Extract text.\n---\n\nLoaded body.\n",
+  );
+  const { fake, open } = fauxSession(cwd, join(cwd, "snapshot.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    await writeFile(
+      skillFile,
+      "---\nname: pdf-tools\ndescription: Changed.\n---\n\nSwapped body.\n",
+    );
+    let seen: Parameters<typeof promptText>[0] = [];
+    fake.setResponses([
+      (context) => {
+        seen = context.messages as typeof seen;
+        return reply("expanded");
+      },
+    ]);
+    await session.send("/skill:pdf-tools");
+    assert.match(promptText(seen), /Loaded body\./);
+    assert.doesNotMatch(promptText(seen), /Swapped body\./);
+  } finally {
+    await session.close();
+  }
+});
+
+test("wrong-type skill fields are diagnosed and templates keep authored descriptions", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(home, "skills", "bad-name"), { recursive: true });
+  await writeFile(
+    join(home, "skills", "bad-name", "SKILL.md"),
+    "---\nname: true\ndescription: Has a boolean name.\n---\n\nBody.\n",
+  );
+  await mkdir(join(home, "skills", "bad-flag"), { recursive: true });
+  await writeFile(
+    join(home, "skills", "bad-flag", "SKILL.md"),
+    "---\nname: bad-flag\ndescription: Has a string flag.\ndisable-model-invocation: yes\n---\n\nBody.\n",
+  );
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "plain.md"), "Body first line sentinel\n");
+  const { open } = fauxSession(cwd, join(cwd, "field-types.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(session.resources?.skills, []);
+    const problems = (session.resources?.diagnostics ?? []).map((item) => item.message);
+    assert.ok(
+      problems.some((message) => /invalid name/.test(message)),
+      problems.join("\n"),
+    );
+    assert.ok(
+      problems.some((message) => /invalid disable-model-invocation/.test(message)),
+      problems.join("\n"),
+    );
+    const template = session.resources?.templates[0];
+    assert.equal(template?.name, "plain");
+    assert.equal(template?.description, "");
+    assert.equal(template?.summary, "Body first line sentinel");
+  } finally {
+    await session.close();
+  }
+});
+
+test("literal sends skip expansion and attachments follow the expanded prompt", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ship.md"), "Ship it.\n");
+  const { fake, open } = fauxSession(cwd, join(cwd, "literal.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    let seen: Parameters<typeof promptText>[0] = [];
+    fake.setResponses([
+      ({ messages }) => {
+        seen = messages as typeof seen;
+        assert.equal(messages.at(-1)?.content, "/ship now");
+        return reply("literal");
+      },
+      ({ messages }) => {
+        seen = messages as typeof seen;
+        return reply("attached");
+      },
+    ]);
+    await session.send("/ship now", undefined, "followUp", { literal: true });
+    assert.match(promptText(seen), /\/ship now/);
+    assert.doesNotMatch(promptText(seen), /Ship it\./);
+    await session.send("/ship", undefined, "followUp", {
+      attachment: "\n\nUser shell (ok): echo hi\nhi",
+    });
+    const text = promptText(seen);
+    assert.match(text, /Ship it\./);
+    assert.match(text, /User shell \(ok\): echo hi/);
+  } finally {
+    await session.close();
+  }
 });

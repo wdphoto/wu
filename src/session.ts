@@ -81,6 +81,7 @@ import {
   expandSkill,
   expandTemplate,
   instructionPrompt,
+  instructionSectionKey,
   loadResources,
   skillsPrompt,
   type Resources,
@@ -1015,8 +1016,13 @@ async function openSessionAttempt(
         // One untagged section per file keyed by its path, so Durable patches only
         // the file that changed and every other instruction section keeps its place.
         ...(resources?.instructions.files
-          .filter((file) => file.status === "loaded")
-          .map((file) => section(file.path, () => instructionPrompt(file), { tag: false })) ?? []),
+          .map((file, index) => ({ file, index }))
+          .filter(({ file }) => file.status === "loaded")
+          .map(({ file, index }) =>
+            section(instructionSectionKey(index, file), () => instructionPrompt(file), {
+              tag: false,
+            }),
+          ) ?? []),
         ...(resources && skillsPrompt(resources.skills)
           ? [section("skills", () => skillsPrompt(resources?.skills ?? []))]
           : []),
@@ -2258,16 +2264,25 @@ async function openSessionAttempt(
           input: string,
           onAdmitted?: () => void,
           whenBusy: "steer" | "followUp" = "followUp",
+          options: { literal?: boolean; attachment?: string } = {},
         ) {
-          // Templates and `/skill:name` expand once, before the prompt is stored,
-          // so the editor, print mode and recovery all carry the same text.
-          const content =
-            (resources
-              ? input.startsWith("/skill:")
-                ? ((await expandSkill(input, resources.skills)) ?? input)
-                : (expandTemplate(input, resources.templates) ?? input)
-              : input) || input;
-          const prompt = await admit(async () => {
+          const attachment = options.attachment ?? "";
+          let content = input + attachment;
+          const prompt = await admit(async (cancel) => {
+            // Templates and `/skill:name` expand once inside admission, before
+            // the prompt is stored: later prompts cannot overtake an async skill
+            // read and cancellation still applies. A restored prompt text is
+            // literal and never expands again. Pending shell output is appended
+            // after expansion so a template without placeholders cannot drop it.
+            if (resources && !options.literal) {
+              const expanded = input.startsWith("/skill:")
+                ? await cancel.race(expandSkill(input, resources.skills))
+                : expandTemplate(input, resources.templates);
+              content = (expanded ?? input) + attachment;
+              cancel.check();
+            } else {
+              content = input + attachment;
+            }
             const accepted = await root.commit(async (tx) => {
               // Don't let an idle admission place a failed recovered run's
               // summary before its waiter can clean up. Checking on Durable's

@@ -122,28 +122,33 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   `.git`, or the launch directory when there is none) down to the launch
   directory. Each directory uses its first existing candidate in Pi's order:
   `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`.
-  The same file reached twice, through a symlink or a user file equal to a
-  checkout file, is loaded once. Each loaded file is its own untagged prompt
-  section keyed by its absolute path and carries
-  `<project_instructions path="...">`, so changing one file patches only that
-  section. Resources are read at open and on `/reload`; Wu does not watch files
+  The same readable file reached twice, through a symlink or a user file equal
+  to a checkout file, is loaded once; an unreadable file is never hidden by an
+  earlier readable copy. A symlink must not resolve outside its root (`$WU_HOME`
+  for the user file, the checkout root for project files); such a candidate is
+  unreadable. Each loaded file is its own untagged prompt section keyed by its
+  position and absolute path (`instructions:<index>:<path>`) and carries
+  `<project_instructions path="...">`, so a content edit patches only that
+  section while adding or removing a file restates the set in root-to-launch
+  order. Resources are read at open and on `/reload`; Wu does not watch files
   during a session.
 - Treat missing, empty and unreadable instruction files differently. Missing
   files contribute nothing, empty files are reported as empty, and an
   unreadable file anywhere in the hierarchy stops generation with a warning
   naming it instead of being skipped or treated as permission to proceed.
-- Read-only mode reads only the launch directory's instruction file through its
-  confined reader; it does not load ancestor files, skills or project
-  configuration. User-level resources outside the checkout are Wu-owned
-  configuration, like preferences.
+- Read-only mode reads the launch directory's instruction file through its
+  confined reader and the user `$WU_HOME` file directly; it loads no ancestor
+  files, skills or project configuration. User-level resources outside the
+  checkout are Wu-owned configuration, like preferences.
 - User skills load only from `$WU_HOME/skills`: recursive `SKILL.md` files with
   `name`, `description` and optional `disable-model-invocation`. Wu does not
   read Pi `~/.pi/agent`, `~/.config/pi` or `~/.agents/skills` paths, or project
   skill directories, and there is no project trust gate yet. Valid skills are
   listed in a `skills` prompt section with name, description and path; skills
   with `disable-model-invocation` are hidden from that section but still run
-  through `/skill:name [args]`, which substitutes the skill file's body as the
-  prompt. Invalid, malformed or duplicate skills are skipped and reported by
+  through `/skill:name [args]`, which substitutes the body snapshotted when the
+  skill was validated, without rereading the file. Invalid, malformed,
+  wrong-type-field or duplicate skills are skipped and reported by
   `/instructions`. There is no `@skill` mention syntax; `@` keeps meaning
   checkout paths. Read-only sessions load no skills.
 - Prompt templates load only from direct `.md` children of `$WU_HOME/prompts`;
@@ -151,14 +156,20 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   shell-like argument parsing and its `$1`, `$@`, `$ARGUMENTS`, `${N:-default}`,
   `${@:N}` and `${@:N:L}` placeholders. A template name may not collide with a
   Wu command or `/skill:`, which always keep precedence; colliding, invalid or
-  malformed templates are skipped and reported. Expansion happens once, before
-  the prompt is stored, so interactive, print and recovered prompts carry the
-  expanded text and `/review` keeps its own dispatch. Read-only sessions expand
-  templates because they only produce prompt text.
+  malformed templates are skipped and reported. Expansion happens once inside
+  serialized admission, before the prompt is stored, so later prompts cannot
+  overtake an asynchronous skill read and cancellation still applies;
+  interactive, print and recovered prompts carry the expanded text and
+  `/review` keeps its own dispatch. Pending `!` shell output is appended after
+  expansion, never treated as template arguments. A prompt restored from
+  history (withdrawn or queued) is resent literally: it is not re-expanded and
+  does not run as a Wu command. Read-only sessions expand templates because
+  they only produce prompt text.
 - `/instructions` reports the opening snapshot: each loaded or empty
   instruction file with scope and path, the launch directory, skills and
-  templates with paths, and skipped resources with reasons. It never prints
-  instruction contents.
+  templates with paths, and skipped resources with reasons. Template entries
+  show only an authored frontmatter description; the first body line is a menu
+  fallback, never provenance. It never prints instruction or template contents.
 - Resolve aliases to exact provider/model IDs. New defaults must not silently
   repin saved sessions. Reject unsupported thinking levels before dispatch.
   Switching providers can send retained context to the new provider.
@@ -187,8 +198,8 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   its display does not authorize requests. Report unavailable quota as
   unavailable, not as zero or a previous provider's reading. OpenCode Go quota
   is read only from the provider's official `opencode.ai` endpoint with the
-  selected model's Pi credential, and is never forwarded through a proxy base
-  URL. For OpenCode Go,
+  selected model's Pi credential, never forwarded through a proxy base URL, and
+  requires valid ISO 8601 reset timestamps. For OpenCode Go,
   read the official Go usage endpoint with the selected model's Pi credential
   only when its route is on the official origin. The footer shows the most-used
   unexpired 5-hour, weekly or monthly window; `/usage` shows all three. Invalid

@@ -303,6 +303,32 @@ test("external editor helper preserves the draft on failure and strips one newli
   assert.equal(missing.status, "failed");
 });
 
+test("a restored withdrawn prompt is sent literally, not run as a command", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "slash.md"), "/help\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    // The template expands to `/help`; once withdrawn and restored, that text is
+    // a literal prompt again instead of running the Wu command.
+    tty.write("/slash\r");
+    await expect("Steering: /help");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2 · /help · run_failed · /restore 2 · /dismiss 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
 test("withdrawn notes compact and /dismiss clears them durably", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {

@@ -378,6 +378,18 @@ test("OpenCode Go reads its own usage windows without forwarding proxy credentia
   assert.match(usage.details(Date.now()), /7d: 100% used/);
   assert.match(usage.details(Date.now()), /monthly: 50% used/);
   await assert.rejects(
+    loadPlanUsage(model, models, signal, async () =>
+      Response.json({
+        usage: {
+          rolling: { status: "ok", percent: 30, resetsAt: "01/02/2099" },
+          weekly: { status: "ok", percent: 30, resetsAt: reset },
+          monthly: { status: "ok", percent: 30, resetsAt: reset },
+        },
+      }),
+    ),
+    /No valid OpenCode Go quota/,
+  );
+  await assert.rejects(
     loadPlanUsage({ ...model, baseUrl: "https://proxy.invalid/v1" }, models, signal, read),
     /does not report/,
   );

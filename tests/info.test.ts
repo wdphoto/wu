@@ -35,6 +35,25 @@ for (const status of ["missing", "loaded", "empty", "unreadable"]) {
   });
 }
 
+test("/instructions lists a template without a description but not its body", async (t) => {
+  const cwd = await workspace(t);
+  await mkdir(join(cwd, "prompts"), { recursive: true });
+  await writeFile(join(cwd, "prompts", "plain.md"), "TEMPLATE_BODY_SENTINEL\n");
+  await runTerminal(cwd, cli, {}, async (tty, expect) => {
+    let output = "";
+    tty.onData((data) => {
+      output += data;
+    });
+    await expect("luna");
+    tty.write("/instructions\r");
+    await expect("Templates: 1");
+    await expect("/plain");
+    assert.doesNotMatch(output, /TEMPLATE_BODY_SENTINEL/);
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
 test("/session shows the saved conversation and current auth route without a login", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(

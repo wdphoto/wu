@@ -1,5 +1,5 @@
 /** Wu-owned instruction resources: AGENTS hierarchy, user skills and prompt templates. */
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -38,12 +38,16 @@ export type Skill = {
   description: string;
   path: string;
   dir: string;
+  body: string;
   disableModelInvocation: boolean;
 };
 
 export type PromptTemplate = {
   name: string;
+  /** Authored frontmatter description only; empty when the file has none. */
   description: string;
+  /** Description for menus; falls back to the first body line. */
+  summary: string;
   argumentHint?: string;
   content: string;
   path: string;
@@ -134,6 +138,7 @@ function unreadable(path: string, scope: InstructionFile["scope"]): InstructionF
 async function instructionFor(
   dir: string,
   scope: InstructionFile["scope"],
+  root: string,
   read?: (name: string) => Promise<string>,
 ): Promise<InstructionFile | undefined> {
   for (const name of instructionCandidates) {
@@ -149,14 +154,22 @@ async function instructionFor(
       }
       return { path, scope, status: text ? "loaded" : "empty", text };
     }
-    const info = await lstat(path).catch((error: unknown) => {
-      if (missing(error)) return undefined;
-      throw error;
-    });
-    if (!info) continue;
+    let info: Stats;
+    try {
+      info = await lstat(path);
+    } catch (error) {
+      // Only ENOENT means the candidate is absent. Any other lookup failure is
+      // unreadable instead of aborting the open.
+      if (missing(error)) continue;
+      return unreadable(path, scope);
+    }
     try {
       const target = info.isSymbolicLink() ? await stat(path) : info;
       if (!target.isFile()) return unreadable(path, scope);
+      // A link must not pull a file from outside the directory's root into the prompt.
+      const real = await realpath(path);
+      const realRoot = await realpath(root).catch(() => root);
+      if (!withinPath(real, realRoot)) return unreadable(path, scope);
       const text = await readFile(path, "utf8");
       return { path, scope, status: text ? "loaded" : "empty", text };
     } catch {
@@ -183,14 +196,27 @@ export async function loadInstructions(options: {
   const seen = new Set<string>();
   async function add(file: InstructionFile | undefined) {
     if (!file) return;
+    // An unreadable file is never hidden by an earlier readable copy of the same path.
+    if (file.status === "unreadable") {
+      files.push(file);
+      return;
+    }
     const key = await realpath(file.path).catch(() => file.path);
     if (seen.has(key)) return;
     seen.add(key);
     files.push(file);
   }
-  await add(await instructionFor(home, "user").catch(() => unreadable(home, "user")));
+  await add(
+    await instructionFor(home, "user", home).catch(() =>
+      unreadable(join(home, "AGENTS.md"), "user"),
+    ),
+  );
   if (options.readOnly && options.read) {
-    await add(await instructionFor(options.cwd, "project", options.read));
+    await add(
+      await instructionFor(options.cwd, "project", options.cwd, options.read).catch(() =>
+        unreadable(join(options.cwd, "AGENTS.md"), "project"),
+      ),
+    );
   } else {
     const root = await checkoutRoot(options.cwd);
     const dirs: string[] = [];
@@ -198,7 +224,12 @@ export async function loadInstructions(options: {
       dirs.unshift(current);
       if (current === root || dirname(current) === current) break;
     }
-    for (const dir of dirs) await add(await instructionFor(dir, "project"));
+    for (const dir of dirs)
+      await add(
+        await instructionFor(dir, "project", root).catch(() =>
+          unreadable(join(dir, "AGENTS.md"), "project"),
+        ),
+      );
   }
   const blocked = files.find((file) => file.status === "unreadable");
   const status: InstructionStatus = blocked
@@ -215,6 +246,17 @@ export async function loadInstructions(options: {
       ? `Cannot read ${basename(blocked.path)} (${blocked.path}). Fix it and reopen before starting work.`
       : "",
   };
+}
+
+/** True when `path` is the root itself or lies inside it. */
+export function withinPath(path: string, root: string) {
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  return path === root || path.startsWith(prefix);
+}
+
+/** Position-prefixed key keeps root-to-launch order even when files are added later. */
+export function instructionSectionKey(index: number, file: InstructionFile) {
+  return `instructions:${index}:${file.path}`;
 }
 
 export function instructionPrompt(file: InstructionFile) {
@@ -245,14 +287,29 @@ export async function loadSkills(home: string): Promise<{
       return;
     }
     const dir = dirname(path);
-    const name = stringField(parsed.values.name)?.trim() || basename(dir);
-    const description = stringField(parsed.values.description)?.trim() ?? "";
+    const rawName = parsed.values.name;
+    if (rawName !== undefined && typeof rawName !== "string") {
+      diagnostics.push({ path, message: "invalid name" });
+      return;
+    }
+    const name = (typeof rawName === "string" ? rawName.trim() : "") || basename(dir);
+    const rawDescription = parsed.values.description;
+    if (rawDescription !== undefined && typeof rawDescription !== "string") {
+      diagnostics.push({ path, message: "missing or long description" });
+      return;
+    }
+    const description = typeof rawDescription === "string" ? rawDescription.trim() : "";
     if (!skillName.test(name) || name.length > maxSkillName) {
       diagnostics.push({ path, message: "invalid name" });
       return;
     }
     if (!description || description.length > maxSkillDescription) {
       diagnostics.push({ path, message: "missing or long description" });
+      return;
+    }
+    const rawDisabled = parsed.values["disable-model-invocation"];
+    if (rawDisabled !== undefined && typeof rawDisabled !== "boolean") {
+      diagnostics.push({ path, message: "invalid disable-model-invocation" });
       return;
     }
     const winner = names.get(name);
@@ -266,7 +323,8 @@ export async function loadSkills(home: string): Promise<{
       description,
       path,
       dir,
-      disableModelInvocation: parsed.values["disable-model-invocation"] === true,
+      body: parsed.body.trim(),
+      disableModelInvocation: rawDisabled === true,
     });
   }
   async function walk(dir: string, depth: number) {
@@ -369,11 +427,17 @@ export async function loadTemplates(
       diagnostics.push({ path, message: "empty template" });
       continue;
     }
-    const description = stringField(parsed.values.description)?.trim() || firstLine(body);
+    const rawDescription = parsed.values.description;
+    if (rawDescription !== undefined && typeof rawDescription !== "string") {
+      diagnostics.push({ path, message: "malformed frontmatter" });
+      continue;
+    }
+    const description = typeof rawDescription === "string" ? rawDescription.trim() : "";
     const argumentHint = stringField(parsed.values["argument-hint"])?.trim();
     templates.push({
       name,
       description,
+      summary: description || firstLine(body),
       ...(argumentHint ? { argumentHint } : {}),
       content: body,
       path,
@@ -482,14 +546,8 @@ export async function expandSkill(text: string, skills: readonly Skill[]) {
   const args = space === -1 ? "" : text.slice(space + 1).trim();
   const skill = skills.find((item) => item.name === name);
   if (!skill) return undefined;
-  let raw: string;
-  try {
-    raw = await readFile(skill.path, "utf8");
-  } catch {
-    return undefined;
-  }
-  const body = (parseFrontmatter(raw)?.body ?? raw).trim();
-  const block = `<skill name="${skill.name}" location="${skill.path}">\nReferences are relative to ${skill.dir}.\n\n${body}\n</skill>`;
+  // Use the body validated at load instead of rereading a path that may have changed.
+  const block = `<skill name="${skill.name}" location="${skill.path}">\nReferences are relative to ${skill.dir}.\n\n${skill.body}\n</skill>`;
   return args ? `${block}\n\n${args}` : block;
 }
 
