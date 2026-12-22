@@ -172,24 +172,11 @@ async function searchHistory(
       if (value) {
         const match = expression.exec(value.text);
         if (match) {
-          const visible = excerpt(value.text, match.index, match[0].length);
-          const candidate = { entryId: entry.id, kind: value.kind, ...visible };
-          const nextMatches = [...matches, candidate];
-          const fits =
-            serializedBytes({
-              matches: nextMatches,
-              more: true,
-              incomplete: true,
-              nextBefore: (entry.id + 1) as EntryId,
-              scanned,
-            }) <= maxReadOutputBytes;
-          if (!fits) {
-            more = true;
-            incomplete = true;
-            nextBefore = (entry.id + 1) as EntryId;
-            break outer;
-          }
-          matches.push(candidate);
+          matches.push({
+            entryId: entry.id,
+            kind: value.kind,
+            ...excerpt(value.text, match.index, match[0].length),
+          });
           if (matches.length >= limit) {
             const older = i + 1 < page.items.length || page.next !== undefined;
             more = older;
@@ -210,13 +197,24 @@ async function searchHistory(
     if (!page.next) break;
     cursor = page.next;
   }
-  return {
-    matches,
-    more,
-    incomplete,
-    ...(nextBefore === undefined ? {} : { nextBefore }),
-    scanned,
-  };
+  // Check the exact serialized response, not provisional metadata: flags and
+  // `scanned` change after the last match is added. Drop the oldest matches and
+  // point nextBefore at the first omitted one so its page resumes there.
+  for (;;) {
+    const result = {
+      matches,
+      more,
+      incomplete,
+      ...(nextBefore === undefined ? {} : { nextBefore }),
+      scanned,
+    };
+    if (matches.length === 0 || serializedBytes(result) <= maxReadOutputBytes) return result;
+    const dropped = matches.pop();
+    if (dropped === undefined) return result;
+    more = true;
+    incomplete = true;
+    nextBefore = (dropped.entryId + 1) as EntryId;
+  }
 }
 
 async function readHistory(
@@ -254,25 +252,8 @@ async function readHistory(
       if (!entry) continue;
       const value = entryText(entry);
       if (value) {
-        const visible = boundedText(value.text);
-        const candidate = { entryId: entry.id, kind: value.kind, ...visible };
-        const pageEntries = [...entries, candidate];
-        const fits =
-          serializedBytes({
-            entries: pageEntries,
-            more: true,
-            incomplete: true,
-            nextBefore: (entry.id + 1) as EntryId,
-            scanned: scanned + 1,
-          }) <= maxReadOutputBytes;
-        if (!fits) {
-          more = true;
-          incomplete = true;
-          nextBefore = (entry.id + 1) as EntryId;
-          break outer;
-        }
+        entries.push({ entryId: entry.id, kind: value.kind, ...boundedText(value.text) });
         scanned++;
-        entries.push(candidate);
         if (entries.length >= limit) {
           more = i + 1 < page.items.length || page.next !== undefined;
           if (more) nextBefore = entry.id;
@@ -292,14 +273,23 @@ async function readHistory(
     if (!page.next) break;
     cursor = page.next;
   }
-  entries.reverse();
-  return {
-    entries,
-    more,
-    incomplete,
-    ...(nextBefore === undefined ? {} : { nextBefore }),
-    scanned,
-  };
+  // Same exact check as search. Entries are newest first here, so popping drops
+  // the oldest one and nextBefore resumes at it.
+  for (;;) {
+    const result = {
+      entries: [...entries].reverse(),
+      more,
+      incomplete,
+      ...(nextBefore === undefined ? {} : { nextBefore }),
+      scanned,
+    };
+    if (entries.length === 0 || serializedBytes(result) <= maxReadOutputBytes) return result;
+    const dropped = entries.pop();
+    if (dropped === undefined) return result;
+    more = true;
+    incomplete = true;
+    nextBefore = (dropped.entryId + 1) as EntryId;
+  }
 }
 
 export function historyTools(options: HistoryOptions): ToolRegistration[] {

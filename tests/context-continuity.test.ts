@@ -261,6 +261,34 @@ test("handoff is model-only and history works through codemode and read-only", {
     await session.close();
   }
 
+  // Removing the history tools from defaultTools must also deny nested codemode calls.
+  const restrictedFixture = fauxSession(cwd, join(cwd, "restricted.sqlite"));
+  const restricted = await restrictedFixture.open(undefined, false, {
+    defaultTools: ["read", "bash", "codemode"],
+  });
+  try {
+    let deniedHistory: unknown;
+    restrictedFixture.fake.setResponses([
+      reply(call("codemode", { code: "await tools.history_search({ query: 'x' });" }), {
+        stopReason: "toolUse",
+      }),
+      ({ messages }) => {
+        deniedHistory = messages.findLast((message) => message.role === "toolResult");
+        return reply("denied history");
+      },
+    ]);
+    assert.equal(await restricted.send("try nested history"), "denied history");
+    assert.ok(
+      deniedHistory &&
+        typeof deniedHistory === "object" &&
+        "isError" in deniedHistory &&
+        deniedHistory.isError === true,
+    );
+    assert.doesNotMatch(messageText(deniedHistory), /Quoted history from this conversation/);
+  } finally {
+    await restricted.close();
+  }
+
   if (process.platform === "darwin") {
     const previous = process.cwd();
     process.chdir(cwd);
@@ -503,7 +531,7 @@ test("history_read output stays within the model output cap and remains valid JS
     assert.equal(parsed.more, true);
     assert.equal(parsed.incomplete, true);
     assert.equal(typeof parsed.nextBefore, "number");
-    assert.ok(Buffer.byteLength(messageText(result), "utf8") <= 50 * 1024);
+    assert.ok(Buffer.byteLength(messageText(result), "utf8") <= 40 * 1024);
   } finally {
     await session.close();
   }
@@ -571,7 +599,7 @@ test("history_search output stays within the model cap and resumes at the omitte
     assert.equal(first.more, true);
     assert.equal(first.incomplete, true);
     assert.equal(typeof first.nextBefore, "number");
-    assert.ok(Buffer.byteLength(messageText(result), "utf8") <= 50 * 1024);
+    assert.ok(Buffer.byteLength(messageText(result), "utf8") <= 40 * 1024);
     const seen = new Set(first.matches.map((match: { entryId: number }) => match.entryId));
     fake.setResponses([
       reply(call("history_search", { query: "needle", before: first.nextBefore, limit: 20 }), {
@@ -595,6 +623,132 @@ test("history_search output stays within the model cap and resumes at the omitte
       combined.map((match) => match.excerpt.match(/needle-\d+/)?.[0]),
       Array.from({ length: 20 }, (_, index) => `needle-${19 - index}`),
     );
+  } finally {
+    await session.close();
+  }
+});
+
+test("history_read checks the exact serialized response and resumes at the omitted entry", {
+  timeout: 10000,
+}, async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  try {
+    await session.root.commit(async (tx) => {
+      for (let i = 0; i < 13; i++) {
+        await tx.appendEntry(UserEntry, session.root.id, {
+          model: [{ role: "user", content: "x".repeat(4000), timestamp: i }],
+        });
+      }
+    }, ctx);
+    let result: unknown;
+    fake.setResponses([
+      reply(call("history_read", { limit: 11 }), { stopReason: "toolUse" }),
+      ({ messages }) => {
+        result = messages.findLast((message) => message.role === "toolResult");
+        return reply("capped read");
+      },
+    ]);
+    // This prompt length puts the provisional budget exactly on the cap while the
+    // final flags make the real response one byte longer.
+    await session.send("p" + "q".repeat(141));
+    const first = resultJson(result);
+    assert.ok(Buffer.byteLength(messageText(result), "utf8") <= 40 * 1024);
+    assert.equal(first.more, true);
+    assert.equal(first.incomplete, true);
+    assert.equal(typeof first.nextBefore, "number");
+    const seen = new Set<number>();
+    for (const entry of first.entries as { entryId: number }[]) {
+      assert.equal(seen.has(entry.entryId), false);
+      seen.add(entry.entryId);
+    }
+    fake.setResponses([
+      reply(call("history_read", { before: first.nextBefore, limit: 20 }), {
+        stopReason: "toolUse",
+      }),
+      ({ messages }) => {
+        result = messages.findLast((message) => message.role === "toolResult");
+        return reply("resumed read");
+      },
+    ]);
+    await session.send("read older");
+    const second = resultJson(result);
+    assert.ok(Buffer.byteLength(messageText(result), "utf8") <= 40 * 1024);
+    for (const entry of second.entries as { entryId: number }[]) {
+      assert.equal(seen.has(entry.entryId), false);
+      seen.add(entry.entryId);
+    }
+    assert.equal(seen.size, 14);
+  } finally {
+    await session.close();
+  }
+});
+
+test("history_search checks the exact serialized response after scanning continues", {
+  timeout: 20000,
+}, async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  try {
+    await session.root.commit(async (tx) => {
+      for (let i = 0; i < 990; i++) {
+        await tx.appendEntry(UserEntry, session.root.id, {
+          model: [{ role: "user", content: `noise filler ${i}`, timestamp: i }],
+        });
+      }
+      for (let i = 0; i < 12; i++) {
+        await tx.appendEntry(UserEntry, session.root.id, {
+          model: [
+            {
+              role: "user",
+              content: "\u0001".repeat(273) + "needle" + "\u0007".repeat(273),
+              timestamp: 1000 + i,
+            },
+          ],
+        });
+      }
+      await tx.appendEntry(UserEntry, session.root.id, {
+        model: [{ role: "user", content: "needle" + "x".repeat(501), timestamp: 2000 }],
+      });
+    }, ctx);
+    let result: unknown;
+    fake.setResponses([
+      reply(call("history_search", { query: "needle", limit: 20 }), { stopReason: "toolUse" }),
+      ({ messages }) => {
+        result = messages.findLast((message) => message.role === "toolResult");
+        return reply("capped search");
+      },
+    ]);
+    await session.send("find needle");
+    const first = resultJson(result);
+    assert.ok(Buffer.byteLength(messageText(result), "utf8") <= 40 * 1024);
+    assert.equal(first.more, true);
+    assert.equal(first.incomplete, true);
+    assert.equal(typeof first.nextBefore, "number");
+    assert.ok(first.matches.length > 0);
+    const seen = new Set<number>();
+    for (const match of first.matches as { entryId: number }[]) {
+      assert.equal(seen.has(match.entryId), false);
+      seen.add(match.entryId);
+    }
+    fake.setResponses([
+      reply(call("history_search", { query: "needle", before: first.nextBefore, limit: 20 }), {
+        stopReason: "toolUse",
+      }),
+      ({ messages }) => {
+        result = messages.findLast((message) => message.role === "toolResult");
+        return reply("resumed search");
+      },
+    ]);
+    await session.send("find older needle");
+    const second = resultJson(result);
+    assert.ok(Buffer.byteLength(messageText(result), "utf8") <= 40 * 1024);
+    assert.equal(second.matches.length, 1);
+    for (const match of second.matches as { entryId: number }[]) {
+      assert.equal(seen.has(match.entryId), false);
+      seen.add(match.entryId);
+    }
+    assert.equal(seen.size, 14);
   } finally {
     await session.close();
   }
