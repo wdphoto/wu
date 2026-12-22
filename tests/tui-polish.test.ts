@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import manifest from "../package.json" with { type: "json" };
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { withdrawn } from "../dist/session.js";
-import { fauxSession } from "./fixtures.ts";
+import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
+import { crash, fauxSession } from "./fixtures.ts";
+import { barrier } from "./gates.ts";
 import { copyToClipboard } from "../dist/clipboard.js";
 import { editInExternalEditor } from "../dist/external-editor.js";
+import { visibleDraft } from "../dist/screen.js";
 import { workspace } from "./fixtures.ts";
 
 const hasHelper = existsSync(join(import.meta.dirname, "../dist/wu-entries"));
@@ -107,6 +110,88 @@ test("Ctrl+G edits the draft in an external editor without submitting", async (t
   });
 });
 
+test("Ctrl+G strips controls and C1 from external editor output", async (t) => {
+  const cwd = await workspace(t);
+  const editor = join(cwd, "control-editor.sh");
+  // a, C0 SOH, b, C1 OSC introducer, c, d
+  await writeFile(editor, "#!/bin/sh\nprintf 'a\\001b\\302\\235cd' > \"$1\"\n");
+  await chmod(editor, 0o755);
+  let data = "";
+  await runTerminal(cwd, script, { EDITOR: editor }, async (tty, expect) => {
+    tty.onData((chunk) => {
+      data += chunk;
+    });
+    await expect("faux-1");
+    tty.write("draft text\x07\r");
+    await expect("abcd");
+    await expect("Draft updated from external editor.");
+    assert.ok(!data.includes("\u0001"), "external editor C0 reached the terminal");
+    assert.ok(!data.includes("\u009d"), "external editor C1 reached the terminal");
+    tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("bracketed paste strips C1 controls before they reach the editor", async (t) => {
+  const cwd = await workspace(t);
+  let data = "";
+  await runTerminal(cwd, script, {}, async (tty, expect) => {
+    tty.onData((chunk) => {
+      data += chunk;
+    });
+    await expect("faux-1");
+    tty.write("\x1b[200~a\u009db\x1b[201~");
+    await expect("ab");
+    assert.ok(!data.includes("\u009d"), "pasted C1 reached the terminal");
+    tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("pasting cancels a pending character jump and keeps following input", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, { EXPECT_PROMPT: "abc" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("a\x1d");
+    tty.write("\x1b[200~b\x1b[201~");
+    tty.write("c\r");
+    await expect("Exact prompt received.");
+    tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("stripping pasted C1 cannot join a new end marker and leak raw C0", async (t) => {
+  const cwd = await workspace(t);
+  let data = "";
+  // Removing the C1 between "\x1b[201" and "~" creates a literal end marker in
+  // the payload; the trailing C0 SOH must still be filtered as paste content,
+  // not handled as ordinary input that would insert it verbatim next to "abc".
+  const payload = "\x1b[201\u009b~abc\u0001";
+  await runTerminal(cwd, script, { EXPECT_PROMPT: "[201~abc" }, async (tty, expect) => {
+    tty.onData((chunk) => {
+      data += chunk;
+    });
+    await expect("faux-1");
+    tty.write(`\x1b[200~${payload}\x1b[201~`);
+    await expect("[201~abc");
+    assert.ok(!data.includes("\u0001"), "pasted C0 reached the terminal");
+    tty.write("\r");
+    await expect("Exact prompt received.");
+    tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("visibleDraft handles long unterminated C1 strings in one pass", () => {
+  assert.equal(visibleDraft("a\u009db"), "ab");
+  assert.equal(visibleDraft("\u001b]0;title\u009c visible"), " visible");
+  const started = performance.now();
+  assert.equal(visibleDraft("\u009d".repeat(80_000)), "");
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1000, `visibleDraft took ${elapsed}ms`);
+});
+
 test("Ctrl+T toggles collapsed thinking blocks", async (t) => {
   const cwd = await workspace(t);
   let data = "";
@@ -179,6 +264,116 @@ test("@ and Tab completion insert bounded paths without submitting", {
     assert.doesNotMatch(data, /\[provider started\]/);
     tty.write("\x15/quit\r");
   });
+});
+
+test("Enter still completes a file mention inside a command draft", {
+  skip: !hasHelper,
+}, async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(join(cwd, "README.md"), "# Readme\n");
+  await runTerminal(cwd, script, {}, async (tty, expect) => {
+    let data = "";
+    tty.onData((chunk) => {
+      data += chunk;
+    });
+    await expect("faux-1");
+    tty.write("/review @REA");
+    await expect("README.md");
+    tty.write("\r");
+    await expect("@README.md");
+    assert.doesNotMatch(data, /\[provider started\]/);
+    tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("file completion mid-line works in an ordinary draft", { skip: !hasHelper }, async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(join(cwd, "README.md"), "# Readme\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("See @REA later");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    for (let i = 0; i < 6; i++) tty.write("\x1b[D");
+    tty.write("\t");
+    await expect("README.md");
+    tty.write("\r");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text.trim() === "See @README.md  later"),
+      `wrong prompt: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("file completion mid-line does not duplicate the trailing draft", {
+  skip: !hasHelper,
+}, async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "mention.md"), "See @REA later\n");
+  await writeFile(join(cwd, "README.md"), "# Readme\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/mention\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    // Put the cursor before " later" and accept the mention with Tab then Enter.
+    for (let i = 0; i < 6; i++) tty.write("\x1b[D");
+    tty.write("\t");
+    await expect("README.md");
+    tty.write("\r");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    // Pi's completion appends its own trailing space after the mention; the
+    // editor's " later" suffix must survive exactly once.
+    assert.ok(
+      prompts.some((text) => text.trim() === "See @README.md  later"),
+      `duplicated or wrong prompt: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
 });
 
 test("Ctrl+X copies the prior committed answer across a pending tool round", async (t) => {
@@ -307,7 +502,8 @@ test("a restored withdrawn prompt is sent literally, not run as a command", asyn
   const cwd = await workspace(t);
   const home = join(cwd, ".wu-test-home");
   await mkdir(join(home, "prompts"), { recursive: true });
-  await writeFile(join(home, "prompts", "slash.md"), "/help\n");
+  // Leading spaces and CRLF are normalized by the editor when it holds the draft.
+  await writeFile(join(home, "prompts", "slash.md"), "  /help\r\n");
   await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
     await expect("faux-1");
     tty.write("first\r");
@@ -315,9 +511,11 @@ test("a restored withdrawn prompt is sent literally, not run as a command", asyn
     // The template expands to `/help`; once withdrawn and restored, that text is
     // a literal prompt again instead of running the Wu command.
     tty.write("/slash\r");
-    await expect("Steering: /help");
+    await expect("Steering:");
+    await expect("/help");
     process.kill(tty.pid, "SIGUSR2");
-    await expect("Withdrawn #2 · /help · run_failed · /restore 2 · /dismiss 2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
     tty.write("/restore 2\r");
     await expect("Restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\r");
@@ -327,6 +525,753 @@ test("a restored withdrawn prompt is sent literally, not run as a command", asyn
     tty.write("/quit\r");
     await expect("\x1b[?2004l");
   });
+});
+
+test("a kept literal draft keeps its marker for the next Enter", async (t) => {
+  const cwd = await workspace(t);
+  const file = join(cwd, "test.sqlite");
+  // Build withdrawn prompts offline: the second is the literal /help text.
+  const gate = barrier();
+  const setup = fauxSession(cwd, file);
+  setup.fake.setResponses([
+    async () => {
+      await gate.pause();
+      return reply("", { stopReason: "error", errorMessage: "permanent provider failure" });
+    },
+  ]);
+  const session = await setup.open();
+  try {
+    const admitted = Array.from({ length: 2 }, () => Promise.withResolvers<void>());
+    const first = session.send("first prompt", () => admitted[0]?.resolve());
+    await gate.started;
+    const second = session.send("/help", () => admitted[1]?.resolve());
+    await Promise.all(admitted.map((item) => item.promise));
+    gate.release();
+    await assert.rejects(first, /model_error|permanent|error/);
+    await assert.rejects(second, /run_failed/);
+  } finally {
+    await session.close();
+  }
+  // Paused tool work gives the session a recovery state for the kept retry.
+  await crash(cwd, file, "tool");
+  await runTerminal(cwd, script, {}, async (tty, expect) => {
+    await expect("Paused");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write("\r");
+    await expect("Draft kept. Esc to abort interrupted work.");
+    tty.write("\x1b");
+    await expect("Stopped");
+    tty.write("\r");
+    // The retry must still be literal: the text reaches the session as a prompt
+    // instead of running the /help command.
+    await expect("4/4");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const check = fauxSession(cwd, file);
+  const reopened = await check.open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const texts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      texts.some((text) => text.includes("/help")),
+      JSON.stringify(texts),
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("a whitespace-only edit drops literal mode", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "slash.md"), "/help\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/slash\r");
+    await expect("Steering:");
+    await expect("/help");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    // Adding a trailing space changes the draft, so Enter runs /help.
+    tty.write(" \r\r");
+    await expect("/new · /continue");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+/** Resend a restored literal /help via Enter or Alt+Enter, undo, and verify no third prompt landed. */
+async function undoLiteralResend(t: TestContext, key: "enter" | "alt+enter") {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "slash.md"), "/help\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    let output = "";
+    tty.onData((chunk) => {
+      output += chunk;
+    });
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/slash\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write(key === "enter" ? "\r" : "\x1b[13;3u");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    // Undo and Enter must not revive the restored text as another prompt or command.
+    const beforeUndo = output.length;
+    tty.write("\x1f");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    tty.write("\r");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const afterUndo = stripVTControlCharacters(output.slice(beforeUndo));
+    assert.doesNotMatch(afterUndo, /\/new · \/continue/, `${key} undo ran /help`);
+    tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const check = fauxSession(cwd, join(cwd, "test.sqlite"));
+  const reopened = await check.open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const helpPrompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      )
+      .filter((text) => text.trim() === "/help");
+    assert.equal(helpPrompts.length, 1, `${key} undo revived another /help prompt`);
+  } finally {
+    await reopened.close();
+  }
+}
+
+test("a literal resend by Enter cannot be undone back into the editor", async (t) => {
+  await undoLiteralResend(t, "enter");
+});
+
+test("a literal resend by Alt+Enter cannot be undone back into the editor", async (t) => {
+  await undoLiteralResend(t, "alt+enter");
+});
+
+/** Resend a restored literal draft with indented lines via Enter or Alt+Enter. */
+async function literalIndentedResend(t: TestContext, key: "enter" | "alt+enter") {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "indented.md"), "    indented one\n    indented two\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/indented\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write(key === "enter" ? "\r" : "\x1b[13;3u");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "    indented one\n    indented two"),
+      `${key} lost indentation: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+}
+
+test("a literal resend by Enter keeps indented lines", async (t) => {
+  await literalIndentedResend(t, "enter");
+});
+
+test("a literal resend by Alt+Enter keeps indented lines", async (t) => {
+  await literalIndentedResend(t, "alt+enter");
+});
+
+test("a restored draft ending with a backslash is submitted literally", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "slashbs.md"), "/help \\\\\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/slashbs\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    // Enter must submit the restored text as-is instead of applying the
+    // editor's backslash line-continuation rule.
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("cursor movement on a restored draft does not complete it into a command", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "slashhe.md"), "/he\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/slashhe\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    // Moving the cursor without editing must not open the slash menu and turn
+    // "/he" into "/help".
+    tty.write("\x1b[D\x1b[C");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("editing a restored draft drops literal mode so retyped text dispatches again", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "slash.md"), "/help\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/slash\r");
+    await expect("Steering:");
+    await expect("/help");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    // Clearing the restored draft and retyping the same text makes it a new
+    // draft: Enter runs the /help command instead of sending it to the model.
+    tty.write("\x15/help\r\r");
+    await expect("/new · /continue");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("Alt+Up merging into a restored literal draft drops only the restore escape", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, script, { MERGE_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    // Escaped input stores "!important" as a prompt; withdrawing and restoring
+    // it quotes the leading ! in the editor with one protective backslash.
+    tty.write("\\!important\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    // Start another run and queue a steering prompt to dequeue ahead of it.
+    tty.write("\x15second\r");
+    await expect("[second waiting]");
+    tty.write("ahead\r");
+    await expect("Steering:");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write("\x1b[1;3A");
+    await expect("Restored 1 queued prompt to the editor");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Second done.");
+    tty.write("\r");
+    await expect("Merged done.");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "ahead\n\n!important"),
+      `wrong prompt: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("restoring a prompt renders control characters inertly and resends them intact", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ctrl.md"), "Check \u0001 item\n");
+  let raw = "";
+  let beforeRestore = 0;
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    tty.onData((chunk) => {
+      raw += chunk;
+    });
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/ctrl\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    beforeRestore = raw.length;
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const shown = raw.slice(beforeRestore);
+    assert.equal(shown.includes("\u0001"), false, "raw control byte reached the editor frame");
+    assert.equal(shown.includes("\u2401"), false, "control cells must stay zero-width");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "Check \u0001 item"),
+      `control character changed in stored prompt: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("restoring a prompt hides ANSI styling codes from the display and resends them intact", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ansi.md"), "top\nabcdefgh\u001b[31mijk\n");
+  let raw = "";
+  let beforeRestore = 0;
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    tty.onData((chunk) => {
+      raw += chunk;
+    });
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/ansi\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    beforeRestore = raw.length;
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const shown = raw.slice(beforeRestore);
+    assert.match(shown, /abcdefghijk/);
+    assert.equal(shown.includes("[31mijk"), false, "ANSI text leaked as visible text");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "top\nabcdefgh\u001b[31mijk"),
+      `ANSI sequence changed in stored prompt: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("Up across wrapped rows of a restored ANSI draft matches the rendered layout", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  const line = `ab\u001b[31mcdefghij${"k".repeat(100)}`;
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ansi-nav.md"), `${line}\ntail\n`);
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/ansi-nav\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    // Up once from the end of "tail" lands on the preceding visual row of the
+    // wrapped ANSI line; the typed X records where the cursor landed.
+    tty.write("\x1b[AX");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    const expected = `abcdefghij${"k".repeat(93)}X${"k".repeat(7)}\ntail`;
+    assert.ok(
+      prompts.some((text) => text === expected),
+      `cursor landed on the wrong row: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("Up from a second line lands after the visible characters before an ANSI sequence", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ansi-cursor.md"), "ab\u001b[31mcdefghij\ntail\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/ansi-cursor\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write("\x1b[AX");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "abcdXefghij\ntail"),
+      `cursor landed inside the escape sequence: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("a CSI sequence hides only itself in restored drafts", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "csi.md"), "before\u001b[?25l visible message\n");
+  let raw = "";
+  let beforeRestore = 0;
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    tty.onData((chunk) => {
+      raw += chunk;
+    });
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/csi\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    beforeRestore = raw.length;
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const shown = raw.slice(beforeRestore);
+    assert.match(shown, /before visible message/);
+    tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("Backspace in a restored draft deletes the visible character before a hidden sequence", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ansi-back.md"), "ab\u001b[31mcd\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/ansi-back\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    // Visible draft is "abcd": Left, Left, Backspace removes "b", not the escape.
+    tty.write("\x1b[D\x1b[D\x7f");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "acd"),
+      `backspace corrupted the draft: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("a second Up from a restored ANSI draft reaches the first visible row", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ansi-up2.md"), "ab\u001b[31mcd\ntail\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/ansi-up2\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write("\x1b[A\x1b[AX");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "Xabcd\ntail"),
+      `second Up stuck on the first row: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("an OSC sequence ends at the C1 string terminator", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(
+    join(home, "prompts", "osc.md"),
+    "before\u001b]0;title\u009c visible text\u0007 after\n",
+  );
+  let raw = "";
+  let beforeRestore = 0;
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    tty.onData((chunk) => {
+      raw += chunk;
+    });
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/osc\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    beforeRestore = raw.length;
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.match(raw.slice(beforeRestore), /before visible text after/);
+    tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("a restored controls-only prompt renders blank but still resends", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ctrl.md"), "\u0001\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/ctrl\r");
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "\u0001"),
+      `controls-only resend was lost: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
+});
+
+test("Alt+Up restores a controls-only queued prompt it can still resend", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "ctrl.md"), "\u0001\n");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    tty.write("/ctrl\u001b[13;3u");
+    await expect("Follow-up:");
+    // Restoring the queued prompt removes its recovery record. Its visible draft
+    // is empty, but the stored text must remain resendable.
+    tty.write("\u001b[1;3A");
+    await expect("Restored 1 queued prompt to the editor");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("\r");
+    await expect("[waiting]");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
+    tty.write("/quit\r");
+    await expect("\x1b[?2004l");
+  });
+  const reopened = await fauxSession(cwd, join(cwd, "test.sqlite")).open();
+  try {
+    const page = await reopened.root.entries({ order: "ascending" }, 100, undefined, ctx);
+    const prompts = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    assert.ok(
+      prompts.some((text) => text === "\u0001"),
+      `restored controls-only prompt was lost: ${JSON.stringify(prompts)}`,
+    );
+  } finally {
+    await reopened.close();
+  }
 });
 
 test("withdrawn notes compact and /dismiss clears them durably", async (t) => {

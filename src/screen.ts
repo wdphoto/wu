@@ -31,7 +31,7 @@ import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
-import { commandChoices, commandMatches, type CommandChoice } from "./commands.js";
+import { commandChoices, commandMatches, commandName, type CommandChoice } from "./commands.js";
 import { paintAccent, paintLine, type Theme } from "./theme.js";
 import { StatusLight, lightTerm, reducedMotion, type LightPhase } from "./status-light.js";
 import { formatDuration, formatElapsed, WorkTimer } from "./timing.js";
@@ -144,6 +144,92 @@ const selectList = {
   noMatch: dim,
 };
 
+// Recognize standard CSI (final byte 0x40-0x7e) and OSC/APC strings, including
+// C1 introducers and terminators, so a sequence never swallows printable text.
+// A failed string scan reports where it stopped: another introducer before that
+// point cannot find a terminator either, so callers avoid rescanning the suffix.
+function scanAnsi(line: string, pos: number): { end: number; failAt?: number } {
+  const first = line.charCodeAt(pos);
+  let kind: "csi" | "string";
+  let start: number;
+  if (first === 0x1b) {
+    const next = line[pos + 1];
+    if (next === "[") {
+      kind = "csi";
+      start = pos + 2;
+    } else if (next === "]" || next === "_") {
+      kind = "string";
+      start = pos + 2;
+    } else return { end: -1 };
+  } else if (first === 0x9b) {
+    kind = "csi";
+    start = pos + 1;
+  } else if (first === 0x9d || first === 0x9f) {
+    kind = "string";
+    start = pos + 1;
+  } else return { end: -1 };
+  if (kind === "csi") {
+    for (let j = start; j < line.length; j++) {
+      const c = line.charCodeAt(j);
+      if (c >= 0x40 && c <= 0x7e) return { end: j + 1 };
+      if (c < 0x20 || c > 0x7e) return { end: -1 };
+    }
+    return { end: -1 };
+  }
+  for (let j = start; j < line.length; j++) {
+    const c = line.charCodeAt(j);
+    if (c === 0x07 || c === 0x9c) return { end: j + 1 };
+    if (c === 0x1b) return line[j + 1] === "\\" ? { end: j + 2 } : { end: -1, failAt: j };
+    if (c < 0x20) return { end: -1, failAt: j };
+  }
+  return { end: -1, failAt: line.length };
+}
+
+/** Visible-only draft text: C0/C1 controls and ANSI sequences are stripped. */
+export function visibleDraft(text: string) {
+  return text
+    .split("\n")
+    .map((line) => {
+      let out = "";
+      let i = 0;
+      // Introducers before this cannot close a string sequence (linear scan).
+      let stringFail = -1;
+      while (i < line.length) {
+        const code = line.charCodeAt(i);
+        if (code === 0x1b || code === 0x9b || code === 0x9d || code === 0x9f) {
+          const next = line[i + 1];
+          const stringIntro =
+            code === 0x9d || code === 0x9f || (code === 0x1b && (next === "]" || next === "_"));
+          if (stringIntro && i < stringFail) {
+            // Unterminated string introducer: strip it and keep the text after it.
+            i++;
+            continue;
+          }
+          const scan = scanAnsi(line, i);
+          if (scan.end > i) {
+            i = scan.end;
+            continue;
+          }
+          if (scan.failAt !== undefined) stringFail = scan.failAt;
+        }
+        if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+          i++;
+          continue;
+        }
+        out += line[i] ?? "";
+        i++;
+      }
+      return out;
+    })
+    .join("\n");
+}
+
+// Resource menu labels include authored text; strip controls and ANSI so a
+// description cannot drive the terminal. Command values and bodies stay as-is.
+function menuLabel(value: string) {
+  return visibleDraft(value);
+}
+
 // Keep Wu's compact menu synchronous and above the editor; file suggestions
 // come from the bounded provider asynchronously and are inserted as path text.
 export class CommandEditor extends Editor {
@@ -152,6 +238,8 @@ export class CommandEditor extends Editor {
   pickerLines?: (width: number, available: number) => string[] | undefined;
   /** Extra slash names from user templates and skills; Wu commands always win. */
   choices?: () => readonly CommandChoice[];
+  /** True while the draft is restored literal text that must not complete into a command. */
+  literalActive?: () => boolean;
   private menuKind: "commands" | "files" = "commands";
   private menuPrefix = "";
   private menuLine = 0;
@@ -168,6 +256,14 @@ export class CommandEditor extends Editor {
     super(tui, theme, options);
   }
 
+  /** Pi's submit clears its undo stack so a sent prompt cannot be undone back. */
+  clearUndo() {
+    // Pi's Editor keeps its undo stack private with no public clear; this is the
+    // same reset its own submitValue performs before handing a value to onSubmit.
+    const editor = this as unknown as { undoStack?: { clear?: () => void } };
+    editor.undoStack?.clear?.();
+  }
+
   private cancelMenuRequest() {
     this.menuToken++;
     this.menuAbort?.abort();
@@ -181,7 +277,10 @@ export class CommandEditor extends Editor {
 
   override setText(text: string) {
     this.dismissMenu();
-    super.setText(text);
+    // Programmatic drafts (restored prompts, external-editor results) never
+    // carry raw controls or ANSI sequences into the rendered editor buffer.
+    const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\t/g, "    ");
+    super.setText(visibleDraft(normalized));
   }
 
   private requestFiles(lines: string[], cursorLine: number, cursorCol: number, force: boolean) {
@@ -221,7 +320,46 @@ export class CommandEditor extends Editor {
       });
   }
 
+  /** Complete the highlighted menu item without submitting; used by Alt+Enter. */
+  acceptMenu(): boolean {
+    if (!this.menu) return false;
+    const item = this.menu.getSelectedItem();
+    const kind = this.menuKind;
+    const prefix = this.menuPrefix;
+    this.dismissMenu();
+    if (!item) return true;
+    if (kind === "commands") this.insertTextAtCursor(item.value.slice(prefix.length));
+    else {
+      const lines = this.getLines();
+      const cursor = this.getCursor();
+      const result = this.files.applyCompletion(lines, cursor.line, cursor.col, item, prefix);
+      const current = lines[cursor.line] ?? "";
+      const before = current.slice(0, cursor.col - prefix.length);
+      const completed = result.lines[cursor.line] ?? "";
+      // Stop at the completion's cursor: text that followed the old cursor is
+      // still in the editor and must not be duplicated by the insertion.
+      const replacement = completed.slice(before.length, result.cursorCol);
+      const count = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(prefix)]
+        .length;
+      for (let i = 0; i < count; i++) super.handleInput("\x7f");
+      this.insertTextAtCursor(replacement);
+    }
+    return true;
+  }
+
   override handleInput(data: string) {
+    // Inside a terminal-wrapped paste frame, replace DEL/C1 with a C0 byte Pi's
+    // paste filter discards. Changing the payload without deleting bytes keeps
+    // the original frame boundaries and lets Pi's normal input path handle the
+    // paste (cancelling pending editor modes such as character jump).
+    if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
+      const payload = data.slice(6, -6).replace(/[\u007f-\u009f]/g, "\u0001");
+      data = `\x1b[200~${payload}\x1b[201~`;
+    }
+    const before = this.getText();
+    const hadMenu = this.menu !== undefined;
+    const oldLine = this.menuLine;
+    const oldCol = this.menuCol;
     if (this.menu) {
       if (matchesKey(data, "escape")) {
         this.dismissMenu();
@@ -231,39 +369,63 @@ export class CommandEditor extends Editor {
         this.menu.handleInput(data);
         return;
       }
-      if (matchesKey(data, "tab") || matchesKey(data, "enter")) {
-        const item = this.menu.getSelectedItem();
-        const kind = this.menuKind;
-        const prefix = this.menuPrefix;
-        this.dismissMenu();
-        if (!item) return;
-        if (kind === "commands") this.insertTextAtCursor(item.value.slice(prefix.length));
-        else {
-          const lines = this.getLines();
-          const cursor = this.getCursor();
-          const result = this.files.applyCompletion(lines, cursor.line, cursor.col, item, prefix);
-          const current = lines[cursor.line] ?? "";
-          const before = current.slice(0, cursor.col - prefix.length);
-          const replacement = (result.lines[cursor.line] ?? "").slice(before.length);
-          const count = [
-            ...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(prefix),
-          ].length;
-          for (let i = 0; i < count; i++) super.handleInput("\x7f");
-          this.insertTextAtCursor(replacement);
-        }
+      if (matchesKey(data, "tab")) {
+        this.acceptMenu();
         return;
       }
+      if (matchesKey(data, "enter")) {
+        const text = this.getText().trim();
+        // An exact Wu command, template or skill name submits on Enter even when
+        // a longer name shares its prefix and is highlighted in the command
+        // menu. File menus keep completing, since the draft also carries an
+        // argument.
+        const exact =
+          this.menuKind === "commands" &&
+          (commandName(text) === text ||
+            (this.choices?.() ?? []).some((choice) => choice.value === text));
+        if (exact) this.dismissMenu();
+        else {
+          this.acceptMenu();
+          return;
+        }
+      }
     }
-    const before = this.getText();
-    const hadMenu = this.menu !== undefined;
-    const oldLine = this.menuLine;
-    const oldCol = this.menuCol;
+    // A restored literal draft submits exactly as restored: Pi's Enter treats a
+    // trailing backslash as line continuation and would change the draft.
+    if (this.literalActive?.() && matchesKey(data, "enter")) {
+      // Literal resends keep the editor-normalized draft verbatim, including
+      // meaningful indentation. The visible draft can be blank while the stored
+      // prompt still has controls or ANSI; submit checks the stored text.
+      const value = this.getExpandedText();
+      // Mirror Pi's own submit: empty the editor without leaving the submitted
+      // text on the undo stack, where Ctrl+- could revive it as a command.
+      this.setText("");
+      this.clearUndo();
+      this.onSubmit?.(value);
+      return;
+    }
     super.handleInput(data);
     const text = this.getText();
     const cursor = this.getCursor();
     const currentLine = text.split("\n")[cursor.line] ?? "";
+    if (this.literalActive?.()) {
+      // A restored literal draft keeps its text: cursor movement must not open
+      // the slash menu or complete the draft into a command.
+      this.dismissMenu();
+      if (matchesKey(data, "tab")) {
+        const lines = text.split("\n");
+        this.requestFiles(lines, cursor.line, cursor.col, true);
+      }
+      return;
+    }
     if (cursor.col !== currentLine.length) {
       this.dismissMenu();
+      // The slash menu only opens at the end of a line, but an explicit Tab
+      // still completes a file mention before the cursor.
+      if (matchesKey(data, "tab")) {
+        const lines = text.split("\n");
+        this.requestFiles(lines, cursor.line, cursor.col, true);
+      }
       return;
     }
     if (hadMenu && before === text && (cursor.line !== oldLine || cursor.col !== oldCol)) {
@@ -1155,11 +1317,11 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
   editor.choices = () => [
     ...(session.resources?.templates ?? []).map((template) => ({
       value: `/${template.name}`,
-      label: `/${template.name}  ${template.summary}`,
+      label: menuLabel(`/${template.name}  ${template.summary}`),
     })),
     ...(session.resources?.skills ?? []).map((skill) => ({
       value: `/skill:${skill.name}`,
-      label: `/skill:${skill.name}  ${skill.description}`,
+      label: menuLabel(`/skill:${skill.name}  ${skill.description}`),
     })),
   ];
   const intro = new Intro(() => terminal.rows <= 10);

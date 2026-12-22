@@ -81,7 +81,7 @@ import {
   expandSkill,
   expandTemplate,
   instructionPrompt,
-  instructionSectionKey,
+  instructionSectionKeys,
   loadResources,
   skillsPrompt,
   type Resources,
@@ -837,6 +837,14 @@ export function hasQueuedWrite(inbox: unknown) {
   );
 }
 
+function instructionSections(resources: Resources) {
+  const loaded = resources.instructions.files.filter((file) => file.status === "loaded");
+  const keys = instructionSectionKeys(resources.instructions.files);
+  return loaded.map((file, index) =>
+    section(keys[index] ?? file.path, () => instructionPrompt(file), { tag: false }),
+  );
+}
+
 export async function openSession(
   target: string | SessionSummary,
   cwd: string,
@@ -1013,17 +1021,14 @@ async function openSessionAttempt(
           { tag: false },
         ),
         section("cwd", () => cwd),
-        // One untagged section per file keyed by its path, so Durable patches only
-        // the file that changed and every other instruction section keeps its place.
-        ...(resources?.instructions.files
-          .map((file, index) => ({ file, index }))
-          .filter(({ file }) => file.status === "loaded")
-          .map(({ file, index }) =>
-            section(instructionSectionKey(index, file), () => instructionPrompt(file), {
-              tag: false,
-            }),
-          ) ?? []),
-        ...(resources && skillsPrompt(resources.skills)
+        // One untagged section per loaded instruction file, keyed by a digest of the
+        // ordered path set plus its position: a content edit patches one section and a
+        // membership or candidate change restates the whole set in root-to-launch order.
+        ...(resources ? instructionSections(resources) : []),
+        // The section tells the model to load skills with `read`; without that
+        // tool the workflow cannot run. `/skill:name` still works from the
+        // snapshotted bodies.
+        ...(resources && selectedTools.includes("read") && skillsPrompt(resources.skills)
           ? [section("skills", () => skillsPrompt(resources?.skills ?? []))]
           : []),
         ...(reader || selectedTools.includes(handoffName)
@@ -2283,6 +2288,9 @@ async function openSessionAttempt(
             } else {
               content = input + attachment;
             }
+            // A template that expands to nothing would be withdrawn and restored as
+            // an empty draft that cannot be resent; reject it before admission.
+            if (!content.trim()) throw Error("Prompt is empty after expansion; nothing was sent.");
             const accepted = await root.commit(async (tx) => {
               // Don't let an idle admission place a failed recovered run's
               // summary before its waiter can clean up. Checking on Durable's

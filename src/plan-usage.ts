@@ -239,11 +239,30 @@ function amount(value: unknown) {
     : undefined;
 }
 
-const isoTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
-
 function dateMillis(value: unknown) {
-  // Accept only ISO 8601 timestamps; Date.parse would also take loose local formats.
-  if (typeof value !== "string" || !isoTimestamp.test(value)) return undefined;
+  const parsed = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+const isoTimestamp =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+/**
+ * OpenCode Go resets must be real ISO 8601 instants: Date.parse accepts loose
+ * formats and normalizes impossible dates like 2099-02-29. Other providers keep
+ * their existing looser parsing so a previously accepted timestamp still works.
+ */
+function isoDateMillis(value: unknown) {
+  if (typeof value !== "string") return undefined;
+  const match = isoTimestamp.exec(value);
+  if (!match) return undefined;
+  const [, year, month, day, hour, minute, second, zone, , offHour, offMinute] = match;
+  const y = Number(year);
+  const m = Number(month);
+  const d = Number(day);
+  if (m < 1 || m > 12 || d < 1 || d > new Date(Date.UTC(y, m, 0)).getUTCDate()) return undefined;
+  if (Number(hour) > 23 || Number(minute) > 59 || Number(second ?? 0) > 59) return undefined;
+  if (zone !== "Z" && (Number(offHour) > 23 || Number(offMinute) > 59)) return undefined;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
@@ -257,7 +276,7 @@ function openCodeGoSnapshot(data: unknown): Snapshot {
     ["monthly", "monthly"],
   ] as const) {
     const meter = object(usage?.[key]);
-    const resetAt = dateMillis(meter?.resetsAt);
+    const resetAt = isoDateMillis(meter?.resetsAt);
     if (
       !meter ||
       (meter.status !== "ok" && meter.status !== "rate-limited") ||

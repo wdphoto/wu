@@ -126,12 +126,13 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   to a checkout file, is loaded once; an unreadable file is never hidden by an
   earlier readable copy. A symlink must not resolve outside its root (`$WU_HOME`
   for the user file, the checkout root for project files); such a candidate is
-  unreadable. Each loaded file is its own untagged prompt section keyed by its
-  position and absolute path (`instructions:<index>:<path>`) and carries
-  `<project_instructions path="...">`, so a content edit patches only that
-  section while adding or removing a file restates the set in root-to-launch
-  order. Resources are read at open and on `/reload`; Wu does not watch files
-  during a session.
+  unreadable. Each loaded file is its own untagged prompt section keyed by a
+  digest of the ordered loaded path set plus its position
+  (`instructions:<digest>:<index>:<path>`) and carries
+  `<project_instructions path="...">` with the path attribute XML-escaped, so a content edit patches only that
+  section while any membership or candidate change resets the keys and restates
+  the set in root-to-launch order. Resources are read at open and on `/reload`;
+  Wu does not watch files during a session.
 - Treat missing, empty and unreadable instruction files differently. Missing
   files contribute nothing, empty files are reported as empty, and an
   unreadable file anywhere in the hierarchy stops generation with a warning
@@ -143,11 +144,45 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - User skills load only from `$WU_HOME/skills`: recursive `SKILL.md` files with
   `name`, `description` and optional `disable-model-invocation`. Wu does not
   read Pi `~/.pi/agent`, `~/.config/pi` or `~/.agents/skills` paths, or project
-  skill directories, and there is no project trust gate yet. Valid skills are
-  listed in a `skills` prompt section with name, description and path; skills
-  with `disable-model-invocation` are hidden from that section but still run
-  through `/skill:name [args]`, which substitutes the body snapshotted when the
-  skill was validated, without rereading the file. Invalid, malformed,
+  skill directories, and there is no project trust gate yet. A `skills` or
+  `prompts` directory that cannot be resolved or resolves outside `$WU_HOME`
+  loads nothing and reports a diagnostic (a missing directory is simply empty;
+  a broken link or a directory that must live elsewhere is reported for what it
+  is); a linked file inside it is resolved and must stay inside that root, with
+  rejected links reported. An entry named `SKILL.md` that is not a usable skill
+  file (a directory, a broken link, an unreadable or invalid file) is reported
+  and the scan continues so valid sibling skills still load. Wu opens the resolved path with `O_NONBLOCK` so
+  special files cannot block, adds Darwin's `O_NOFOLLOW_ANY` (the kernel then
+  refuses the open if any component of the path is a symlink) and falls back to
+  leaf-only `O_NOFOLLOW` on other platforms, confirms the opened descriptor is a
+  regular file whose path still resolves to that same file inside the root, and
+  reads from that descriptor. This is a link-refusing open, not an
+  openat-anchored sandbox against another process with the same user rights
+  renaming directories during lookup; the only `O_RESOLVE_BENEATH` confinement
+  is in the separate read-only project reader used for the launch directory's
+  instruction file, not in this resource loader. Frontmatter is flat `key: value` lines; quoted
+  strings and booleans are accepted (YAML core-schema booleans in any case keep
+  their boolean type), unsupported YAML scalars (null in any case, numbers
+  including exponents, bases, trailing-dot and `.inf`/`.NaN` forms, lists, maps,
+  block scalars, `!` tags, anchors and aliases) are malformed, inline `#` comments (a `#` after
+  whitespace or a value that is only a comment) are outside the supported
+  subset and malformed so a commented null or number never loads as a string,
+  and a quoted scalar must be
+  exactly one well-formed quoted value (double quotes allow only `\"` and `\\`
+  escapes, single quotes only doubled `''`, no bare quote inside, no escaped
+  closing quote), and a repeated key (including `__proto__`) is malformed
+  rather than overriding an earlier value. Only a first line that is exactly
+  `---` (a CRLF line ending is allowed) opens frontmatter; a Markdown rule such
+  as `----` or trailing whitespace on that line leaves the file as body text. Valid skills are
+  listed in a `skills` prompt section with name, description and path while the
+  model has the `read` tool the section tells it to use; without `read` no
+  section is added and `/skill:name` still works from the snapshotted body.
+  Skills with `disable-model-invocation` are hidden from that section but still
+  run through `/skill:name [args]`, which substitutes the body snapshotted when
+  the skill was validated, without rereading the file, with the `name` and
+  `location` attributes and the relative-directory line XML-escaped; the
+  snapshotted body keeps its leading indentation (only one leading blank line
+  and trailing whitespace are trimmed). Invalid, malformed,
   wrong-type-field or duplicate skills are skipped and reported by
   `/instructions`. There is no `@skill` mention syntax; `@` keeps meaning
   checkout paths. Read-only sessions load no skills.
@@ -156,14 +191,53 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   shell-like argument parsing and its `$1`, `$@`, `$ARGUMENTS`, `${N:-default}`,
   `${@:N}` and `${@:N:L}` placeholders. A template name may not collide with a
   Wu command or `/skill:`, which always keep precedence; colliding, invalid or
-  malformed templates are skipped and reported. Expansion happens once inside
+  malformed templates are skipped and reported. Enter on an exact Wu command,
+  template or skill name submits it even when a longer name shares its prefix
+  and is highlighted in the command menu; partial names and file mentions still
+  complete (mid-line completion keeps the existing suffix once), and Alt+Enter
+  accepts a menu selection without dispatching a command. Menu labels for
+  templates and skills strip terminal controls and ANSI sequences from authored
+  text while command values and resource bodies stay as-is. Expansion happens once inside
   serialized admission, before the prompt is stored, so later prompts cannot
   overtake an asynchronous skill read and cancellation still applies;
   interactive, print and recovered prompts carry the expanded text and
   `/review` keeps its own dispatch. Pending `!` shell output is appended after
-  expansion, never treated as template arguments. A prompt restored from
-  history (withdrawn or queued) is resent literally: it is not re-expanded and
-  does not run as a Wu command. Read-only sessions expand templates because
+  expansion, never treated as template arguments. An expansion that is empty or
+  whitespace with no shell attachment is rejected before admission, so an empty
+  prompt can never be withdrawn and restored. A prompt restored from
+  history (withdrawn or queued), including one merged into an existing draft by
+  Alt+Up, is resent literally on Enter or Alt+Enter: the literal marker is taken
+  from the draft the editor actually holds after it normalizes newlines and
+  tabs, and the exact normalized stored text is kept alongside it (captured
+  before submission clears the draft), so indented or CRLF restored text never
+  re-expands or loses indentation and takes neither slash nor shell dispatch.
+  A restored draft is shown in the editor as its visible text with C0/C1
+  control characters and standard ANSI escape sequences (CSI, OSC, APC,
+  including C1 introducers and terminators) removed by a single-pass scan that
+  does not rescan a suffix already known unterminated, so wrapping, cursor
+  movement, Backspace and Up/Down act on the visible characters alone. An
+  untouched literal resend sends the exact normalized stored text, and its
+  blankness is judged on that stored text so a controls-only or ANSI-only
+  prompt still resends; an edited draft sends its edited visible text. Pasted
+  text and external-editor results also never enter the editor with raw
+  controls or ANSI: between a bracketed paste's original terminal frame
+  markers, DEL/C1 bytes are replaced with a C0 byte Pi's paste filter discards,
+  which keeps the frame boundaries and Pi's normal input handling intact (so
+  sanitizing cannot form a new paste marker), and programmatic editor text is
+  normalized and stripped before display. Merging
+  queued text ahead of an
+  existing restored literal draft drops the one restore-added escape before a
+  leading `!` so the merged draft keeps the original text while backslashes
+  from the original prompt are preserved; any edit that changes the editor-held
+  draft text, whitespace
+  included, drops the marker, so clearing and retyping the same text dispatches
+  normally, and a kept or rejected submission restores the captured marker with
+  the draft for the next Enter. While the literal marker is active, cursor
+  movement does not open the slash menu or complete the draft into a command,
+  and Enter submits the restored text as-is instead of applying the editor's
+  trailing-backslash line-continuation rule; both Enter and Alt+Enter reset the
+  editor's undo, so a sent literal prompt cannot be undone back into the editor
+  as a command. Read-only sessions expand templates because
   they only produce prompt text.
 - `/instructions` reports the opening snapshot: each loaded or empty
   instruction file with scope and path, the launch directory, skills and
@@ -199,7 +273,8 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   unavailable, not as zero or a previous provider's reading. OpenCode Go quota
   is read only from the provider's official `opencode.ai` endpoint with the
   selected model's Pi credential, never forwarded through a proxy base URL, and
-  requires valid ISO 8601 reset timestamps. For OpenCode Go,
+  requires ISO 8601 reset timestamps naming real calendar dates; other
+  providers keep their existing looser timestamp parsing. For OpenCode Go,
   read the official Go usage endpoint with the selected model's Pi credential
   only when its route is on the official origin. The footer shows the most-used
   unexpired 5-hour, weekly or monthly window; `/usage` shows all three. Invalid

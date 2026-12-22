@@ -45,7 +45,7 @@ import {
 } from "./radius-usage.js";
 import { loadPlanUsage, planProvider, PlanUsageError, type UsageDisplay } from "./plan-usage.js";
 import type { Tokometer } from "./tokometer.js";
-import { accent, dim, screen } from "./screen.js";
+import { accent, dim, screen, visibleDraft } from "./screen.js";
 import { spawn } from "node:child_process";
 import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
@@ -280,6 +280,14 @@ async function edit(
   let pendingShell = "";
   /** Text restored from history; it is resent literally, never as a command or template. */
   let literalDraft: string | undefined;
+  /** Exact normalized restored text resent when the literal draft is untouched. */
+  let literalRaw: string | undefined;
+  /** Raw editor text when a draft was restored, for detecting any edit. */
+  let literalEditor: string | undefined;
+  /** Literal marker captured before the editor clears the draft for submission. */
+  let pendingLiteral: string | undefined;
+  /** Exact restored text captured alongside the pending literal marker. */
+  let pendingLiteralRaw: string | undefined;
   let attachingShell = false;
   let showThinking = false;
   let colors = loadTheme();
@@ -310,8 +318,32 @@ async function edit(
   function promptDraft(text: string) {
     return text.replace(/^(\s*)(\\*!)/, "$1\\$2");
   }
+  /** Normalized draft text used for history, literal restores and submission. */
+  function normalizedDraft(value: string) {
+    return value.trim().replace(/^\\(?=\\*!)/, "");
+  }
+  /** Pi's editor normalization: CRLF/CR to LF and tabs to four spaces. */
+  function editorText(text: string) {
+    return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\t/g, "    ");
+  }
+  /** Restored draft shown in the editor: normalized and visible-only, then quoted. */
+  function draftDisplay(raw: string) {
+    return promptDraft(visibleDraft(editorText(raw)));
+  }
+  /** Mark the draft the editor holds as restored literal text. */
+  function markLiteral(raw: string) {
+    literalEditor = editor.getExpandedText();
+    literalDraft = normalizedDraft(literalEditor);
+    literalRaw = editorText(raw);
+  }
+  /** Clear or re-arm literal mode for a draft kept after submission. */
+  function restoreLiteral(marker: string | undefined, raw: string | undefined) {
+    literalDraft = marker;
+    literalRaw = marker === undefined ? undefined : raw;
+    literalEditor = marker === undefined ? undefined : editor.getExpandedText();
+  }
   function remember(text: string) {
-    if (!text.trimStart().startsWith("/") && clean(text) === text)
+    if (text && !text.trimStart().startsWith("/") && clean(text) === text)
       editor.addToHistory(promptDraft(text));
   }
   function lastReplyText() {
@@ -358,6 +390,7 @@ async function edit(
       editorWork = undefined;
       if (stopped || controller.signal.aborted) return;
       if (result.status === "complete") {
+        // The editor renders only visible text; setText strips controls/ANSI.
         editor.setText(result.content);
         statusNote("Draft updated from external editor.");
       } else note = result.message;
@@ -1200,8 +1233,8 @@ async function edit(
       if (!item) throw Error("Use /restore N with a withdrawn prompt number.");
       if (editor.getText())
         throw Error("Draft not empty; clear it before restoring a withdrawn prompt.");
-      editor.setText(promptDraft(item.text));
-      literalDraft = item.text;
+      editor.setText(draftDisplay(item.text));
+      markLiteral(item.text);
       statusNote("Restored withdrawn prompt #" + index + " to the editor (not sent).");
     } else if (cmd === "/dismiss") {
       if (arg) {
@@ -1281,6 +1314,14 @@ async function edit(
   let revision = 0;
   editor.onChange = () => {
     revision++;
+    // The literal marker belongs to one restored draft. Any edit that changes
+    // the editor text, even only whitespace, drops it, so clearing the editor
+    // and retyping the same text is a new draft that dispatches normally.
+    if (literalEditor !== undefined && editor.getExpandedText() !== literalEditor) {
+      literalDraft = undefined;
+      literalRaw = undefined;
+      literalEditor = undefined;
+    }
   };
   async function runShell(text: string, controller: AbortController) {
     const local = text.startsWith("!!");
@@ -1314,10 +1355,14 @@ async function edit(
         const { restored, skipped } = await session.dequeue((texts) => {
           if (stopped) return false;
           const draft = editor.getExpandedText();
-          const queued = texts.join("\n\n");
-          const text = promptDraft(queued);
-          editor.setText(draft ? `${text}\n\n${draft}` : text);
-          literalDraft = draft ? undefined : queued;
+          // An existing restored literal draft keeps its exact stored raw text,
+          // without the display-only backslash that quotes a leading `!`.
+          const draftRaw = literalRaw !== undefined && literalEditor === draft ? literalRaw : draft;
+          const raw = editorText(texts.join("\n\n")) + (draftRaw ? `\n\n${draftRaw}` : "");
+          editor.setText(draftDisplay(raw));
+          // The whole merged draft is restored text: resend it literally even
+          // when an existing draft was joined ahead of the queued prompts.
+          markLiteral(raw);
           render();
           return true;
         });
@@ -1334,18 +1379,41 @@ async function edit(
   }
   function submit(value: string, whenBusy: "steer" | "followUp") {
     const input = value.trim();
-    if (!input) return;
-    if (input.startsWith("!") && input !== explicitShell) {
+    const text = input.replace(/^\\(?=\\*!)/, "");
+    // The editor clears the draft before onSubmit, so the marker captured in the
+    // input listener is the one that still applies to this submission.
+    const marker = pendingLiteral ?? literalDraft;
+    const rawMarker = pendingLiteralRaw ?? literalRaw;
+    pendingLiteral = undefined;
+    pendingLiteralRaw = undefined;
+    const literal = marker !== undefined && text === marker;
+    // A controls/ANSI-only stored prompt renders blank; an untouched literal
+    // draft is blank only when its stored text is blank.
+    if (!input && !(literal && rawMarker?.trim())) return;
+    // An untouched literal resend sends the exact normalized restored text
+    // (which keeps controls and ANSI sequences hidden from the editor), while
+    // an edited draft sends its visible text; trimming only decides blank input.
+    const sendText =
+      literal && rawMarker !== undefined
+        ? rawMarker
+        : literal
+          ? value.replace(/^(\s*)\\(?=\\*!)/, "$1")
+          : text;
+    if (!literal && input.startsWith("!") && input !== explicitShell) {
       editor.setText(promptDraft(input));
       note = "Shell command must be explicit. Draft quoted; nothing ran or was sent.";
       render();
       return;
     }
-    const text = input.replace(/^\\(?=\\*!)/, "");
-    if (literalDraft !== undefined && text !== literalDraft) literalDraft = undefined;
-    const literal = literalDraft !== undefined;
+    const literalReset = literal ? marker : undefined;
+    const literalRawReset = literal ? rawMarker : undefined;
+    // Consume the marker: any kept draft below restores it explicitly.
+    literalDraft = undefined;
+    literalRaw = undefined;
+    literalEditor = undefined;
     if (pendingModel || shell || attachingShell || dequeuing) {
       editor.setText(value);
+      restoreLiteral(literalReset, literalRawReset);
       note = "Draft kept. Esc to stop work first.";
       render();
       return;
@@ -1353,12 +1421,13 @@ async function edit(
     const cmd = literal ? undefined : commandName(text);
     if (session.recovery && !cmd) {
       editor.setText(value);
+      restoreLiteral(literalReset, literalRawReset);
       note = "Draft kept. Esc to abort interrupted work.";
       render();
       return;
     }
     shellOutput.setText("");
-    if (input.startsWith("!")) {
+    if (!literal && input.startsWith("!")) {
       if (
         running.size ||
         busy() ||
@@ -1382,7 +1451,7 @@ async function edit(
     }
     remember(text);
     editor.setText("");
-    literalDraft = undefined;
+    if (literal) editor.clearUndo();
     const ticket = revision;
     if (cmd === "/model") {
       const input = text.slice(cmd.length);
@@ -1418,7 +1487,7 @@ async function edit(
       let admitted = false;
       try {
         await session.send(
-          text,
+          sendText,
           () => {
             followSubmittedPrompt();
             if (attachment) {
@@ -1426,7 +1495,6 @@ async function edit(
               attachingShell = false;
             }
             admitted = true;
-            literalDraft = undefined;
             render();
           },
           whenBusy,
@@ -1436,17 +1504,30 @@ async function edit(
           note = "Reply stopped at the output limit; output is incomplete.";
       } catch (error) {
         if (attachment && !admitted) attachingShell = false;
-        if (!admitted && ticket === revision && !editor.getText()) editor.setText(value);
+        if (!admitted && ticket === revision && !editor.getText()) {
+          editor.setText(value);
+          // A rejected admission keeps the restored draft literal for the retry.
+          restoreLiteral(literalReset, literalRawReset);
+        }
         throw error;
       }
     });
   }
   editor.onSubmit = (value) => submit(value, "steer");
   editor.pickerOpen = () => picker !== undefined;
+  editor.literalActive = () => literalDraft !== undefined;
   editor.pickerLines = (width, available) =>
     picker ? pickerPanelLines(width, available) : undefined;
   ui.addInputListener((data) => {
     explicitShell = matchesKey(data, "enter") ? editor.getText().trim() : "";
+    if (matchesKey(data, "enter") || matchesKey(data, "alt+enter")) {
+      // The editor clears the draft before onSubmit, so the literal check reads
+      // the draft while the editor still holds it.
+      const draftText = normalizedDraft(editor.getExpandedText());
+      const restored = literalDraft !== undefined && draftText === literalDraft;
+      pendingLiteral = restored ? literalDraft : undefined;
+      pendingLiteralRaw = restored ? literalRaw : undefined;
+    }
     // Pi filters releases for the editor after calling input listeners.
     if (isKeyRelease(data)) return { consume: true };
     if (
@@ -1525,11 +1606,17 @@ async function edit(
       return { consume: true };
     }
     if (matchesKey(data, "alt+enter")) {
-      if (editor.menu) editor.handleInput("\r");
+      // Alt+Enter accepts a menu selection but never submits, even when the
+      // accepted text is an exact command.
+      if (editor.menu) editor.acceptMenu();
       else {
         const draft = editor.getExpandedText();
         const input = draft.trim();
-        if (input.startsWith("!") || commandName(input)) {
+        const restored =
+          literalDraft !== undefined &&
+          literalEditor === draft &&
+          normalizedDraft(draft) === literalDraft;
+        if (!restored && (input.startsWith("!") || commandName(input))) {
           statusNote("Use Enter to run a command");
         } else submit(draft, "followUp");
       }

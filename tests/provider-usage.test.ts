@@ -149,6 +149,24 @@ test("native OpenAI requires a unique companion registration before reading shar
   }
 });
 
+test("Ollama Cloud keeps its looser reset timestamp parsing", async (t) => {
+  const cwd = await workspace(t);
+  await setup(cwd);
+  const { models } = await openProviders({ agentDir: cwd, env: {} });
+  const cloud = models.getModel("ollama-cloud", "deepseek");
+  assert.ok(cloud);
+  const signal = new AbortController().signal;
+  const usage = await loadPlanUsage(cloud, models, signal, async () =>
+    Response.json({
+      included: {
+        session: { remaining_percent: 80, resets_at: "2098-12-31t23:00:00z" },
+      },
+    }),
+  );
+  const now = Date.parse("2098-12-31T22:00:00Z");
+  assert.match(usage.footer(now), /20% ↻1h/);
+});
+
 test("API-key OpenAI and local Ollama do not send quota credentials; redirects fail closed", async (t) => {
   const cwd = await workspace(t);
   await setup(cwd);
@@ -377,6 +395,18 @@ test("OpenCode Go reads its own usage windows without forwarding proxy credentia
   assert.match(usage.details(Date.now()), /5h: 30% used/);
   assert.match(usage.details(Date.now()), /7d: 100% used/);
   assert.match(usage.details(Date.now()), /monthly: 50% used/);
+  await assert.rejects(
+    loadPlanUsage(model, models, signal, async () =>
+      Response.json({
+        usage: {
+          rolling: { status: "ok", percent: 30, resetsAt: "2099-02-29T00:00:00Z" },
+          weekly: { status: "ok", percent: 30, resetsAt: reset },
+          monthly: { status: "ok", percent: 30, resetsAt: reset },
+        },
+      }),
+    ),
+    /No valid OpenCode Go quota/,
+  );
   await assert.rejects(
     loadPlanUsage(model, models, signal, async () =>
       Response.json({

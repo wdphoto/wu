@@ -1,6 +1,7 @@
 /** Wu-owned instruction resources: AGENTS hierarchy, user skills and prompt templates. */
-import type { Dirent, Stats } from "node:fs";
-import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { constants, type Dirent } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -92,11 +93,23 @@ type Frontmatter = {
  */
 export function parseFrontmatter(raw: string): Frontmatter | undefined {
   const text = raw.startsWith("\ufeff") ? raw.slice(1) : raw;
-  if (!text.startsWith("---")) return { values: {}, body: text };
   const lines = text.split("\n");
-  const first = lines[0]?.trimEnd();
-  if (first !== "---") return undefined;
+  // Only a line that is exactly `---` opens frontmatter (a CRLF ending is
+  // allowed); a Markdown rule such as `----` or trailing whitespace is body text.
+  const opening = (lines[0] ?? "").replace(/\r$/, "");
+  if (opening !== "---") return { values: {}, body: text };
   const values: Record<string, string | boolean> = {};
+  const keys = new Set<string>();
+  function set(key: string, value: string | boolean) {
+    keys.add(key);
+    // defineProperty keeps keys like `__proto__` as own data properties.
+    Object.defineProperty(values, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
   for (let i = 1; i < lines.length; i++) {
     const line = (lines[i] ?? "").trimEnd();
     if (line === "---") return { values, body: lines.slice(i + 1).join("\n") };
@@ -104,24 +117,84 @@ export function parseFrontmatter(raw: string): Frontmatter | undefined {
     const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
     if (!match) return undefined;
     const key = match[1] ?? "";
-    let value = (match[2] ?? "").trim();
-    if (value === "true" || value === "false") {
-      values[key] = value === "true";
+    // A repeated key could silently reverse an earlier value such as the
+    // command-only flag: treat duplicates as malformed.
+    if (keys.has(key)) return undefined;
+    const value = (match[2] ?? "").trim();
+    if (value.startsWith('"')) {
+      if (value.length < 2 || !value.endsWith('"')) return undefined;
+      const inner = value.slice(1, -1);
+      // A trailing odd backslash escapes the closing quote: malformed.
+      const trailing = /\\+$/.exec(inner)?.[0]?.length ?? 0;
+      if (trailing % 2 === 1) return undefined;
+      let out = "";
+      for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i] ?? "";
+        if (ch === "\\") {
+          const next = inner[i + 1];
+          // Only \" and \\ are supported; any other escape is malformed.
+          if (next !== '"' && next !== "\\") return undefined;
+          out += next;
+          i++;
+          continue;
+        }
+        // A bare quote inside means more than one scalar: malformed.
+        if (ch === '"') return undefined;
+        out += ch;
+      }
+      set(key, out);
       continue;
     }
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
-      value = value.slice(1, -1);
-    else if (value.length >= 2 && value.startsWith("'") && value.endsWith("'"))
-      value = value.slice(1, -1);
-    else if (
+    if (value.startsWith("'")) {
+      if (value.length < 2 || !value.endsWith("'")) return undefined;
+      const inner = value.slice(1, -1);
+      let out = "";
+      for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i] ?? "";
+        if (ch === "'") {
+          // YAML escapes an apostrophe inside single quotes by doubling it.
+          if (inner[i + 1] === "'") {
+            out += "'";
+            i++;
+            continue;
+          }
+          return undefined;
+        }
+        out += ch;
+      }
+      set(key, out);
+      continue;
+    }
+    // YAML core-schema booleans are case-insensitive; keep their boolean type so
+    // a string field such as `description: True` is rejected, not read as text.
+    if (/^(true|false)$/i.test(value)) {
+      set(key, value.toLowerCase() === "true");
+      continue;
+    }
+    // Unsupported YAML types are malformed instead of being silently read as
+    // strings: null, numbers, lists, maps, block scalars, tags, anchors, aliases
+    // and open quotes.
+    // Inline comments are outside this subset too: YAML would strip `# ...`
+    // before typing the scalar, so `Null # note` must not load as a string.
+    if (
+      value === "" ||
+      /(^|\s)#/.test(value) ||
+      value.startsWith("!") ||
+      value.startsWith("&") ||
+      value.startsWith("*") ||
+      /^(null|~)$/i.test(value) ||
+      /^[-+]?(\d[\d_]*(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(value) ||
+      /^[-+]?\.(inf|nan)$/i.test(value) ||
+      /^0[xob][0-9a-f]+$/i.test(value) ||
       value.startsWith('"') ||
       value.startsWith("'") ||
       value.startsWith("[") ||
-      value === "|" ||
-      value === ">"
+      value.startsWith("{") ||
+      value.startsWith("|") ||
+      value.startsWith(">")
     )
       return undefined;
-    values[key] = value;
+    set(key, value);
   }
   return undefined;
 }
@@ -132,6 +205,107 @@ function stringField(value: string | boolean | undefined) {
 
 function unreadable(path: string, scope: InstructionFile["scope"]): InstructionFile {
   return { path, scope, status: "unreadable", text: "" };
+}
+
+type DirectoryRoot = { state: "absent" } | { state: "rejected" } | { state: "ok"; root: string };
+
+/** Resolve a resource directory and report why it is rejected, if it is. */
+async function resolveDirectoryRoot(
+  home: string,
+  name: "skills" | "prompts",
+  diagnostics: ResourceDiagnostic[],
+): Promise<DirectoryRoot> {
+  const root = join(home, name);
+  const exists = await lstat(root).catch((error: unknown) => {
+    if (missing(error)) return undefined;
+    return null;
+  });
+  if (exists === undefined) return { state: "absent" };
+  if (exists === null) {
+    diagnostics.push({ path: root, message: `cannot resolve ${name} directory` });
+    return { state: "rejected" };
+  }
+  const realHome = await realpath(home).catch(() => undefined);
+  if (!realHome) {
+    diagnostics.push({ path: root, message: "cannot resolve $WU_HOME" });
+    return { state: "rejected" };
+  }
+  const real = await realpath(root).catch((error: unknown) => {
+    diagnostics.push({
+      path: root,
+      message: missing(error)
+        ? `broken ${name} directory link`
+        : `cannot resolve ${name} directory`,
+    });
+    return undefined;
+  });
+  if (!real) return { state: "rejected" };
+  if (!withinPath(real, realHome)) {
+    diagnostics.push({ path: root, message: `${name} directory resolves outside $WU_HOME` });
+    return { state: "rejected" };
+  }
+  const expected = join(realHome, name);
+  if (real !== expected) {
+    diagnostics.push({ path: root, message: `${name} directory must be ${expected}` });
+    return { state: "rejected" };
+  }
+  return { state: "ok", root: real };
+}
+
+/** Resolve one candidate (link or file) and report why it is rejected, if it is. */
+async function resolveCandidate(
+  path: string,
+  root: string,
+  name: "skills" | "prompts",
+  diagnostics: ResourceDiagnostic[],
+) {
+  const real = await realpath(path).catch((error: unknown) => {
+    diagnostics.push({
+      path,
+      message: missing(error) ? "broken link" : "cannot resolve link",
+    });
+    return undefined;
+  });
+  if (!real) return undefined;
+  if (!withinPath(real, root)) {
+    diagnostics.push({ path, message: `resolves outside the ${name} root` });
+    return undefined;
+  }
+  return real;
+}
+
+const noFollowAny = process.platform === "darwin" ? 0x20000000 : 0;
+// O_NOFOLLOW_ANY already covers the leaf; Darwin rejects both flags together.
+const containedFlags =
+  constants.O_RDONLY |
+  constants.O_NONBLOCK |
+  constants.O_NOCTTY |
+  (noFollowAny === 0 ? constants.O_NOFOLLOW : noFollowAny);
+
+/**
+ * Open a resolved path and read from the descriptor. `O_NOFOLLOW_ANY` (Darwin)
+ * makes the kernel refuse the open if any component became a link after
+ * resolution, `O_NONBLOCK` plus the regular-file check keeps special files from
+ * blocking, and the descriptor's dev/ino plus a fresh realpath must still match
+ * the validated path inside `root`.
+ */
+async function readContained(real: string, root: string) {
+  if (!withinPath(real, root)) return undefined;
+  const handle = await open(real, containedFlags).catch(() => undefined);
+  if (!handle) return undefined;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return undefined;
+    const current = await lstat(real).catch(() => undefined);
+    if (!current || current.dev !== info.dev || current.ino !== info.ino) return undefined;
+    const after = await realpath(real).catch(() => undefined);
+    if (after !== real) return undefined;
+    return await handle.readFile({ encoding: "utf8" });
+  } catch {
+    return undefined;
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 /** The first existing candidate in one directory. A dangling link is unreadable, not missing. */
@@ -154,9 +328,8 @@ async function instructionFor(
       }
       return { path, scope, status: text ? "loaded" : "empty", text };
     }
-    let info: Stats;
     try {
-      info = await lstat(path);
+      await lstat(path);
     } catch (error) {
       // Only ENOENT means the candidate is absent. Any other lookup failure is
       // unreadable instead of aborting the open.
@@ -164,13 +337,14 @@ async function instructionFor(
       return unreadable(path, scope);
     }
     try {
-      const target = info.isSymbolicLink() ? await stat(path) : info;
-      if (!target.isFile()) return unreadable(path, scope);
-      // A link must not pull a file from outside the directory's root into the prompt.
+      // Resolve first, require the target inside the root, then open that
+      // resolved path without following a leaf link or blocking on special
+      // files and read from the checked descriptor.
       const real = await realpath(path);
       const realRoot = await realpath(root).catch(() => root);
       if (!withinPath(real, realRoot)) return unreadable(path, scope);
-      const text = await readFile(path, "utf8");
+      const text = await readContained(real, realRoot);
+      if (text === undefined) return unreadable(path, scope);
       return { path, scope, status: text ? "loaded" : "empty", text };
     } catch {
       return unreadable(path, scope);
@@ -254,13 +428,22 @@ export function withinPath(path: string, root: string) {
   return path === root || path.startsWith(prefix);
 }
 
-/** Position-prefixed key keeps root-to-launch order even when files are added later. */
-export function instructionSectionKey(index: number, file: InstructionFile) {
-  return `instructions:${index}:${file.path}`;
+/**
+ * Keys for the loaded instruction files. The digest covers the ordered path set,
+ * so a content edit keeps every key (one section patches) while any membership
+ * or candidate change resets them all and Durable appends them in order.
+ */
+export function instructionSectionKeys(files: readonly InstructionFile[]) {
+  const loaded = files.filter((file) => file.status === "loaded");
+  const digest = createHash("sha256")
+    .update(loaded.map((file) => file.path).join("\0"))
+    .digest("hex")
+    .slice(0, 12);
+  return loaded.map((file, index) => `instructions:${digest}:${index}:${file.path}`);
 }
 
 export function instructionPrompt(file: InstructionFile) {
-  const path = file.path.replace(/"/g, "&quot;");
+  const path = escapeXml(file.path);
   return `<project_instructions path="${path}">\n${file.text}\n</project_instructions>`;
 }
 
@@ -271,51 +454,52 @@ export async function loadSkills(home: string): Promise<{
 }> {
   const skills: Skill[] = [];
   const diagnostics: ResourceDiagnostic[] = [];
-  const root = join(home, "skills");
   const names = new Map<string, string>();
-  async function readSkill(path: string) {
-    let raw: string;
-    try {
-      raw = await readFile(path, "utf8");
-    } catch {
+  const check = await resolveDirectoryRoot(home, "skills", diagnostics);
+  if (check.state !== "ok") return { skills, diagnostics };
+  const skillsRoot = check.root;
+  /** Load one validated skill file; true when it is a skill file, even if duplicate. */
+  async function readSkill(path: string, real: string): Promise<boolean> {
+    const raw = await readContained(real, skillsRoot);
+    if (raw === undefined) {
       diagnostics.push({ path, message: "unreadable" });
-      return;
+      return false;
     }
     const parsed = parseFrontmatter(raw);
     if (!parsed) {
       diagnostics.push({ path, message: "malformed frontmatter" });
-      return;
+      return false;
     }
     const dir = dirname(path);
     const rawName = parsed.values.name;
     if (rawName !== undefined && typeof rawName !== "string") {
       diagnostics.push({ path, message: "invalid name" });
-      return;
+      return false;
     }
     const name = (typeof rawName === "string" ? rawName.trim() : "") || basename(dir);
     const rawDescription = parsed.values.description;
     if (rawDescription !== undefined && typeof rawDescription !== "string") {
       diagnostics.push({ path, message: "missing or long description" });
-      return;
+      return false;
     }
     const description = typeof rawDescription === "string" ? rawDescription.trim() : "";
     if (!skillName.test(name) || name.length > maxSkillName) {
       diagnostics.push({ path, message: "invalid name" });
-      return;
+      return false;
     }
     if (!description || description.length > maxSkillDescription) {
       diagnostics.push({ path, message: "missing or long description" });
-      return;
+      return false;
     }
     const rawDisabled = parsed.values["disable-model-invocation"];
     if (rawDisabled !== undefined && typeof rawDisabled !== "boolean") {
       diagnostics.push({ path, message: "invalid disable-model-invocation" });
-      return;
+      return false;
     }
     const winner = names.get(name);
     if (winner !== undefined) {
       diagnostics.push({ path, message: `duplicate name "${name}" already loaded from ${winner}` });
-      return;
+      return true;
     }
     names.set(name, path);
     skills.push({
@@ -323,12 +507,12 @@ export async function loadSkills(home: string): Promise<{
       description,
       path,
       dir,
-      body: parsed.body.trim(),
+      body: parsed.body.replace(/^\r?\n/, "").trimEnd(),
       disableModelInvocation: rawDisabled === true,
     });
+    return true;
   }
-  async function walk(dir: string, depth: number) {
-    if (depth > 6) return;
+  async function walk(dir: string) {
     let entries: Dirent[];
     try {
       entries = await readdir(dir, { withFileTypes: true });
@@ -337,18 +521,22 @@ export async function loadSkills(home: string): Promise<{
       return;
     }
     const sorted = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const skillFile = sorted.find((entry) => entry.name === "SKILL.md" && entry.isFile());
+    // Any entry named SKILL.md is a candidate; a directory or broken link is
+    // reported and the scan continues into subdirectories for valid siblings.
+    const skillFile = sorted.find((entry) => entry.name === "SKILL.md");
     if (skillFile) {
-      await readSkill(join(dir, skillFile.name));
-      return;
+      const path = join(dir, skillFile.name);
+      // Resolve the entry itself (links included) and read only the validated target.
+      const real = await resolveCandidate(path, skillsRoot, "skills", diagnostics);
+      if (real && (await readSkill(path, real))) return;
     }
     for (const entry of sorted) {
       if (!entry.isDirectory() || entry.name.startsWith(".") || skippedDirectories.has(entry.name))
         continue;
-      await walk(join(dir, entry.name), depth + 1);
+      await walk(join(dir, entry.name));
     }
   }
-  await walk(root, 0);
+  await walk(skillsRoot);
   return { skills, diagnostics };
 }
 
@@ -390,17 +578,23 @@ export async function loadTemplates(
   const templates: PromptTemplate[] = [];
   const diagnostics: ResourceDiagnostic[] = [];
   const root = join(home, "prompts");
+  const check = await resolveDirectoryRoot(home, "prompts", diagnostics);
+  if (check.state !== "ok") return { templates, diagnostics };
+  const promptsRoot = check.root;
   let entries: Dirent[];
   try {
-    entries = await readdir(root, { withFileTypes: true });
+    entries = await readdir(promptsRoot, { withFileTypes: true });
   } catch (error) {
     if (!missing(error)) diagnostics.push({ path: root, message: "unreadable prompts directory" });
     return { templates, diagnostics };
   }
   const sorted = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const entry of sorted) {
-    if (!entry.isFile() || !entry.name.endsWith(".md") || entry.name.startsWith(".")) continue;
+    if (entry.isDirectory() || !entry.name.endsWith(".md") || entry.name.startsWith(".")) continue;
     const path = join(root, entry.name);
+    // Resolve the entry itself (links included) and read only the validated target.
+    const real = await resolveCandidate(path, promptsRoot, "prompts", diagnostics);
+    if (!real) continue;
     const name = entry.name.slice(0, -".md".length);
     if (!templateName.test(name)) {
       diagnostics.push({ path, message: "invalid template name" });
@@ -410,10 +604,8 @@ export async function loadTemplates(
       diagnostics.push({ path, message: `name "${name}" collides with a Wu command` });
       continue;
     }
-    let raw: string;
-    try {
-      raw = await readFile(path, "utf8");
-    } catch {
+    const raw = await readContained(real, promptsRoot);
+    if (raw === undefined) {
       diagnostics.push({ path, message: "unreadable" });
       continue;
     }
@@ -547,7 +739,7 @@ export async function expandSkill(text: string, skills: readonly Skill[]) {
   const skill = skills.find((item) => item.name === name);
   if (!skill) return undefined;
   // Use the body validated at load instead of rereading a path that may have changed.
-  const block = `<skill name="${skill.name}" location="${skill.path}">\nReferences are relative to ${skill.dir}.\n\n${skill.body}\n</skill>`;
+  const block = `<skill name="${escapeXml(skill.name)}" location="${escapeXml(skill.path)}">\nReferences are relative to ${escapeXml(skill.dir)}.\n\n${skill.body}\n</skill>`;
   return args ? `${block}\n\n${args}` : block;
 }
 

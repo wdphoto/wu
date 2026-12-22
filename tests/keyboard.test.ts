@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { watch } from "node:fs/promises";
+import { mkdir, watch, writeFile } from "node:fs/promises";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { cli, workspace, fauxSession, withHome } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
@@ -472,6 +473,63 @@ test("Enter steers at a Durable tool boundary and Alt+Enter follows the answer",
     process.kill(tty.pid, "SIGUSR2");
     await expect("Steered answer.");
     await expect("Queued answer.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("Alt+Up restored queued text is resent literally instead of running a command", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  // Indented expanded text also checks the restored draft is normalized before
+  // it is compared with the literal marker.
+  await writeFile(join(home, "prompts", "slash.md"), "\t/help\n");
+  await runTerminal(cwd, script, { QUEUE_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    // The template expands to an indented /help; the queued text must not run
+    // that command again once Alt+Up restores it to the editor.
+    tty.write("/slash\x1b[13;3u");
+    await expect("Follow-up:");
+    await expect("/help");
+    // Merging into a nonempty draft must keep the restored text literal too,
+    // and Alt+Enter must treat the restored text as a follow-up, not a command.
+    tty.write("current draft\x1b[1;3A");
+    await expect("Restored 1 queued prompt to the editor");
+    tty.write("\x1b[13;3u");
+    await expect("Follow-up:");
+    await expect("/help");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("First done.");
+    await expect("Follow-up done.");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("a restored literal draft that starts with ! is sent, not run as a shell command", async (t) => {
+  const cwd = await workspace(t);
+  const marker = join(cwd, "shell-ran");
+  await runTerminal(cwd, script, { WITHDRAW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[waiting]");
+    // Escaped input stores "!touch ..." as a prompt; restoring it must keep it
+    // literal instead of running the shell.
+    tty.write(`\\!touch ${marker}\r`);
+    await expect("Steering:");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Withdrawn #2");
+    await expect("/restore 2");
+    tty.write("/restore 2\r");
+    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    tty.write("\r");
+    await expect("[waiting]");
+    assert.equal(existsSync(marker), false, "literal ! draft must not run a shell command");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Failed");
     tty.write("/quit\r");
     await expect(leave);
   });

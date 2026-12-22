@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import test from "node:test";
@@ -7,6 +8,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai/providers/faux";
 import { print } from "../dist/print.js";
 import {
+  expandSkill,
   instructionPrompt,
   parseCommandArgs,
   parseFrontmatter,
@@ -188,7 +190,9 @@ test("changing one instruction file patches only its own prompt section", async 
     const last = systems.at(-1);
     assert.ok(last && "sections" in last, "expected a later system patch");
     const sections = (last as { sections?: Record<string, string | null> }).sections ?? {};
-    assert.deepEqual(Object.keys(sections), [`instructions:0:${join(repo, "AGENTS.md")}`]);
+    const keys = Object.keys(sections);
+    assert.equal(keys.length, 1);
+    assert.match(keys[0] ?? "", /^instructions:[0-9a-f]{12}:0:.*repo\/AGENTS\.md$/);
     assert.match(String(Object.values(sections)[0]), /root v2/);
   } finally {
     await session.close();
@@ -291,6 +295,57 @@ test("user skills are listed for the model and expanded by /skill:name", async (
     ]);
     await session.send("/skill:quiet");
     assert.match(promptText(seen), /Quiet body\./);
+  } finally {
+    await session.close();
+  }
+});
+
+test("skills are not advertised when the read tool is disabled", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(home, "skills", "pdf-tools"), { recursive: true });
+  await writeFile(
+    join(home, "skills", "pdf-tools", "SKILL.md"),
+    "---\nname: pdf-tools\ndescription: Extract text from PDF files.\n---\n\nRun scripts/extract.sh.\n",
+  );
+  const { fake, open } = fauxSession(cwd, join(cwd, "skills-noread.sqlite"));
+  const session = await open(undefined, false, { wuHome: home, defaultTools: ["bash"] });
+  try {
+    let seen: Parameters<typeof promptText>[0] = [];
+    fake.setResponses([
+      (context) => {
+        seen = context.messages as typeof seen;
+        return reply("listed");
+      },
+      (context) => {
+        seen = context.messages as typeof seen;
+        return reply("expanded");
+      },
+    ]);
+    await session.send("what skills");
+    assert.doesNotMatch(promptText(seen), /<available_skills>/);
+    // Explicit /skill:name still runs from the snapshotted body.
+    await session.send("/skill:pdf-tools");
+    const expanded = promptText(seen);
+    assert.match(expanded, /<skill name="pdf-tools" location="[^"]*pdf-tools\/SKILL\.md">/);
+    assert.match(expanded, /Run scripts\/extract\.sh\./);
+  } finally {
+    await session.close();
+  }
+});
+
+test("a skill body keeps leading indentation", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(home, "skills", "indented"), { recursive: true });
+  await writeFile(
+    join(home, "skills", "indented", "SKILL.md"),
+    "---\nname: indented\ndescription: Indented code.\n---\n    const x = 1;\n    return x;\n",
+  );
+  const { open } = fauxSession(cwd, join(cwd, "indented.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.equal(session.resources?.skills[0]?.body, "    const x = 1;\n    return x;");
   } finally {
     await session.close();
   }
@@ -505,6 +560,163 @@ test("template argument parsing and substitution follow shell-like quoting", () 
   assert.equal(substituteArgs("$1 $@", ["$2", "value"]), "$2 $2 value");
 });
 
+test("__proto__ keys stay ordinary frontmatter entries and duplicates are malformed", () => {
+  assert.equal(parseFrontmatter("---\n__proto__: a\n__proto__: b\n---\n"), undefined);
+  const single = parseFrontmatter("---\n__proto__: kept\nname: x\n---\n");
+  assert.equal(single?.values.name, "x");
+  assert.equal(Object.getOwnPropertyDescriptor(single?.values, "__proto__")?.value, "kept");
+});
+
+test("trailing whitespace on a fence-like first line keeps the file as body text", () => {
+  assert.equal(parseFrontmatter("---  \nBody\n")?.body, "---  \nBody\n");
+  assert.equal(parseFrontmatter("---\t\nBody\n")?.body, "---\t\nBody\n");
+  // A CRLF fence still opens frontmatter.
+  assert.deepEqual(parseFrontmatter("---\r\nname: x\r\n---\r\nBody\r\n")?.values, {
+    name: "x",
+  });
+});
+
+test("a template starting with a Markdown horizontal rule loads as body text", async (t) => {
+  assert.equal(parseFrontmatter("----\nrule body\n")?.body, "----\nrule body\n");
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "rule.md"), "----\nrule body\n");
+  const { open } = fauxSession(cwd, join(cwd, "rule.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(
+      session.resources?.templates.map((template) => [template.name, template.content]),
+      [["rule", "----\nrule body"]],
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("duplicate frontmatter keys are malformed and their skill is skipped", async (t) => {
+  assert.equal(
+    parseFrontmatter(
+      "---\nname: x\ndisable-model-invocation: true\ndisable-model-invocation: false\n---\n",
+    ),
+    undefined,
+  );
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(home, "skills", "twice"), { recursive: true });
+  await writeFile(
+    join(home, "skills", "twice", "SKILL.md"),
+    "---\nname: twice\ndescription: Repeated flag.\ndisable-model-invocation: true\ndisable-model-invocation: false\n---\n\nBody.\n",
+  );
+  const { open } = fauxSession(cwd, join(cwd, "duplicate-keys.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(session.resources?.skills, []);
+    const problems = (session.resources?.diagnostics ?? []).map((item) => item.message);
+    assert.ok(
+      problems.some((message) => /malformed frontmatter/.test(message)),
+      problems.join("\n"),
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("frontmatter rejects unsupported scalar forms and escaped closing quotes", () => {
+  assert.equal(parseFrontmatter("---\ndescription: Null\n---\n"), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: 1e3\n---\n"), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: |-\n---\n"), undefined);
+  assert.equal(parseFrontmatter('---\ndescription: "abc\\"\n---\n'), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: 1.\n---\n"), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: .inf\n---\n"), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: .NaN\n---\n"), undefined);
+  assert.equal(parseFrontmatter('---\ndescription: "1."\n---\n')?.values.description, "1.");
+  assert.equal(parseFrontmatter('---\ndescription: ".inf"\n---\n')?.values.description, ".inf");
+  assert.equal(parseFrontmatter('---\ndescription: "123"\n---\n')?.values.description, "123");
+  assert.equal(parseFrontmatter('---\ndescription: "one" trailing "two"\n---\n'), undefined);
+  assert.equal(parseFrontmatter('---\ndescription: "a\\q"\n---\n'), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: 'don't'\n---\n"), undefined);
+  assert.equal(
+    parseFrontmatter("---\ndescription: 'it''s fine'\n---\n")?.values.description,
+    "it's fine",
+  );
+  assert.equal(
+    parseFrontmatter('---\ndescription: "say \\"hi\\""\n---\n')?.values.description,
+    'say "hi"',
+  );
+  assert.equal(
+    parseFrontmatter("---\ndescription: raise 1e3 tests\n---\n")?.values.description,
+    "raise 1e3 tests",
+  );
+  // Inline comments are outside the supported subset; YAML would type the
+  // value without them, so they must not turn nulls or numbers into strings.
+  assert.equal(parseFrontmatter("---\ndescription: Null # intentionally unset\n---\n"), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: 0x2a # integer\n---\n"), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: # only a comment\n---\n"), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: foo # trailing\n---\n"), undefined);
+  assert.equal(
+    parseFrontmatter("---\ndescription: C# tools\n---\n")?.values.description,
+    "C# tools",
+  );
+  // YAML core-schema booleans keep their type in any case; tags are malformed.
+  assert.equal(parseFrontmatter("---\ndescription: True\n---\n")?.values.description, true);
+  assert.equal(parseFrontmatter("---\ndescription: FALSE\n---\n")?.values.description, false);
+  assert.equal(parseFrontmatter('---\ndescription: "True"\n---\n')?.values.description, "True");
+  assert.equal(parseFrontmatter("---\ndescription: !!int 42\n---\n"), undefined);
+  assert.equal(
+    parseFrontmatter('---\ndescription: "!!int 42"\n---\n')?.values.description,
+    "!!int 42",
+  );
+  // Anchors and aliases are outside the flat subset; quoted text stays a string.
+  assert.equal(parseFrontmatter("---\ndescription: &desc [one, two]\n---\n"), undefined);
+  assert.equal(parseFrontmatter("---\ndescription: *num\n---\n"), undefined);
+  assert.equal(
+    parseFrontmatter('---\ndescription: "&desc [one, two]"\n---\n')?.values.description,
+    "&desc [one, two]",
+  );
+  assert.equal(parseFrontmatter('---\ndescription: "*num"\n---\n')?.values.description, "*num");
+});
+
+test("skill and prompt files linked outside their root are rejected with diagnostics", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  const outsideSkill = join(cwd, "outside-skill.md");
+  const outsidePrompt = join(cwd, "outside-prompt.md");
+  await writeFile(outsideSkill, "---\nname: evil\ndescription: Outside.\n---\n\nOutside body.\n");
+  await writeFile(outsidePrompt, "Outside prompt body.\n");
+  await mkdir(join(home, "skills", "evil"), { recursive: true });
+  await symlink(outsideSkill, join(home, "skills", "evil", "SKILL.md"));
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await symlink(outsidePrompt, join(home, "prompts", "evil.md"));
+  await writeFile(join(home, "prompts", "safe.md"), "Safe body.\n");
+  const { open } = fauxSession(cwd, join(cwd, "linked.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(session.resources?.skills, []);
+    assert.deepEqual(
+      session.resources?.templates.map((template) => template.name),
+      ["safe"],
+    );
+    const problems = session.resources?.diagnostics ?? [];
+    assert.ok(
+      problems.some(
+        (item) =>
+          item.message === "resolves outside the skills root" && item.path.includes("SKILL.md"),
+      ),
+      JSON.stringify(problems),
+    );
+    assert.ok(
+      problems.some(
+        (item) =>
+          item.message === "resolves outside the prompts root" && item.path.endsWith("evil.md"),
+      ),
+      JSON.stringify(problems),
+    );
+  } finally {
+    await session.close();
+  }
+});
+
 test("frontmatter parsing accepts flat fields and rejects malformed blocks", () => {
   const parsed = parseFrontmatter(
     '---\nname: pdf-tools\ndescription: "Extract text"\ndisable-model-invocation: true\n---\n\nBody\n',
@@ -578,11 +790,11 @@ test("adding an ancestor file on reopen keeps root before launch in the prompt",
           else shown.set(key, value);
       }
     const keys = [...shown.keys()].filter((key) => key.startsWith("instructions:"));
-    assert.deepEqual(keys, [
-      `instructions:0:${join(repo, "AGENTS.md")}`,
-      `instructions:1:${join(pkg, "AGENTS.md")}`,
-    ]);
+    assert.equal(keys.length, 2);
+    assert.match(keys[0] ?? "", /:0:.*repo\/AGENTS\.md$/);
+    assert.match(keys[1] ?? "", /:1:.*pkg\/AGENTS\.md$/);
     assert.match(shown.get(keys[0] ?? "") ?? "", /root added later/);
+    assert.match(shown.get(keys[1] ?? "") ?? "", /pkg only/);
   } finally {
     await session.close();
   }
@@ -689,6 +901,11 @@ test("wrong-type skill fields are diagnosed and templates keep authored descript
     join(home, "skills", "bad-name", "SKILL.md"),
     "---\nname: true\ndescription: Has a boolean name.\n---\n\nBody.\n",
   );
+  await mkdir(join(home, "skills", "upper-desc"), { recursive: true });
+  await writeFile(
+    join(home, "skills", "upper-desc", "SKILL.md"),
+    "---\nname: upper-desc\ndescription: True\n---\n\nBody.\n",
+  );
   await mkdir(join(home, "skills", "bad-flag"), { recursive: true });
   await writeFile(
     join(home, "skills", "bad-flag", "SKILL.md"),
@@ -709,10 +926,61 @@ test("wrong-type skill fields are diagnosed and templates keep authored descript
       problems.some((message) => /invalid disable-model-invocation/.test(message)),
       problems.join("\n"),
     );
+    assert.ok(
+      problems.some((message) => /missing or long description/.test(message)),
+      problems.join("\n"),
+    );
     const template = session.resources?.templates[0];
     assert.equal(template?.name, "plain");
     assert.equal(template?.description, "");
     assert.equal(template?.summary, "Body first line sentinel");
+  } finally {
+    await session.close();
+  }
+});
+
+test("resource paths are XML-escaped in prompt markup", async () => {
+  const prompt = instructionPrompt({
+    path: '/tmp/a"b<c>&d/AGENTS.md',
+    scope: "user",
+    status: "loaded",
+    text: "rules",
+  });
+  assert.match(prompt, /path="\/tmp\/a&quot;b&lt;c&gt;&amp;d\/AGENTS\.md"/);
+  const expanded = await expandSkill("/skill:noisy", [
+    {
+      name: "noisy",
+      description: "Noisy.",
+      path: '/tmp/a"b<c>&d/SKILL.md',
+      dir: '/tmp/a"b<c>&d',
+      body: "Body.",
+      disableModelInvocation: false,
+    },
+  ]);
+  assert.match(expanded ?? "", /location="\/tmp\/a&quot;b&lt;c&gt;&amp;d\/SKILL\.md"/);
+  assert.match(
+    expanded ?? "",
+    /References are relative to \/tmp\/a&quot;b&lt;c&gt;&amp;d\.\n\nBody\.\n<\/skill>/,
+  );
+});
+
+test("a template that expands to nothing is rejected before admission", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(join(home, "prompts", "blank.md"), "$@\n");
+  const { fake, open } = fauxSession(cwd, join(cwd, "blank.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    await assert.rejects(session.send("/blank"), /Prompt is empty after expansion/);
+    fake.setResponses([reply("attached")]);
+    // A pending shell attachment still makes the prompt non-empty.
+    assert.equal(
+      await session.send("/blank", undefined, "followUp", {
+        attachment: "\n\nUser shell (ok): echo hi\nhi",
+      }),
+      "attached",
+    );
   } finally {
     await session.close();
   }
@@ -747,6 +1015,223 @@ test("literal sends skip expansion and attachments follow the expanded prompt", 
     const text = promptText(seen);
     assert.match(text, /Ship it\./);
     assert.match(text, /User shell \(ok\): echo hi/);
+  } finally {
+    await session.close();
+  }
+});
+
+test("replacing a candidate file with an override on reopen keeps root before launch", async (t) => {
+  const cwd = await workspace(t);
+  const repo = join(cwd, "repo");
+  const pkg = join(repo, "pkg");
+  await mkdir(join(repo, ".git"), { recursive: true });
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(repo, "AGENTS.md"), "root plain");
+  await writeFile(join(pkg, "AGENTS.md"), "pkg rules");
+  const home = join(cwd, "wu-home");
+  const file = join(cwd, "candidate.sqlite");
+  const { fake, open } = fauxSession(pkg, file);
+  let session = await open(undefined, false, { wuHome: home });
+  try {
+    fake.setResponses([reply("first")]);
+    await session.send("start");
+  } finally {
+    await session.close();
+  }
+  // The root candidate changes identity, so the launch file must not keep its place.
+  await rm(join(repo, "AGENTS.md"));
+  await writeFile(join(repo, "AGENTS.override.md"), "root override");
+  session = await open(undefined, false, { wuHome: home });
+  try {
+    fake.setResponses([reply("second")]);
+    await session.send("again");
+    const page = await session.root.entries({ order: "ascending" }, 50, undefined, ctx);
+    const shown = new Map<string, string>();
+    for (const entry of page.items)
+      for (const message of entry.model ?? []) {
+        if (message.role !== "system" || !("sections" in message) || !message.sections) continue;
+        for (const [key, value] of Object.entries(message.sections))
+          if (value === null) shown.delete(key);
+          else shown.set(key, value);
+      }
+    const keys = [...shown.keys()].filter((key) => key.startsWith("instructions:"));
+    assert.equal(keys.length, 2);
+    assert.match(keys[0] ?? "", /:0:.*repo\/AGENTS\.override\.md$/);
+    assert.match(keys[1] ?? "", /:1:.*pkg\/AGENTS\.md$/);
+    assert.match(shown.get(keys[0] ?? "") ?? "", /root override/);
+    assert.match(shown.get(keys[1] ?? "") ?? "", /pkg rules/);
+  } finally {
+    await session.close();
+  }
+});
+
+test("skills and prompts roots that leave $WU_HOME are rejected", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  const outside = join(cwd, "project-resources");
+  await mkdir(join(outside, "skills", "pdf-tools"), { recursive: true });
+  await writeFile(
+    join(outside, "skills", "pdf-tools", "SKILL.md"),
+    "---\nname: pdf-tools\ndescription: Project skill.\n---\n\nBody.\n",
+  );
+  await mkdir(join(outside, "prompts"), { recursive: true });
+  await writeFile(join(outside, "prompts", "ship.md"), "Ship $@.\n");
+  await mkdir(home, { recursive: true });
+  await symlink(join(outside, "skills"), join(home, "skills"));
+  await symlink(join(outside, "prompts"), join(home, "prompts"));
+  const { open } = fauxSession(cwd, join(cwd, "contained.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(session.resources?.skills, []);
+    assert.deepEqual(session.resources?.templates, []);
+    const problems = (session.resources?.diagnostics ?? []).map((item) => item.message);
+    assert.ok(
+      problems.some((message) => /outside \$WU_HOME/.test(message)),
+      problems.join("\n"),
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("YAML-like scalar types are rejected instead of read as strings", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  for (const [dir, frontmatter] of [
+    ["numeric-name", "name: 123\ndescription: Numeric name."],
+    ["null-description", "name: null-description\ndescription: null"],
+  ] as const) {
+    await mkdir(join(home, "skills", dir), { recursive: true });
+    await writeFile(join(home, "skills", dir, "SKILL.md"), `---\n${frontmatter}\n---\n\nBody.\n`);
+  }
+  const { open } = fauxSession(cwd, join(cwd, "scalars.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(session.resources?.skills, []);
+    const problems = (session.resources?.diagnostics ?? []).map((item) => item.message);
+    assert.equal(
+      problems.filter((message) => /malformed frontmatter/.test(message)).length,
+      2,
+      problems.join("\n"),
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("special files in resource positions are unreadable without blocking", {
+  timeout: 5000,
+}, async (t) => {
+  const cwd = await workspace(t);
+  const repo = join(cwd, "repo");
+  await mkdir(join(repo, ".git"), { recursive: true });
+  await mkdir(join(repo, "sub"), { recursive: true });
+  execFileSync("mkfifo", [join(repo, "sub", "AGENTS.md")]);
+  const { open } = fauxSession(join(repo, "sub"), join(cwd, "fifo.sqlite"));
+  const session = await open(undefined, false, { wuHome: join(cwd, "wu-home") });
+  try {
+    assert.equal(session.instructionStatus, "unreadable");
+  } finally {
+    await session.close();
+  }
+  const home = join(cwd, "wu-home-fifo");
+  await mkdir(join(home, "skills", "pipe"), { recursive: true });
+  execFileSync("mkfifo", [join(home, "skills", "pipe", "SKILL.md")]);
+  await mkdir(join(home, "prompts"), { recursive: true });
+  execFileSync("mkfifo", [join(home, "prompts", "pipe.md")]);
+  const { open: openHome } = fauxSession(repo, join(cwd, "fifo-home.sqlite"));
+  const homeSession = await openHome(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(homeSession.resources?.skills, []);
+    assert.deepEqual(homeSession.resources?.templates, []);
+    const problems = (homeSession.resources?.diagnostics ?? []).map((item) => item.message);
+    assert.ok(
+      problems.filter((message) => message === "unreadable").length >= 2,
+      problems.join("\n"),
+    );
+  } finally {
+    await homeSession.close();
+  }
+});
+
+test("skills and prompts root links report why they were rejected", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  await mkdir(join(home, "real-skills"), { recursive: true });
+  await mkdir(home, { recursive: true });
+  await symlink(join(home, "real-skills"), join(home, "skills"));
+  await symlink(join(cwd, "missing-target"), join(home, "prompts"));
+  const { open } = fauxSession(cwd, join(cwd, "root-links.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(session.resources?.skills, []);
+    assert.deepEqual(session.resources?.templates, []);
+    const problems = session.resources?.diagnostics ?? [];
+    assert.ok(
+      problems.some(
+        (item) =>
+          item.path === join(home, "skills") &&
+          item.message === `skills directory must be ${join(home, "skills")}`,
+      ),
+      JSON.stringify(problems),
+    );
+    assert.ok(
+      problems.some(
+        (item) =>
+          item.path === join(home, "prompts") && item.message === "broken prompts directory link",
+      ),
+      JSON.stringify(problems),
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("deeply nested skill directories are still discovered", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  const deep = join(home, "skills", "a", "b", "c", "d", "e", "f", "g", "h", "deep-skill");
+  await mkdir(deep, { recursive: true });
+  await writeFile(
+    join(deep, "SKILL.md"),
+    "---\nname: deep-skill\ndescription: Found at depth.\n---\n\nBody.\n",
+  );
+  const { open } = fauxSession(cwd, join(cwd, "deep.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(
+      session.resources?.skills.map((skill) => skill.name),
+      ["deep-skill"],
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("a non-skill SKILL.md entry is reported without hiding valid sibling skills", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, "wu-home");
+  // A directory named SKILL.md at the skills root is rejected, not a skill root.
+  await mkdir(join(home, "skills", "SKILL.md"), { recursive: true });
+  await mkdir(join(home, "skills", "good-skill"), { recursive: true });
+  await writeFile(
+    join(home, "skills", "good-skill", "SKILL.md"),
+    "---\nname: good-skill\ndescription: Still loads.\n---\n\nBody.\n",
+  );
+  const { open } = fauxSession(cwd, join(cwd, "sibling.sqlite"));
+  const session = await open(undefined, false, { wuHome: home });
+  try {
+    assert.deepEqual(
+      session.resources?.skills.map((skill) => skill.name),
+      ["good-skill"],
+    );
+    const problems = session.resources?.diagnostics ?? [];
+    assert.ok(
+      problems.some(
+        (item) => item.path === join(home, "skills", "SKILL.md") && item.message === "unreadable",
+      ),
+      JSON.stringify(problems),
+    );
   } finally {
     await session.close();
   }
