@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { workspace } from "./fixtures.ts";
@@ -75,6 +75,36 @@ test("prose dotted tokens do not open completion until an explicit Tab", {
     tty.write("\t");
     await expect(".gitignore");
     tty.write("\x15/quit\r");
+    await expect("\x1b[?2004l");
+  });
+});
+
+test("template and skill names complete in the command menu and templates expand", async (t) => {
+  const cwd = await workspace(t);
+  const home = join(cwd, ".wu-test-home");
+  await mkdir(join(home, "prompts"), { recursive: true });
+  await writeFile(
+    join(home, "prompts", "ship.md"),
+    "---\ndescription: Release checklist\n---\nShip $@.\n",
+  );
+  await mkdir(join(home, "skills", "pdf-tools"), { recursive: true });
+  await writeFile(
+    join(home, "skills", "pdf-tools", "SKILL.md"),
+    "---\nname: pdf-tools\ndescription: Extract text from PDFs.\n---\nBody.\n",
+  );
+  await runTerminal(cwd, script, { EXPECT_PROMPT: "Ship now." }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("/sh");
+    await expect("/ship  Release checklist");
+    tty.write("\x15/sk");
+    await expect("/skill:pdf-tools");
+    tty.write("\x15/ship now\r");
+    await expect("Exact prompt received.");
+    tty.write("/qu");
+    await expect("Exit Wu");
+    tty.write("\r");
+    await expect("/quit");
+    tty.write("\r");
     await expect("\x1b[?2004l");
   });
 });

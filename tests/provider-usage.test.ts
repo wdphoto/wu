@@ -22,6 +22,7 @@ async function setup(cwd: string) {
       openai: oauth(nativeToken),
       "openai-codex": oauth(codexToken),
       radius: { type: "api_key", key: "radius-key" },
+      "opencode-go": { type: "api_key", key: "go-fixture" },
     }),
   );
   await writeFile(
@@ -70,6 +71,11 @@ test("the footer follows OpenAI, Codex, Radius, and Ollama Cloud without an infe
       tty.write("/usage\r");
       await expect("Ollama Cloud included quota");
       await expect("$2.50 / $10.00");
+      tty.write("/model opencode-go/glm-5.4\r");
+      await expect("60% ↻8d");
+      tty.write("/usage\r");
+      await expect("OpenCode Go quota");
+      await expect("7d: 60% used");
       tty.write("/model openai/gpt-6-sol\r");
       await expect("75% ↻1h18m");
       tty.write("/quit\r");
@@ -341,4 +347,87 @@ test("quota uses the just-renewed OpenAI login, then fails closed if renewal fai
   await assert.rejects(load(), { message: /^Quota check failed/ });
   assert.equal(quota, 2);
   assert.equal(refreshes, 2);
+});
+
+test("OpenCode Go reads its own usage windows without forwarding proxy credentials", async (t) => {
+  const cwd = await workspace(t);
+  const { models } = await openProviders({
+    agentDir: cwd,
+    env: { OPENCODE_API_KEY: "go-fixture" },
+  });
+  const model = models.getModel("opencode-go", "glm-5.4");
+  assert.ok(model);
+  const reset = "2099-01-01T00:00:00.000Z";
+  const signal = new AbortController().signal;
+  const read: typeof fetch = async (url, init) => {
+    assert.equal(url, "https://opencode.ai/inference/go/v1/usage");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer go-fixture");
+    assert.equal(init?.redirect, "manual");
+    return Response.json({
+      usage: {
+        rolling: { status: "ok", percent: 30, resetsAt: reset },
+        weekly: { status: "rate-limited", percent: 100, resetsAt: reset },
+        monthly: { status: "ok", percent: 50, resetsAt: reset },
+      },
+    });
+  };
+  const usage = await loadPlanUsage(model, models, signal, read);
+  assert.match(usage.footer(Date.parse("2098-12-31T23:00:00Z")), /^100% ↻1h$/);
+  assert.match(usage.details(Date.now()), /OpenCode Go/);
+  assert.match(usage.details(Date.now()), /5h: 30% used/);
+  assert.match(usage.details(Date.now()), /7d: 100% used/);
+  assert.match(usage.details(Date.now()), /monthly: 50% used/);
+  await assert.rejects(
+    loadPlanUsage({ ...model, baseUrl: "https://proxy.invalid/v1" }, models, signal, read),
+    /does not report/,
+  );
+  await assert.rejects(
+    loadPlanUsage(model, models, signal, async () =>
+      Response.json({ usage: { rolling: { status: "ok", percent: -1 } } }),
+    ),
+    /No valid/,
+  );
+});
+
+test("OpenCode Go discards changed credentials and rejects redirects", async (t) => {
+  const cwd = await workspace(t);
+  const { models } = await openProviders({
+    agentDir: cwd,
+    env: { OPENCODE_API_KEY: "go-fixture" },
+  });
+  const model = models.getModel("opencode-go", "glm-5.4");
+  assert.ok(model);
+  const signal = new AbortController().signal;
+  await assert.rejects(
+    loadPlanUsage(
+      model,
+      models,
+      signal,
+      async () =>
+        new Response(null, { status: 302, headers: { location: "https://other.invalid" } }),
+    ),
+    /redirected/,
+  );
+  const initial = await models.getAuth(model);
+  assert.ok(initial);
+  let calls = 0;
+  const changing: Pick<typeof models, "getAuth"> = {
+    async getAuth() {
+      calls++;
+      return calls === 1 ? initial : { ...initial, auth: { ...initial.auth, apiKey: "other-key" } };
+    },
+  };
+  const meter = { status: "ok", percent: 10, resetsAt: "2099-01-01T00:00:00Z" };
+  await assert.rejects(
+    loadPlanUsage(model, changing, signal, async () =>
+      Response.json({
+        usage: {
+          rolling: meter,
+          weekly: meter,
+          monthly: meter,
+        },
+      }),
+    ),
+    /login changed/,
+  );
 });

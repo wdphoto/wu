@@ -26,7 +26,8 @@ for (const status of ["missing", "loaded", "empty", "unreadable"]) {
       if (status !== "unreadable") await writeFile(path, "changed after launch");
       tty.write("/instructions\r");
       await expect("AGENTS.md: " + status);
-      await expect("Launch directory only");
+      await expect("Launch directory: " + cwd);
+      await expect("Templates: none");
       assert.doesNotMatch(output, /PRIVATE_SENTINEL|changed after launch/);
       tty.write("/quit\r");
       await expect(leave);

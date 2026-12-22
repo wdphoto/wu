@@ -409,10 +409,16 @@ async function edit(
     const provider = planProvider(model);
     if (!model || !provider) return;
     const label =
-      provider === "openai" ? "OpenAI" : provider === "openai-codex" ? "Codex" : "Ollama Cloud";
+      provider === "openai"
+        ? "OpenAI"
+        : provider === "openai-codex"
+          ? "Codex"
+          : provider === "opencode-go"
+            ? "OpenCode Go"
+            : "Ollama Cloud";
     return {
-      // Ollama's effective Cloud key can depend on the selected custom model.
-      key: label === "Ollama Cloud" ? modelRefText(ref) : provider,
+      // Effective credentials can depend on the selected model's configuration.
+      key: provider === "opencode-go" || label === "Ollama Cloud" ? modelRefText(ref) : provider,
       label,
       load: (signal: AbortSignal) =>
         loadPlanUsage(model, models, signal, fetch, options.matchesPlanLogins),
@@ -988,6 +994,43 @@ async function edit(
     // The result can be offscreen. Keep the page ahead of long MCP names.
     setStatus({ page: `${index} · page ${tool.count - offset}/${tool.count}`, type: tool.type });
   }
+  function instructionsNote() {
+    const lines = [`\nAGENTS.md: ${session.instructionStatus} at open`];
+    const resources = session.resources;
+    if (!resources) {
+      lines.push(`Launch directory: ${session.cwd}`);
+      return lines.join("\n");
+    }
+    const files = resources.instructions.files;
+    if (files.length === 0) lines.push("Files: none");
+    else {
+      lines.push("Files:");
+      for (const file of files) lines.push(`  ${file.scope} ${file.status} ${file.path}`);
+    }
+    lines.push(`Launch directory: ${session.cwd}`);
+    if (session.readOnly) lines.push("Skills: not loaded in read-only mode");
+    else if (resources.skills.length === 0) lines.push("Skills: none");
+    else {
+      lines.push(`Skills: ${resources.skills.length}`);
+      for (const skill of resources.skills) {
+        const disabled = skill.disableModelInvocation ? " (command only)" : "";
+        lines.push(`  /skill:${skill.name}  ${skill.description}${disabled} — ${skill.path}`);
+      }
+    }
+    if (resources.templates.length === 0) lines.push("Templates: none");
+    else {
+      lines.push(`Templates: ${resources.templates.length}`);
+      for (const template of resources.templates)
+        lines.push(`  /${template.name}  ${template.description} — ${template.path}`);
+    }
+    if (resources.diagnostics.length > 0) {
+      lines.push(`Skipped: ${resources.diagnostics.length}`);
+      for (const problem of resources.diagnostics)
+        lines.push(`  ${problem.path}: ${problem.message}`);
+    }
+    return lines.join("\n");
+  }
+
   async function command(cmd: string, text: string) {
     note = "";
     clearStatus();
@@ -1031,8 +1074,7 @@ async function edit(
     } else if (cmd === "/help") note = help;
     else if (cmd === "/hotkeys") note = hotkeys;
     else if (cmd === "/copy") await copyReply();
-    else if (cmd === "/instructions")
-      note = `\nAGENTS.md: ${session.instructionStatus} at open\nLaunch directory only: ${session.cwd}`;
+    else if (cmd === "/instructions") note = instructionsNote();
     else if (cmd === "/context") note = { kind: "context" };
     else if (cmd === "/usage") {
       const lastTurn = turnUsage(view);

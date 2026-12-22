@@ -117,8 +117,48 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   reset still ends the active run; queued steers land after handoff text and
   follow-ups wait for the next run. A handoff is a context boundary for last-turn
   `/usage`; session model usage is unchanged. There is no `/handoff` command.
-- Treat missing, empty and unreadable project instructions differently. An
-  unreadable instruction file must not silently become permission to proceed.
+- Instruction files load as a hierarchy: the user-level file under `$WU_HOME`,
+  then one file per directory from the checkout root (the nearest ancestor with
+  `.git`, or the launch directory when there is none) down to the launch
+  directory. Each directory uses its first existing candidate in Pi's order:
+  `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`.
+  The same file reached twice, through a symlink or a user file equal to a
+  checkout file, is loaded once. Each loaded file is its own untagged prompt
+  section keyed by its absolute path and carries
+  `<project_instructions path="...">`, so changing one file patches only that
+  section. Resources are read at open and on `/reload`; Wu does not watch files
+  during a session.
+- Treat missing, empty and unreadable instruction files differently. Missing
+  files contribute nothing, empty files are reported as empty, and an
+  unreadable file anywhere in the hierarchy stops generation with a warning
+  naming it instead of being skipped or treated as permission to proceed.
+- Read-only mode reads only the launch directory's instruction file through its
+  confined reader; it does not load ancestor files, skills or project
+  configuration. User-level resources outside the checkout are Wu-owned
+  configuration, like preferences.
+- User skills load only from `$WU_HOME/skills`: recursive `SKILL.md` files with
+  `name`, `description` and optional `disable-model-invocation`. Wu does not
+  read Pi `~/.pi/agent`, `~/.config/pi` or `~/.agents/skills` paths, or project
+  skill directories, and there is no project trust gate yet. Valid skills are
+  listed in a `skills` prompt section with name, description and path; skills
+  with `disable-model-invocation` are hidden from that section but still run
+  through `/skill:name [args]`, which substitutes the skill file's body as the
+  prompt. Invalid, malformed or duplicate skills are skipped and reported by
+  `/instructions`. There is no `@skill` mention syntax; `@` keeps meaning
+  checkout paths. Read-only sessions load no skills.
+- Prompt templates load only from direct `.md` children of `$WU_HOME/prompts`;
+  the filename without `.md` is the name. `/name args` expands with Pi's
+  shell-like argument parsing and its `$1`, `$@`, `$ARGUMENTS`, `${N:-default}`,
+  `${@:N}` and `${@:N:L}` placeholders. A template name may not collide with a
+  Wu command or `/skill:`, which always keep precedence; colliding, invalid or
+  malformed templates are skipped and reported. Expansion happens once, before
+  the prompt is stored, so interactive, print and recovered prompts carry the
+  expanded text and `/review` keeps its own dispatch. Read-only sessions expand
+  templates because they only produce prompt text.
+- `/instructions` reports the opening snapshot: each loaded or empty
+  instruction file with scope and path, the launch directory, skills and
+  templates with paths, and skipped resources with reasons. It never prints
+  instruction contents.
 - Resolve aliases to exact provider/model IDs. New defaults must not silently
   repin saved sessions. Reject unsupported thinking levels before dispatch.
   Switching providers can send retained context to the new provider.
@@ -145,7 +185,14 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   that may not have been saved. A configured login is not proof of model
   access. The model picker shows credential configuration for each exact model;
   its display does not authorize requests. Report unavailable quota as
-  unavailable, not as zero or a previous provider's reading.
+  unavailable, not as zero or a previous provider's reading. OpenCode Go quota
+  is read only from the provider's official `opencode.ai` endpoint with the
+  selected model's Pi credential, and is never forwarded through a proxy base
+  URL. For OpenCode Go,
+  read the official Go usage endpoint with the selected model's Pi credential
+  only when its route is on the official origin. The footer shows the most-used
+  unexpired 5-hour, weekly or monthly window; `/usage` shows all three. Invalid
+  or incomplete responses are unavailable, not estimated.
 
 ## Tools and integrations
 
@@ -235,6 +282,7 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
 | Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/picker.test.ts`, `tests/radius-refresh.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
 | Do nested tools and connection changes preserve policy? | `tests/codemode.test.ts`, `tests/mcp.test.ts`, `tests/mcp-lifecycle.test.ts` |
 | Do own-history recall and handoff preserve context and prompt boundaries? | `tests/context-continuity.test.ts`, `tests/turns.test.ts` |
+| Do instruction hierarchy, skills and templates keep their boundaries? | `tests/resources.test.ts`, `tests/guardrails.test.ts`, `tests/info.test.ts` |
 
 ## Alpha readiness
 

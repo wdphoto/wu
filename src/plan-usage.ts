@@ -7,9 +7,10 @@ const CHATGPT = "https://chatgpt.com";
 const CODEX_USAGE = `${CHATGPT}/backend-api/wham/usage`;
 const OLLAMA = "https://ollama.com";
 const OPENAI = "https://api.openai.com";
+const OPENCODE = "https://opencode.ai";
 const MINUTE = 60_000;
 
-type PlanProvider = "openai" | "openai-codex" | "ollama" | "ollama-cloud";
+type PlanProvider = "openai" | "openai-codex" | "ollama" | "ollama-cloud" | "opencode-go";
 type Window = { period: "5h" | "7d" | "monthly"; percent: number; resetAt?: number };
 type Snapshot = { title: string; windows: Window[]; note?: string };
 export type UsageDisplay = { footer(now: number): string; details(now: number): string };
@@ -34,6 +35,7 @@ function onOrigin(baseUrl: string, origin: string) {
 export function planProvider(model: Model<Api> | undefined): PlanProvider | undefined {
   const provider = model?.provider;
   if (provider === "openai" || provider === "openai-codex") return provider;
+  if (provider === "opencode-go" && model && onOrigin(model.baseUrl, OPENCODE)) return provider;
   // Pi may configure a local Ollama proxy with its own credentials. Never
   // forward them to the Cloud balance API, even for a cloud-tagged model.
   if (
@@ -242,6 +244,30 @@ function dateMillis(value: unknown) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+function openCodeGoSnapshot(data: unknown): Snapshot {
+  const usage = object(object(data)?.usage);
+  const windows: Window[] = [];
+  for (const [key, period] of [
+    ["rolling", "5h"],
+    ["weekly", "7d"],
+    ["monthly", "monthly"],
+  ] as const) {
+    const meter = object(usage?.[key]);
+    const resetAt = dateMillis(meter?.resetsAt);
+    if (
+      !meter ||
+      (meter.status !== "ok" && meter.status !== "rate-limited") ||
+      !percent(meter.percent) ||
+      !Number.isInteger(meter.percent) ||
+      (meter.status === "rate-limited" && meter.percent !== 100) ||
+      resetAt === undefined
+    )
+      throw new PlanUsageError("No valid OpenCode Go quota was reported.");
+    windows.push({ period, percent: meter.percent, resetAt });
+  }
+  return { title: "OpenCode Go quota", windows };
+}
+
 function ollamaSnapshot(data: unknown): Snapshot {
   const included = object(object(data)?.included);
   const windows: Window[] = [];
@@ -324,6 +350,18 @@ export async function loadPlanUsage(
     // entire read and discard even a routine token rotation until a fresh poll.
     const changed = () =>
       new PlanUsageError("A Pi login changed during the quota check; refresh /usage.");
+    if (provider === "opencode-go") {
+      const auth = await models.getAuth(model, { signal });
+      if (!auth) throw new PlanUsageError("Configure the OpenCode Go API key first.");
+      const key = bearer(auth, OPENCODE);
+      const snapshot = openCodeGoSnapshot(
+        await json(`${OPENCODE}/inference/go/v1/usage`, key, signal, fetcher),
+      );
+      const current = await models.getAuth(model, { signal });
+      if (!current || bearer(current, OPENCODE) !== key) throw changed();
+      signal.throwIfAborted();
+      return display(snapshot);
+    }
     if (provider === "ollama" || provider === "ollama-cloud") {
       const auth = await models.getAuth(model, { signal });
       if (!auth) throw new PlanUsageError("Configure the Ollama Cloud API key first.");

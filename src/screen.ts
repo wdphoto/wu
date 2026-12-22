@@ -31,7 +31,7 @@ import { type CodingSession, hasQueuedWrite, live } from "./session.js";
 import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
-import { commandMatches } from "./commands.js";
+import { commandChoices, commandMatches, type CommandChoice } from "./commands.js";
 import { paintAccent, paintLine, type Theme } from "./theme.js";
 import { StatusLight, lightTerm, reducedMotion, type LightPhase } from "./status-light.js";
 import { formatDuration, formatElapsed, WorkTimer } from "./timing.js";
@@ -150,6 +150,8 @@ export class CommandEditor extends Editor {
   menu?: SelectList;
   pickerOpen?: () => boolean;
   pickerLines?: (width: number, available: number) => string[] | undefined;
+  /** Extra slash names from user templates and skills; Wu commands always win. */
+  choices?: () => readonly CommandChoice[];
   private menuKind: "commands" | "files" = "commands";
   private menuPrefix = "";
   private menuLine = 0;
@@ -268,7 +270,7 @@ export class CommandEditor extends Editor {
       this.dismissMenu();
       return;
     }
-    const matches = commandMatches(text);
+    const matches = commandMatches(text, [...commandChoices, ...(this.choices?.() ?? [])]);
     if (matches) {
       this.cancelMenuRequest();
       const { prefix, items } = matches;
@@ -1150,6 +1152,16 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     undefined,
     createCompletionProvider(session.cwd, session.readOnly, [], session.checkoutAvailable),
   );
+  editor.choices = () => [
+    ...(session.resources?.templates ?? []).map((template) => ({
+      value: `/${template.name}`,
+      label: `/${template.name}  ${template.description}`,
+    })),
+    ...(session.resources?.skills ?? []).map((skill) => ({
+      value: `/skill:${skill.name}`,
+      label: `/skill:${skill.name}  ${skill.description}`,
+    })),
+  ];
   const intro = new Intro(() => terminal.rows <= 10);
   const transcript = new Container();
   transcript.addChild(intro);

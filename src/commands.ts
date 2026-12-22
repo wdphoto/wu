@@ -24,6 +24,11 @@ const descriptions = {
   "/usage": "Last turn tokens",
 };
 
+/** Command tokens that a user template may not replace. */
+export function reservedCommand(name: string) {
+  return name.startsWith("skill:") || Object.hasOwn(descriptions, "/" + name);
+}
+
 export type CommandChoice = { value: string; label?: string };
 
 // Some commands are listed in /help without appearing in the compact menu.
@@ -36,6 +41,8 @@ export function commandName(text: string) {
   const [name] = text.split(/\s+/, 1);
   return name && Object.hasOwn(descriptions, name) ? name : undefined;
 }
+
+export const commandChoices: readonly CommandChoice[] = commands;
 
 export function commandMatches(text: string, choices: readonly CommandChoice[] = commands) {
   const prefix = text.trimStart();

@@ -2,7 +2,7 @@
  * Durable owns the loop, recorded tool calls, retries and conversation. */
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
-import { lstat, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { inspectRecovery } from "./recovery.js";
@@ -76,6 +76,15 @@ import {
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { loadMcpConfig, mcpAuthPath, mcpConfigPath, type LoadedMcpConfig } from "./mcp-config.js";
 import { handoffName, historyTools } from "./history.js";
+import { reservedCommand } from "./commands.js";
+import {
+  expandSkill,
+  expandTemplate,
+  instructionPrompt,
+  loadResources,
+  skillsPrompt,
+  type Resources,
+} from "./resources.js";
 import { entriesRequireCodemode, McpManager } from "./mcp.js";
 import type { ProjectReader } from "./project-read.js";
 import { defaultToolNames, type ToolName } from "./preferences.js";
@@ -775,6 +784,8 @@ export interface OpenSessionOptions {
   userSelectedModel?: boolean;
   /** Exact session file identity captured before a reload re-exec. */
   expectedFile?: { dev: number; ino: number };
+  /** Wu-owned home for AGENTS.md, skills and prompt templates; tests isolate it. */
+  wuHome?: string;
   /** Wu-owned MCP configuration path; tests pass an isolated path. */
   mcpConfigPath?: string;
   mcpAuthPath?: string;
@@ -823,34 +834,6 @@ export function hasQueuedWrite(inbox: unknown) {
     Array.isArray(inbox.items) &&
     inbox.items.some((item) => item?.mode === "write")
   );
-}
-
-async function projectInstructions(cwd: string, read?: ProjectReader["read"]) {
-  // Only the first lookup can establish absence. A dangling link or a file
-  // that disappears after lstat is unreadable, not an empty instruction set.
-  function missing(err: unknown): undefined {
-    if (err instanceof Error && "code" in err && err.code === "ENOENT") return;
-    throw err;
-  }
-  try {
-    let text: string | undefined;
-    if (read) {
-      // The launch directory may no longer be reachable by its original name.
-      text = await read("AGENTS.md").catch(missing);
-    } else {
-      const path = join(cwd, "AGENTS.md");
-      const info = await lstat(path).catch(missing);
-      if (info) {
-        if (!(info.isSymbolicLink() ? await stat(path) : info).isFile()) return;
-        text = await readFile(path, "utf8");
-      }
-    }
-    if (text === undefined) return { status: "missing", text: "" };
-    return { status: text ? "loaded" : "empty", text };
-  } catch {
-    // Keep the local transcript and cancellation available.
-  }
-  return undefined;
 }
 
 export async function openSession(
@@ -953,18 +936,21 @@ async function openSessionAttempt(
     readOnly || projectState.inspectOnly
       ? { servers: [], errors: [] }
       : loadMcpConfig(options.mcpConfigPath ?? mcpConfigPath());
-  let instructions: Awaited<ReturnType<typeof projectInstructions>>;
+  let resources: Resources | undefined;
   let warning = "";
   let instructionStatus = "not loaded (inspect only)";
   if (!projectState.inspectOnly) {
-    instructions = await projectInstructions(cwd, reader?.read);
+    resources = await loadResources({
+      cwd,
+      home: options.wuHome,
+      readOnly,
+      read: reader?.read,
+      reserved: reservedCommand,
+    });
     const afterInstructions = await projectIdentity(cwd);
     if (!openedIdentity || afterInstructions !== openedIdentity) throw Error(CHANGED_OPENING);
-    warning =
-      instructions === undefined
-        ? "Cannot read AGENTS.md. Fix it and reopen before starting work."
-        : "";
-    instructionStatus = instructions?.status ?? "unreadable";
+    warning = resources.instructions.warning;
+    instructionStatus = resources.instructions.status;
   }
   const registry = createRegistry();
   const baseTools: readonly ToolName[] = reader ? [] : (options.defaultTools ?? defaultToolNames);
@@ -1026,7 +1012,14 @@ async function openSessionAttempt(
           { tag: false },
         ),
         section("cwd", () => cwd),
-        section("project", () => instructions?.text ?? ""),
+        // One untagged section per file keyed by its path, so Durable patches only
+        // the file that changed and every other instruction section keeps its place.
+        ...(resources?.instructions.files
+          .filter((file) => file.status === "loaded")
+          .map((file) => section(file.path, () => instructionPrompt(file), { tag: false })) ?? []),
+        ...(resources && skillsPrompt(resources.skills)
+          ? [section("skills", () => skillsPrompt(resources?.skills ?? []))]
+          : []),
         ...(reader || selectedTools.includes(handoffName)
           ? [
               section(
@@ -1171,7 +1164,7 @@ async function openSessionAttempt(
   if (projectState.inspectOnly) {
     // Never open the legacy session writable: snapshot it to a private
     // temporary file so inspection cannot migrate, lock or advance the original.
-    instructions = undefined;
+    resources = undefined;
     warning = "";
     instructionStatus = "not loaded (inspect only)";
     inspectionDir = await mkdtemp(join(tmpdir(), "wu-inspect-"));
@@ -1929,6 +1922,7 @@ async function openSessionAttempt(
           return projectState.inspectOnly;
         },
         instructionStatus,
+        resources,
         ready: recovery.ready,
         get recovery() {
           return recovery.message;
@@ -2261,10 +2255,18 @@ async function openSessionAttempt(
           });
         },
         async send(
-          content: string,
+          input: string,
           onAdmitted?: () => void,
           whenBusy: "steer" | "followUp" = "followUp",
         ) {
+          // Templates and `/skill:name` expand once, before the prompt is stored,
+          // so the editor, print mode and recovery all carry the same text.
+          const content =
+            (resources
+              ? input.startsWith("/skill:")
+                ? ((await expandSkill(input, resources.skills)) ?? input)
+                : (expandTemplate(input, resources.templates) ?? input)
+              : input) || input;
           const prompt = await admit(async () => {
             const accepted = await root.commit(async (tx) => {
               // Don't let an idle admission place a failed recovered run's

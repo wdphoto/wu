@@ -14,6 +14,7 @@ import { openSession } from "../dist/session.js";
 export function openTestSession(...args: Parameters<typeof openSession>) {
   const [target, cwd, models, model, authorize, reader, options] = args;
   return openSession(target, cwd, models, model, authorize, reader, {
+    wuHome: join(cwd, ".wu-test-home"),
     mcpConfigPath: join(cwd, ".wu-test-mcp.json"),
     mcpAuthPath: join(cwd, ".wu-test-mcp-auth.json"),
     ...options,

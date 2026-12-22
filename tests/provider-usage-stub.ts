@@ -11,6 +11,17 @@ globalThis.fetch = async (input, init) => {
   if (url.startsWith("https://radius.pi.dev/")) return radiusFetch(input, init);
   const headers = new Headers(init?.headers);
   assert.equal(init?.redirect, "manual");
+  if (url === "https://opencode.ai/inference/go/v1/usage") {
+    assert.equal(headers.get("authorization"), "Bearer go-fixture");
+    const resetsAt = new Date(Date.now() + 8 * 86_400_000).toISOString();
+    return Response.json({
+      usage: {
+        rolling: { status: "ok", percent: 30, resetsAt },
+        weekly: { status: "ok", percent: 60, resetsAt },
+        monthly: { status: "ok", percent: 50, resetsAt },
+      },
+    });
+  }
   if (url === "https://ollama.com/api/balance") {
     assert.equal(headers.get("authorization"), "Bearer ollama-fixture");
     return Response.json({
