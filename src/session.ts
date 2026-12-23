@@ -1846,6 +1846,15 @@ async function openSessionAttempt(
           );
       }
 
+      function assertThinkingMutable() {
+        const problem = checkoutProblem();
+        if (problem) throw Error(problem);
+        if (recovery.message)
+          throw Error(
+            "Cannot change model or thinking while work is active, queued or interrupted. Finish or abort it first.",
+          );
+      }
+
       function admit<T>(
         action: (cancel: AdmissionCancel) => Promise<T>,
         continuing = false,
@@ -2247,10 +2256,12 @@ async function openSessionAttempt(
             if (projectState.inspectOnly === "checkout-changed") throw Error(CHANGED_INSPECT);
             const next = levels.find((level) => level === arg);
             if (!next) return { thinkingLevel, levels, unsupported: arg };
-            await assertMutable();
+            assertThinkingMutable();
+            const inspection = await harness.inspect(ctx);
+            const queued = inspection.tasks.length > 0 || inspection.submissions.length > 0;
             await root.configure({ thinkingLevel: next }, ctx);
             meaningfulConfig = true;
-            return { thinkingLevel: next, levels };
+            return { thinkingLevel: next, levels, ...(queued ? { queued: true } : {}) };
           });
         },
         cycleThinking() {
@@ -2270,10 +2281,19 @@ async function openSessionAttempt(
             const next = levels[(index + 1) % levels.length];
             if (!next)
               return { ref, selected, levels, thinkingLevel: state.thinkingLevel, unchanged: true };
-            await assertMutable();
+            assertThinkingMutable();
+            const inspection = await harness.inspect(ctx);
+            const queued = inspection.tasks.length > 0 || inspection.submissions.length > 0;
             await root.configure({ thinkingLevel: next }, ctx);
             meaningfulConfig = true;
-            return { ref, selected, levels, thinkingLevel: next, unchanged: false };
+            return {
+              ref,
+              selected,
+              levels,
+              thinkingLevel: next,
+              unchanged: false,
+              ...(queued ? { queued: true } : {}),
+            };
           });
         },
         async send(

@@ -1015,7 +1015,12 @@ async function edit(
           if ("unsupported" in result && result.unsupported)
             note =
               "Unsupported level: " + level + ". Thinking options: " + result.levels.join(" · ");
-          else statusNote("Thinking set: " + thinkingText(result.thinkingLevel));
+          else
+            statusNote(
+              "Thinking set: " +
+                thinkingText(result.thinkingLevel) +
+                ("queued" in result && result.queued ? " · next turn" : ""),
+            );
         } finally {
           selecting--;
         }
@@ -1365,7 +1370,9 @@ async function edit(
           statusNote(`Thinking options: ${result.levels[0]} · only one level · ${modelText}`);
           return;
         }
-        statusNote(`Thinking set: ${result.thinkingLevel} · ${modelText}`);
+        statusNote(
+          `Thinking set: ${result.thinkingLevel}${"queued" in result && result.queued ? " · next turn" : ""} · ${modelText}`,
+        );
       } finally {
         selecting--;
       }
@@ -1623,7 +1630,12 @@ async function edit(
       if (arg) {
         if ("unsupported" in result && result.unsupported)
           note = "Unsupported level: " + arg + ". Thinking options: " + result.levels.join(" · ");
-        else statusNote("Thinking set: " + thinkingText(result.thinkingLevel));
+        else
+          statusNote(
+            "Thinking set: " +
+              thinkingText(result.thinkingLevel) +
+              ("queued" in result && result.queued ? " · next turn" : ""),
+          );
       } else {
         note = [
           "Thinking: " + thinkingText(result.thinkingLevel),

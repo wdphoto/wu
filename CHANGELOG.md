@@ -9,6 +9,7 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- Thinking-level changes (`/thinking`, Option+L, Shift+Tab) are accepted while a turn is active and apply on the next root model request prepared after the commit, with a `next turn` status note; model changes still require an idle, inspectable session with interrupted work resolved.
 - Model picker filtering is ranked fuzzy search built on Pi's public `fuzzyFilter`: provider/lab names, model IDs, short aliases, display names and labels match by subsequence and multi-token queries; exact normalized values rank first and model rank breaks near ties.
 - OpenCode Go's footer shows every unexpired window inline on the dash row as percent plus reset countdown without window labels (`8% ↻1h27m · 7% ↻5d · 3% ↻30d`); tight rows drop the tool descriptor then wrap only at window boundaries, while compact or short panes keep the activity light and show the most-used complete window. `/usage` keeps the full dated breakdown.
 - Provider-scoped model lists (Option+M and the model list opened from Option+P) show model IDs without repeating the provider prefix; Ctrl+L keeps provider-qualified IDs.

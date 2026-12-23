@@ -263,7 +263,13 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   and metadata. Whitespace- or slash-separated tokens must all match; an exact
   normalized value wins first, and an empty query restores current-model
   selection.
-  Shift+Tab cycles supported levels. Selecting a new model defaults thinking
+  Shift+Tab cycles supported levels. A thinking-level change (command,
+  picker, or Shift+Tab) commits immediately even while a turn is active and
+  applies to the next root model request prepared after the commit (a later
+  tool round, retry or queued follow-up; an in-flight request keeps its
+  level). The status note says `· next turn`. Model changes still require an
+  idle, inspectable session, and unresolved interrupted work still rejects
+  both. Selecting a new model defaults thinking
   to `low` when supported; otherwise a supported current level is kept or the
   model default applies with a note. Exact `/model provider/modelId` remains an
   escape hatch.

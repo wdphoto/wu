@@ -21,6 +21,7 @@ const { fake, open } = fauxSession(
   undefined,
   process.env.METER_TEST ? 50 : undefined,
   process.env.DEFERRED_TEST === "1",
+  process.env.THINK_QUEUE_TEST === "1",
 );
 fake.setResponses([
   async (_, options) => {
@@ -348,6 +349,21 @@ if (process.env.DEFERRED_TEST === "1") {
       await release;
       assert.equal(fake.state.deferredFetchCount, 1);
       return reply("Deferred answer ready.");
+    },
+  ]);
+}
+if (process.env.THINK_QUEUE_TEST) {
+  assert.equal((await session.thinking("low")).thinkingLevel, "low");
+  fake.setResponses([
+    async () => {
+      const release = once(process, "SIGUSR2");
+      process.stderr.write("[thinking gate]");
+      await release;
+      return reply("First done.");
+    },
+    (_context, options) => {
+      process.stderr.write(`[thinking ${options?.reasoning ?? "none"}]`);
+      return reply("Second done.");
     },
   ]);
 }

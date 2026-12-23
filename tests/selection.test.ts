@@ -373,7 +373,7 @@ test("print resume notice goes to stderr and stdout stays answer-only", async (t
   }
 });
 
-test("active, queued and paused recovery work reject model/thinking mutations", async (t) => {
+test("active work queues thinking changes for the next turn while model changes reject", async (t) => {
   const cwd = await workspace(t);
   const models = createModels();
   const fake = fauxProvider({
@@ -384,18 +384,24 @@ test("active, queued and paused recovery work reject model/thinking mutations", 
   });
   models.setProvider(fake.provider);
   const gate = barrier();
+  const seen: (string | undefined)[] = [];
   fake.setResponses([
-    async () => {
+    async (_context, options) => {
+      seen.push(options?.reasoning);
       await gate.pause();
       return reply("first done");
     },
-    reply("second done"),
+    (_context, options) => {
+      seen.push(options?.reasoning);
+      return reply("second done");
+    },
   ]);
   const session = await openSession(join(cwd, "active.sqlite"), cwd, models, {
     provider: "faux",
     modelId: "faux-1",
   });
   try {
+    await session.thinking("low");
     const sending = session.send("first");
     await gate.started;
     const queued = session.send("follow-up");
@@ -403,9 +409,15 @@ test("active, queued and paused recovery work reject model/thinking mutations", 
       session.setModel({ provider: "faux", modelId: "faux-2" }),
       /active, queued or interrupted/,
     );
-    await assert.rejects(session.thinking("high"), /active, queued or interrupted/);
+    const cycled = await session.cycleThinking();
+    assert.notEqual(cycled.thinkingLevel, "low");
+    assert.equal("queued" in cycled && cycled.queued, true);
+    const changed = await session.thinking("high");
+    assert.equal(changed.thinkingLevel, "high");
+    assert.equal("queued" in changed && changed.queued, true);
     gate.release();
     assert.deepEqual(await Promise.all([sending, queued]), ["first done", "second done"]);
+    assert.deepEqual(seen, ["low", "high"]);
     await session.setModel({ provider: "faux", modelId: "faux-2" });
     assert.equal((await session.settings()).ref?.provider, "faux");
     assert.equal((await session.settings()).ref?.modelId, "faux-2");
@@ -562,7 +574,7 @@ test("a saved exact ID is never rewritten to a newer alias generation", async (t
   }
 });
 
-test("compaction in progress gates model and thinking changes", async (t) => {
+test("compaction in progress queues thinking changes while model changes reject", async (t) => {
   const cwd = await workspace(t);
   const models = createModels();
   const fake = fauxProvider({
@@ -595,9 +607,12 @@ test("compaction in progress gates model and thinking changes", async (t) => {
       session.setModel({ provider: "faux", modelId: "faux-2" }),
       /active, queued or interrupted/,
     );
-    await assert.rejects(session.thinking("high"), /active, queued or interrupted/);
+    const changed = await session.thinking("high");
+    assert.equal(changed.thinkingLevel, "high");
+    assert.equal("queued" in changed && changed.queued, true);
     gate.release();
     assert.equal(await compacting, "Compacted");
+    assert.equal((await session.settings()).thinkingLevel, "high");
   } finally {
     gate.release();
     await session.close();
@@ -782,4 +797,29 @@ test("launch --model does not rewrite a session chosen through interactive /resu
   } finally {
     await reopened.close();
   }
+});
+
+test("Shift+Tab during an active turn queues thinking for the next turn without an error", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { THINK_QUEUE_TEST: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("first prompt\r");
+      await expect("[thinking gate]");
+      tty.write("\x1b[Z");
+      await expect("Thinking set: medium · next turn");
+      tty.write("/thinking high\r");
+      await expect("Thinking set: high · next turn");
+      tty.write("second prompt\x1b[13;3u");
+      await expect("Follow-up: second prompt");
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("[thinking high]");
+      await expect("Second done.");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
 });

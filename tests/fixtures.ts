@@ -34,13 +34,14 @@ export function fauxSession(
   contextWindow = 128000,
   tokensPerSecond?: number,
   deferred = false,
+  reasoning = false,
 ) {
   const models = createModels();
   const fake = fauxProvider({
     api: "faux",
     tokensPerSecond,
     deferred: deferred ? { pollAfterMs: 50 } : undefined,
-    models: [{ id: "faux-1", contextWindow }],
+    models: [{ id: "faux-1", contextWindow, ...(reasoning ? { reasoning: true } : {}) }],
   });
   if (deferred) {
     const stream = fake.provider.streamSimple.bind(fake.provider);
