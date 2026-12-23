@@ -254,6 +254,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   provider counts. Ctrl+L lists all configured models, Option+M limits the
   list to the current provider, Option+P lists configured providers then their
   models, and Option+L lists all thinking levels with unsupported ones marked.
+  Provider-scoped model lists (Option+M and the list opened from Option+P)
+  show the model ID without repeating the provider prefix; the combined Ctrl+L
+  list keeps provider-qualified IDs.
   Shift+Tab cycles supported levels. Selecting a new model defaults thinking
   to `low` when supported; otherwise a supported current level is kept or the
   model default applies with a note. Exact `/model provider/modelId` remains an
@@ -288,9 +291,20 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   requires ISO 8601 reset timestamps naming real calendar dates; other
   providers keep their existing looser timestamp parsing. For OpenCode Go,
   read the official Go usage endpoint with the selected model's Pi credential
-  only when its route is on the official origin. The footer shows the most-used
-  unexpired 5-hour, weekly or monthly window; `/usage` shows all three. Invalid
-  or incomplete responses are unavailable, not estimated.
+  only when its route is on the official origin. For OpenCode Go, the footer
+  shows every unexpired window inline on the dash row in reported order as
+  percent plus reset countdown without window-size labels (for example
+  `8% ↻1h27m · 7% ↻5d · 3% ↻30d`). When inline placement cannot fit with the
+  tool descriptor, the descriptor drops first; if it still cannot fit with the
+  required stats or alerts, quota continuation lines wrap only at window
+  boundaries below the dash and the descriptor may reappear on the dash if it fits.
+  Compact panes and panes without vertical room for continuation lines preserve
+  the activity light and alerts; they keep every window when it fits, otherwise
+  show the most-used complete window when it fits, and omit quota when even
+  that cannot fit beside the required light/alert content rather than cutting a
+  countdown or clipping required stats. `/usage` keeps the full dated windows. Other providers keep the most-used
+  unexpired window in the footer. Invalid or incomplete responses are
+  unavailable, not estimated.
 
 ## Tools and integrations
 

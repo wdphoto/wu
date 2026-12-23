@@ -271,6 +271,16 @@ test("an unavailable saved pin is shown in the picker and can be replaced", asyn
       tty.write("\x0c");
       await expect("Model picker");
       await expect("openai/retired-model · unavailable · saved pin");
+      tty.write("\x1b");
+      await pause();
+      tty.write("\x1b[109;3u");
+      await expect("Model picker · openai");
+      await expect("retired-model · unavailable · saved pin");
+      tty.write("\x1b");
+      await pause();
+      tty.write("\x0c");
+      await expect("Model picker");
+      await expect("openai/retired-model · unavailable · saved pin");
       tty.write("\r");
       await expect("Saved model unavailable · choose an available model");
       tty.write("target/pick-me");
@@ -632,7 +642,10 @@ test("Option+M lists only the current provider's configured models", async (t) =
     tty.write("\x1b[109;3u");
     await expect("Model picker · alpha");
     await expect("draft preserved below");
-    assert.match(stripVTControlCharacters(output), /alpha\/a-two/);
+    const frame = stripVTControlCharacters(output);
+    const pickerFrame = frame.slice(frame.lastIndexOf("Model picker · alpha"));
+    assert.match(pickerFrame, /a-two/);
+    assert.doesNotMatch(pickerFrame, /alpha\/a-two/);
     tty.write("beta");
     await expect("No matching models");
     tty.write("\x1b");
@@ -641,6 +654,45 @@ test("Option+M lists only the current provider's configured models", async (t) =
     await expect(leave);
   });
   assert.doesNotMatch(stripVTControlCharacters(output), /beta\/b-one|dark-one/);
+});
+
+test("literal punctuation-only model IDs stay selectable in provider-scoped pickers", async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(
+    join(cwd, "models.json"),
+    JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: "http://127.0.0.1:19992/v1",
+          api: "openai-completions",
+          apiKey: "local-key",
+          models: [{ id: "a-start", reasoning: true }, { id: "..." }],
+        },
+      },
+    }),
+  );
+  await runTerminal(cwd, cli, { ...offline, WU_MODEL: "local/a-start" }, async (tty, expect) => {
+    await expect("a-start");
+    tty.write("\x1b[109;3u");
+    await expect("Model picker · local");
+    tty.write("...");
+    await expect("filter › ...");
+    tty.write("\r");
+    await expect("Model set: local/...");
+    tty.write("/model local/a-start\r");
+    await expect("Model set: local/a-start");
+    tty.write("\x1b[112;3u");
+    await expect("Provider picker");
+    await expect("2 models");
+    tty.write("\r");
+    await expect("Model picker · local");
+    tty.write("...");
+    await expect("filter › ...");
+    tty.write("\r");
+    await expect("Model set: local/...");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
 });
 
 test("Option+P lists configured providers and opens the chosen provider's models", async (t) => {
@@ -667,7 +719,11 @@ test("Option+P lists configured providers and opens the chosen provider's models
     await expect("1 model");
     tty.write("\r");
     await expect("Model picker · beta");
+    await expect("b-one");
     await expect("draft preserved below");
+    const frame = stripVTControlCharacters(output);
+    const pickerFrame = frame.slice(frame.lastIndexOf("Model picker · beta"));
+    assert.doesNotMatch(pickerFrame, /beta\/b-one/);
     tty.write("b-one");
     await expect("filter › b-one");
     tty.write("\r");
@@ -805,7 +861,7 @@ test("Option+P hides an unconfigured current provider and counts only configured
     await expect("1 model");
     tty.write("\r");
     await expect("Model picker · mixed");
-    await expect("mixed/key-model");
+    await expect("key-model");
     await expect("draft preserved below");
     tty.write("\x1b");
     await pause();
@@ -823,7 +879,7 @@ test("preference scope keeps an unconfigured current pin visible without other e
     await expect("Model set: dark/dark-one");
     tty.write("\x1b[109;3u");
     await expect("Model picker · dark");
-    await expect("dark/dark-one");
+    await expect("dark-one");
     await expect("not configured · draft preserved below");
     tty.write("\x1b");
     await pause();
@@ -855,7 +911,7 @@ test("queued model change stays in input order and the next picker uses the new 
     assert.doesNotMatch(stripVTControlCharacters(output), /Model picker/);
     tty.write("\x1b[109;3u");
     await expect("Model picker · beta");
-    await expect("beta/b-one");
+    await expect("b-one");
     tty.write("\x1b");
     await pause();
     tty.write("/quit\r");
@@ -887,7 +943,7 @@ test("a narrow picker keeps the selected label visible and Enter selectable", as
     await expect("filter › beta");
     tty.write("\r");
     await expect("Model picker · beta");
-    await expect("beta/b-one");
+    await expect("b-one");
     tty.write("\x1b");
     await pause();
     tty.write("/quit\r");

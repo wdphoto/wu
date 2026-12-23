@@ -72,7 +72,7 @@ test("the footer follows OpenAI, Codex, Radius, and Ollama Cloud without an infe
       await expect("Ollama Cloud included quota");
       await expect("$2.50 / $10.00");
       tty.write("/model opencode-go/glm-5.4\r");
-      await expect("60% ↻8d");
+      await expect("30% ↻1h30m · 60% ↻5d · 50% ↻29d");
       tty.write("/usage\r");
       await expect("OpenCode Go quota");
       await expect("7d: 60% used");
@@ -94,6 +94,63 @@ async function waitForLog(log: string, line: string) {
   }
   assert.fail(`Expected ${line} in the quota request log.`);
 }
+
+test("short OpenCode Go panes keep the phase and the picker usable", async (t) => {
+  const cwd = await workspace(t);
+  const { env } = await setup(cwd);
+  await runTerminal(
+    cwd,
+    cli,
+    env,
+    async (tty, expect) => {
+      await expect("Idle");
+      await expect("60% ↻5d");
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+    ["--model", "opencode-go/glm-5.4"],
+    0,
+    { cols: 30, rows: 8 },
+  );
+  await runTerminal(
+    cwd,
+    cli,
+    env,
+    async (tty, expect) => {
+      await expect("Idle");
+      await expect("60% ↻5d");
+      tty.write("\x1b[109;3u");
+      await expect("Model picker");
+      tty.write("minimax-m4");
+      await expect("filter › minimax-m4");
+      await expect("minimax-m4");
+      tty.write("\r");
+      tty.resize(100, 30);
+      await wait(100);
+      tty.write("/session\r");
+      await expect("Model: opencode-go/minimax-m4");
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+    ["--model", "opencode-go/glm-5.4"],
+    0,
+    { cols: 30, rows: 9 },
+  );
+  await runTerminal(
+    cwd,
+    cli,
+    env,
+    async (tty, expect) => {
+      await expect("■");
+      await expect("60% ↻5d");
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+    ["--model", "opencode-go/glm-5.4"],
+    0,
+    { cols: 30, rows: 5 },
+  );
+});
 
 test("switching providers aborts a pending quota and ignores its late response", async (t) => {
   const cwd = await workspace(t);
@@ -376,6 +433,8 @@ test("OpenCode Go reads its own usage windows without forwarding proxy credentia
   const model = models.getModel("opencode-go", "glm-5.4");
   assert.ok(model);
   const reset = "2099-01-01T00:00:00.000Z";
+  const weeklyReset = "2099-01-08T00:00:00.000Z";
+  const monthlyReset = "2099-02-01T00:00:00.000Z";
   const signal = new AbortController().signal;
   const read: typeof fetch = async (url, init) => {
     assert.equal(url, "https://opencode.ai/inference/go/v1/usage");
@@ -384,13 +443,16 @@ test("OpenCode Go reads its own usage windows without forwarding proxy credentia
     return Response.json({
       usage: {
         rolling: { status: "ok", percent: 30, resetsAt: reset },
-        weekly: { status: "rate-limited", percent: 100, resetsAt: reset },
-        monthly: { status: "ok", percent: 50, resetsAt: reset },
+        weekly: { status: "rate-limited", percent: 100, resetsAt: weeklyReset },
+        monthly: { status: "ok", percent: 50, resetsAt: monthlyReset },
       },
     });
   };
   const usage = await loadPlanUsage(model, models, signal, read);
-  assert.match(usage.footer(Date.parse("2098-12-31T23:00:00Z")), /^100% ↻1h$/);
+  assert.match(usage.footer(Date.parse("2098-12-31T23:00:00Z")), /^30% ↻1h · 100% ↻8d · 50% ↻32d$/);
+  assert.equal(usage.footer(Date.parse("2099-01-01T00:00:00Z")), "100% ↻7d · 50% ↻31d");
+  assert.equal(usage.footer(Date.parse("2099-01-08T00:00:00Z")), "50% ↻24d");
+  assert.equal(usage.footer(Date.parse(monthlyReset)), "expired");
   assert.match(usage.details(Date.now()), /OpenCode Go/);
   assert.match(usage.details(Date.now()), /5h: 30% used/);
   assert.match(usage.details(Date.now()), /7d: 100% used/);

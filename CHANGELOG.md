@@ -7,6 +7,11 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+### Changed
+
+- OpenCode Go's footer shows every unexpired window inline on the dash row as percent plus reset countdown without window labels (`8% ↻1h27m · 7% ↻5d · 3% ↻30d`); tight rows drop the tool descriptor then wrap only at window boundaries, while compact or short panes keep the activity light and show the most-used complete window. `/usage` keeps the full dated breakdown.
+- Provider-scoped model lists (Option+M and the model list opened from Option+P) show model IDs without repeating the provider prefix; Ctrl+L keeps provider-qualified IDs.
+
 ### Added
 
 - Model picker shortcuts: Option+P lists configured providers then their models, Option+M lists models of the current provider only, and Option+L opens the full thinking-level list with unsupported levels marked; Ctrl+L keeps the combined list of every configured model in the saved model scope and Shift+Tab still cycles supported levels. Picker lists hide models whose credentials are not configured, while a current pin stays visible even when unavailable, unconfigured or outside the saved scope (without adding other out-of-scope choices or provider counts), and exact `/model provider/modelId` remains an escape hatch.

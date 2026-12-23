@@ -36,12 +36,13 @@ export async function runTerminal(
   interact: (tty: IPty, expect: Expect) => Promise<void>,
   args: string[] = [],
   expectedCode = 0,
+  size: { cols: number; rows: number } = { cols: 100, rows: 30 },
 ) {
   const tty = spawn(process.execPath, [script, ...args], {
     cwd,
     env: { ...childEnv(cwd), ...env, TERM: "xterm-256color" },
-    cols: 100,
-    rows: 30,
+    cols: size.cols,
+    rows: size.rows,
   });
   const events = new EventEmitter();
   let pending = "";

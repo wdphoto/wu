@@ -760,6 +760,31 @@ function padLine(content: string, width: number) {
   return " " + content + " ".repeat(Math.max(0, width - 1 - visibleWidth(content)));
 }
 
+/** Choose the most-used complete window when a multi-window quota must shrink. */
+function bestQuotaWindow(quota: string) {
+  return quota.split(" · ").reduce((best, item) => {
+    const used = Number(/^(\d+)%/.exec(item)?.[1] ?? -1);
+    const bestUsed = Number(/^(\d+)%/.exec(best)?.[1] ?? -1);
+    return used > bestUsed ? item : best;
+  });
+}
+
+/** Split a multi-window quota only at window boundaries, never inside one. */
+function wrapQuotaLines(quota: string, limit: number) {
+  const lines: string[] = [];
+  let line = "";
+  for (const item of quota.split(" · ")) {
+    const next = line ? `${line} · ${item}` : item;
+    if (!line || visibleWidth(next) <= limit) line = next;
+    else {
+      lines.push(line);
+      line = item;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
 type StatusNote = string | { page: string; type: string };
 
 export class Footer {
@@ -852,7 +877,7 @@ export class Footer {
   }
 
   /** Below the input: the car dash row and the always-reserved status row. */
-  render(width: number, compact = false) {
+  render(width: number, compact = false, allowWrap = true) {
     const space = Math.max(1, width - 2);
     const alerts = this.important
       .map((part) => clean(part))
@@ -868,8 +893,27 @@ export class Footer {
     const light = sampled.text;
     const numbers = speed + "/" + peak;
     let dash: string;
+    const extra: string[] = [];
     if (compact && alerts) {
-      dash = padLine(truncateToWidth(light + " " + alerts, space, "…"), width);
+      // Compact alert rows show the activity light and alert first, then the
+      // quota only when a complete reading still fits beside them.
+      const alertLine = truncateToWidth(light + " " + alerts, space, "…");
+      const quotaFull = clean(this.quota).replace(/\s+/g, " ").trim();
+      let quota = quotaFull;
+      if (quota) {
+        const fits = (text: string) => visibleWidth(alertLine) + 1 + visibleWidth(text) <= space;
+        if (!fits(quota)) {
+          const short = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
+          quota = fits(short) ? short : quota.includes(" · ") ? bestQuotaWindow(quota) : "";
+          if (quota && !fits(quota)) quota = "";
+        }
+      }
+      if (quota) {
+        const gap = Math.max(1, space - visibleWidth(alertLine) - visibleWidth(quota));
+        dash = padLine(alertLine + " ".repeat(gap) + quota, width);
+      } else {
+        dash = padLine(alertLine, width);
+      }
     } else {
       const operation = clean(this.tool).replace(/\s+/g, " ").trim();
       const contextPlain =
@@ -893,27 +937,79 @@ export class Footer {
       const quotaFull = clean(this.quota).replace(/\s+/g, " ").trim();
       const quotaShort = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
       let quota = quotaFull;
+      const fullLeft = alerts ? base + dim(" · ") + alerts : base;
+      const dropToolLeft = alerts ? stats + dim(" · ") + alerts : stats;
+      const dropToolWidth = statsWidth + (alerts ? 3 + alertWidth : 0);
+      const minimumLeft = alerts ? light + " " + alerts : light + " " + dim(numbers);
+      const minimumLeftWidth = alerts
+        ? visibleWidth(light) + 1 + alertWidth
+        : visibleWidth(light) + 1 + visibleWidth(numbers);
       if (
         quotaFull &&
         wantedWidth + 1 + visibleWidth(quotaFull) > space &&
         quotaShort !== quotaFull
       )
         quota = quotaShort;
-      const quotaWidth = visibleWidth(quota);
-      const leftMax = Math.max(0, space - (quota ? quotaWidth + 1 : 0));
+      const multiQuota = quota.includes(" · ");
+      const wrapsQuota = !compact && allowWrap && multiQuota;
+      const fitQuota = (q: string) => {
+        const width = visibleWidth(q);
+        return minimumLeftWidth + (width ? width + 1 : 0) <= space;
+      };
+      const pickLeft = (max: number) => {
+        if (alerts) {
+          if (wantedWidth <= max) return fullLeft;
+          if (dropToolWidth <= max) return dropToolLeft;
+          if (minimumLeftWidth <= max) return minimumLeft;
+          return max > 0 ? truncateToWidth(minimumLeft, max, "…") : "";
+        }
+        if (baseWidth <= max) return base;
+        if (statsWidth <= max) return stats;
+        if (minimumLeftWidth <= max) return minimumLeft;
+        return max > 0 ? truncateToWidth(minimumLeft, max, "…") : "";
+      };
+      const wrapQuota = () => {
+        const indent = space >= 4 ? "  " : "";
+        const indentWidth = visibleWidth(indent);
+        return wrapQuotaLines(quota, space).map((line) => {
+          const lineIndent = indent && visibleWidth(line) + indentWidth <= space ? indent : "";
+          const room = Math.max(0, space - visibleWidth(lineIndent));
+          return padLine(lineIndent + truncateToWidth(line, room, "…"), width);
+        });
+      };
       let left: string;
-      if (alerts) {
-        if (baseWidth + 3 + alertWidth <= leftMax) left = base + dim(" · ") + alerts;
-        else if (statsWidth + 3 + alertWidth <= leftMax) left = stats + dim(" · ") + alerts;
-        else left = leftMax > 0 ? truncateToWidth(light + " " + alerts, leftMax, "…") : "";
+      let shownQuota = "";
+      if (wrapsQuota) {
+        const quotaWidth = visibleWidth(quota);
+        if (dropToolWidth + quotaWidth + 1 <= space) {
+          shownQuota = quota;
+          left = pickLeft(Math.max(0, space - quotaWidth - 1));
+        } else if (minimumLeftWidth <= space) {
+          extra.push(...wrapQuota());
+          left = pickLeft(space);
+        } else {
+          left = pickLeft(space);
+        }
       } else {
-        left = leftMax > 0 ? truncateToWidth(base, leftMax, "…") : "";
+        if (multiQuota && !fitQuota(quota)) {
+          const best = bestQuotaWindow(quota);
+          if (visibleWidth(best) < visibleWidth(quota)) quota = best;
+        }
+        if (fitQuota(quota)) {
+          shownQuota = quota;
+          left = pickLeft(Math.max(0, space - visibleWidth(quota) - 1));
+        } else {
+          left = pickLeft(space);
+        }
       }
-      const leftWidth = visibleWidth(left);
-      const gap = quota
-        ? Math.max(1, space - leftWidth - quotaWidth)
-        : Math.max(0, space - leftWidth);
-      dash = padLine(left + " ".repeat(gap) + quota, width);
+      if (shownQuota) {
+        const leftWidth = visibleWidth(left);
+        const quotaWidth = visibleWidth(shownQuota);
+        const gap = Math.max(1, space - leftWidth - quotaWidth);
+        dash = padLine(left + " ".repeat(gap) + shownQuota, width);
+      } else {
+        dash = padLine(left, width);
+      }
     }
 
     const age = now - this.statusAt;
@@ -963,7 +1059,7 @@ export class Footer {
     } else {
       status = truncateToWidth(termShown, space, "…");
     }
-    return [dash, padLine(status, width)];
+    return [dash, ...extra, padLine(status, width)];
   }
 }
 
@@ -1062,6 +1158,8 @@ class BottomDock implements Component {
     const compact = height <= 5 || input.length + 3 > height;
     let top = this.status.renderTop(width);
     let footer = this.status.render(width, compact);
+    if (footer.length > 2 && (pickerOpen || top.length + input.length + footer.length + 1 > height))
+      footer = this.status.render(width, compact, false);
     if (height <= 1) {
       const menu = this.editor.menuLines(width, 1);
       return menu.length ? menu.slice(0, 1) : footer.slice(0, 1);

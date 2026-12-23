@@ -436,3 +436,136 @@ for (const width of [40, 60, 100])
     assert.match(dash().join(""), /Unable to continue:/);
     assert.match(dash().join(""), /■/);
   });
+
+test("multi-window quota stays inline on the dash row and wraps only at window boundaries", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (main)";
+  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
+  footer.usage = "4%";
+  footer.size = "1M";
+  footer.phase = "tool";
+  footer.tool = "bash npm test";
+  const quota = "8% ↻1h27m · 7% ↻5d · 3% ↻30d";
+  footer.quota = quota;
+  const wide = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(wide.length, 2);
+  assert.match(wide[0] ?? "", /^■ 0\/0 · 4% · 1M · bash npm test\s+8% ↻1h27m · 7% ↻5d · 3% ↻30d$/);
+  assert.equal(wide[1], "Tool");
+  const narrow = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
+  assert.deepEqual(narrow, ["■ 0/0 · 4% · 1M · bash npm test", quota, "Tool"]);
+  const oneLine = footer.render(30).map((line) => stripVTControlCharacters(line).trim());
+  assert.deepEqual(oneLine, ["■ 0/0 · 4% · 1M", "8% ↻1h27m · 7% ↻5d · 3% ↻30d", "Tool"]);
+  const wrapped = footer.render(27).map((line) => stripVTControlCharacters(line).trim());
+  assert.deepEqual(wrapped, ["■ 0/0 · 4% · 1M", "8% ↻1h27m · 7% ↻5d", "3% ↻30d", "Tool"]);
+  footer.important = ["1 queued", "read-only"];
+  const alerts = footer.render(46).map((line) => stripVTControlCharacters(line).trim());
+  assert.match(alerts[0] ?? "", /1 queued · read-only/);
+  assert.match(alerts.join(" "), /8% ↻1h27m/);
+  assert.match(alerts.join(" "), /3% ↻30d/);
+  footer.important = [];
+  const compact = footer.render(30, true).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(compact.length, 2);
+  assert.match(compact[0] ?? "", /^■ 0\/0/);
+  assert.match(compact[0] ?? "", /8% ↻1h27m$/);
+  assert.doesNotMatch(compact[0] ?? "", /7%|3%|↻1h…/);
+  assert.equal(compact[1], "Tool");
+});
+
+test("quota continuation drops its indent before truncating a window that still fits", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (main)";
+  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
+  footer.usage = "4%";
+  footer.size = "1M";
+  footer.phase = "tool";
+  footer.quota = "30% ↻1h30m · 60% ↻5d";
+  const lines = footer.render(12).map((line) => stripVTControlCharacters(line).trim());
+  assert.ok(lines.includes("30% ↻1h30m"));
+  assert.ok(lines.includes("60% ↻5d"));
+  assert.doesNotMatch(lines.join(" "), /1h30…|↻5…/);
+});
+
+test("narrow no-wrap quota keeps alerts and the activity light within width", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (main)";
+  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
+  footer.phase = "tool";
+  footer.quota = "60% ↻5d";
+  footer.important = ["read-only"];
+  for (const width of [10, 12]) {
+    const raw = footer.render(width, false, false);
+    for (const line of raw) assert.ok(visibleWidth(line) <= width);
+    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
+    assert.match(dash, /■/);
+    assert.match(dash, /read/);
+    assert.doesNotMatch(dash, /60%/);
+  }
+  footer.quota = "100% ↻1h30m";
+  const raw = footer.render(12, false, false);
+  for (const line of raw) assert.ok(visibleWidth(line) <= 12);
+  const dash = stripVTControlCharacters(raw[0] ?? "").trim();
+  assert.match(dash, /■/);
+  assert.match(dash, /read/);
+  assert.doesNotMatch(dash, /100%/);
+});
+
+test("compact and no-wrap footers try the full quota after dropping the tool", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (main)";
+  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
+  footer.phase = "tool";
+  footer.tool = "codemode";
+  footer.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
+  for (const raw of [footer.render(45, true), footer.render(45, false, false)]) {
+    for (const line of raw) assert.ok(visibleWidth(line) <= 45);
+    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
+    assert.match(dash, /^■ 0\/0\s+30% ↻1h30m · 60% ↻5d · 50% ↻29d$/);
+    assert.doesNotMatch(dash, /codemode/);
+  }
+  for (const raw of [footer.render(24, true), footer.render(24, false, false)]) {
+    for (const line of raw) assert.ok(visibleWidth(line) <= 24);
+    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
+    assert.match(dash, /^■ 0\/0\s+60% ↻5d$/);
+    assert.doesNotMatch(dash, /codemode|…/);
+  }
+});
+
+test("exact-fit no-wrap quota keeps the full rate stats instead of clipping them", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (main)";
+  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
+  footer.usage = "7%";
+  footer.size = "128k";
+  footer.phase = "tool";
+  footer.tool = "codemode";
+  footer.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
+  for (const raw of [footer.render(39, true), footer.render(39, false, false)]) {
+    for (const line of raw) assert.ok(visibleWidth(line) <= 39);
+    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
+    assert.match(dash, /^■ 0\/0\s+30% ↻1h30m · 60% ↻5d · 50% ↻29d$/);
+    assert.doesNotMatch(dash, /…/);
+  }
+  for (const raw of [footer.render(15, true), footer.render(15, false, false)]) {
+    for (const line of raw) assert.ok(visibleWidth(line) <= 15);
+    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
+    assert.match(dash, /^■ 0\/0\s+60% ↻5d$/);
+    assert.doesNotMatch(dash, /…/);
+  }
+});
+
+test("compact alert rows keep quota when a complete reading fits", () => {
+  const footer = new Footer();
+  footer.location = "~/Code/wu/ (main)";
+  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
+  footer.phase = "tool";
+  footer.important = ["read-only"];
+  footer.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
+  const wide = footer.render(80, true).map((line) => stripVTControlCharacters(line).trim());
+  assert.equal(wide.length, 2);
+  assert.match(wide[0] ?? "", /^■ read-only\s+30% ↻1h30m · 60% ↻5d · 50% ↻29d$/);
+  const narrow = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
+  assert.match(narrow[0] ?? "", /^■ read-only\s+60% ↻5d$/);
+  const tiny = footer.render(12, true).map((line) => stripVTControlCharacters(line).trim());
+  assert.match(tiny[0] ?? "", /^■ read/);
+  assert.doesNotMatch(tiny[0] ?? "", /60%|30%/);
+});

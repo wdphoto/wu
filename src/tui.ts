@@ -1049,14 +1049,23 @@ async function edit(
     return clean(shown).replace(/[.…\s]+/g, "").length > 0;
   }
 
+  function shownLabelVisible(shown: string, fullWidth: number, room: number) {
+    // An intact punctuation-only ID such as "..." is real text, not a
+    // truncation placeholder; only stripped truncation dots are invisible.
+    return fullWidth <= room ? clean(shown).trim().length > 0 : labelHasText(shown);
+  }
+
   function pickerRowParts(entry: PickerEntry, width: number) {
+    // A provider-scoped list already names the provider in its title, so
+    // repeating it on every model row just crowds out the model ID.
+    const modelLabel = picker?.provider === undefined ? entry.key : entry.modelId;
     const label = entry.unavailable
-      ? `${entry.key} · unavailable · saved pin`
+      ? `${modelLabel} · unavailable · saved pin`
       : entry.kind === "thinking"
         ? (entry.level ?? entry.key)
         : entry.kind === "provider"
           ? entry.provider
-          : entry.key;
+          : modelLabel;
     const cleanLabel = clean(label);
     const metaText = clean(pickerRowMeta(entry));
     const inner = Math.max(1, width - 2);
@@ -1067,14 +1076,22 @@ async function edit(
     // Keep the complete identity when it fits: drop metadata rather than
     // truncate the label, and never let truncation dots hide it entirely.
     const labelOnlyRoom = Math.max(0, inner - 2);
+    let room = Math.max(0, keyRoom);
     if (
       metaText &&
-      ((fullLabelWidth > keyRoom && fullLabelWidth <= labelOnlyRoom) || !labelHasText(shownKey))
+      ((fullLabelWidth > keyRoom && fullLabelWidth <= labelOnlyRoom) ||
+        !shownLabelVisible(shownKey, fullLabelWidth, room))
     ) {
       shownMeta = "";
+      room = labelOnlyRoom;
       shownKey = truncateToWidth(cleanLabel, labelOnlyRoom);
     }
-    return { inner, shownKey, shownMeta, labelVisible: labelHasText(shownKey) };
+    return {
+      inner,
+      shownKey,
+      shownMeta,
+      labelVisible: shownLabelVisible(shownKey, fullLabelWidth, room),
+    };
   }
 
   function pickerRowsCollide(left: PickerEntry, right: PickerEntry, width: number) {

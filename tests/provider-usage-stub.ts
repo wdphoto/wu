@@ -13,12 +13,24 @@ globalThis.fetch = async (input, init) => {
   assert.equal(init?.redirect, "manual");
   if (url === "https://opencode.ai/inference/go/v1/usage") {
     assert.equal(headers.get("authorization"), "Bearer go-fixture");
-    const resetsAt = new Date(Date.now() + 8 * 86_400_000).toISOString();
+    const now = Date.now();
     return Response.json({
       usage: {
-        rolling: { status: "ok", percent: 30, resetsAt },
-        weekly: { status: "ok", percent: 60, resetsAt },
-        monthly: { status: "ok", percent: 50, resetsAt },
+        rolling: {
+          status: "ok",
+          percent: 30,
+          resetsAt: new Date(now + 90 * 60_000).toISOString(),
+        },
+        weekly: {
+          status: "ok",
+          percent: 60,
+          resetsAt: new Date(now + 5 * 86_400_000).toISOString(),
+        },
+        monthly: {
+          status: "ok",
+          percent: 50,
+          resetsAt: new Date(now + 29 * 86_400_000).toISOString(),
+        },
       },
     });
   }

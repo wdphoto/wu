@@ -329,19 +329,21 @@ function countdown(ms: number) {
   return `${minutes}m`;
 }
 
-function display(snapshot: Snapshot): UsageDisplay {
+function display(snapshot: Snapshot, allWindows = false): UsageDisplay {
   return {
     footer(now) {
       // Old windows cannot describe current allowance after their reset.
       const active = snapshot.windows.filter(
         (window) => window.resetAt === undefined || window.resetAt > now,
       );
-      const window = active.reduce<Window | undefined>(
-        (best, item) => (!best || item.percent > best.percent ? item : best),
-        undefined,
-      );
-      if (!window) return "expired";
-      return `${Math.round(window.percent)}%${window.resetAt === undefined ? "" : ` ↻${countdown(window.resetAt - now)}`}`;
+      if (!active.length) return "expired";
+      const windowText = (window: Window) =>
+        `${Math.round(window.percent)}%${window.resetAt === undefined ? "" : ` ↻${countdown(window.resetAt - now)}`}`;
+      if (allWindows) return active.map(windowText).join(" · ");
+      // Other providers keep one most-used window; OpenCode Go shows each
+      // reported limit in order, percent first with its reset countdown.
+      const window = active.reduce((best, item) => (item.percent > best.percent ? item : best));
+      return windowText(window);
     },
     details(now) {
       const dates = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
@@ -383,7 +385,7 @@ export async function loadPlanUsage(
       const current = await models.getAuth(model, { signal });
       if (!current || bearer(current, OPENCODE) !== key) throw changed();
       signal.throwIfAborted();
-      return display(snapshot);
+      return display(snapshot, true);
     }
     if (provider === "ollama" || provider === "ollama-cloud") {
       const auth = await models.getAuth(model, { signal });
