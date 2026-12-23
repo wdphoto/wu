@@ -39,6 +39,29 @@ async function setup(t: TestContext) {
   return { home, cwd };
 }
 
+native("review search flags oversized candidates without dropping eligible matches", async (t) => {
+  const { cwd } = await setup(t);
+  const reader = projectReader(cwd, "review");
+  const limit = 256 * 1024;
+  await writeFile("too-large.ts", "needle".padEnd(limit + 1));
+  await writeFile("exact.ts", "needle".padStart(limit));
+  await writeFile(
+    "invalid.ts",
+    Buffer.concat([Buffer.from("needle".padEnd(51201)), Buffer.from([255])]),
+  );
+  assert.equal((await reader.read("exact.ts")).length, limit);
+  await assert.rejects(reader.read("too-large.ts"));
+  await assert.rejects(reader.read("invalid.ts"));
+  assert.deepEqual(await reader.find(".ts"), {
+    paths: ["exact.ts", "invalid.ts"],
+    truncated: true,
+  });
+  assert.deepEqual(await reader.grep("needle"), {
+    matches: [{ path: "exact.ts", line: 1 }],
+    truncated: true,
+  });
+});
+
 native("directory scans stay on the opened handle after path replacement", async (t) => {
   await setup(t);
   await mkdir("src");
@@ -241,3 +264,16 @@ native(
     assert.deepEqual(await p.grep("absent"), { matches: [], truncated: true });
   },
 );
+
+native("review grep spends the remaining budget only on complete files", async (t) => {
+  const { cwd } = await setup(t);
+  const reader = projectReader(cwd, "review");
+  for (let n = 0; n < 5; n++) await writeFile(`source${n}`, "needle".padEnd(200 * 1024));
+  const complete = await reader.grep("needle");
+  assert.equal(complete.truncated, false);
+  assert.equal(complete.matches.length, 5);
+  await writeFile("another", "needle".padEnd(200 * 1024));
+  const partial = await reader.grep("needle");
+  assert.equal(partial.truncated, true);
+  assert.equal(partial.matches.length, 5);
+});

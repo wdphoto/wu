@@ -157,7 +157,7 @@ export function readOnlyTools(
   const base = defineExtension({
     name: "coding-tools",
     tools: [
-      projectRead(reader.read),
+      projectRead(reader),
       projectSearch(reader, "find"),
       projectSearch(reader, "grep"),
       ...extraTools,

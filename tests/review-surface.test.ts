@@ -56,6 +56,61 @@ async function currentView(session: Awaited<ReturnType<typeof openTestSession>>)
   }
 }
 
+native("reviewer can locate and page source beyond 50 KiB", async (t) => {
+  const { cwd, file } = await fixture(t);
+  const models = createModels();
+  const fake = fauxProvider({ models: [{ id: "faux-1" }] });
+  models.setProvider(fake.provider);
+  const fullLine = "é".repeat(25 * 1024);
+  await writeFile("lines.ts", `${fullLine.slice(1)}a\n${fullLine}x\nlast`);
+  // A session.ts-sized file with the relevant line near the end.
+  await writeFile(
+    join(cwd, "large.ts"),
+    `${"// padding\n".repeat(9000)}checkTarget();\nnextLine();\n`,
+  );
+  const session = await openTestSession(file, cwd, models, { provider: "faux", modelId: "faux-1" });
+  try {
+    let evidence: string[] = [];
+    fake.setResponses([
+      reply(
+        [
+          call("find", { query: "large.ts" }),
+          call("grep", { query: "checkTarget" }),
+          call("read", { path: "large.ts", offset: 9001, limit: 1 }),
+          call("read", { path: "large.ts" }),
+          call("read", { path: "large.ts", offset: 9003 }),
+          call("diff", {}),
+          call("read", { path: "lines.ts" }),
+          call("read", { path: "lines.ts", offset: 2 }),
+          call("read", { path: "lines.ts", offset: 3 }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      ({ messages }) => {
+        evidence = messages
+          .filter((m) => m.role === "toolResult")
+          .map((m) => JSON.stringify(m.content));
+        return reply("Checked the target.");
+      },
+    ]);
+    await session.review("Inspect checkTarget in large.ts");
+    const [paths, matches, page, first, beyond, inventory] = evidence;
+    assert.match(paths ?? "", /large\.ts/);
+    assert.match(matches ?? "", /large\.ts.*9001/);
+    assert.match(page ?? "", /checkTarget\(\);/);
+    assert.match(page ?? "", /Continue with offset 9002/);
+    assert.match(first?.slice(-280) ?? "", /Continue with offset 2001/);
+    assert.match(beyond ?? "", /past end/);
+    assert.match(inventory ?? "", /Git evidence unavailable/);
+    assert.match(evidence[6]?.slice(-200) ?? "", /Continue with offset 2/);
+    assert.match(evidence[7] ?? "", /Line 2 exceeds 50 KiB/);
+    assert.match(evidence[8] ?? "", /last/);
+    assert.doesNotMatch(page ?? "", /padding|nextLine/);
+  } finally {
+    await session.close();
+  }
+});
+
 native(
   "command and tool share a fresh confined reviewer, on the current model and thinking",
   { timeout: 10000 },
@@ -88,7 +143,12 @@ native(
             const advertised = messages.flatMap((message) =>
               message.role === "system" ? (message.toolsAdded ?? []) : [],
             );
-            assert.deepEqual(advertised.map(({ name }) => name).sort(), ["find", "grep", "read"]);
+            assert.deepEqual(advertised.map(({ name }) => name).sort(), [
+              "diff",
+              "find",
+              "grep",
+              "read",
+            ]);
             assert.equal(model.id, "faux-1");
             assert.equal(options?.reasoning, thinking);
             assert.equal(messages.at(-1)?.content, scope);

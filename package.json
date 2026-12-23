@@ -29,6 +29,7 @@
     "@earendil-works/pi-mcp": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
     "@smithy/core": "3.42.1",
+    "diff": "8.0.4",
     "proper-lockfile": "4.1.2"
   },
   "devDependencies": {

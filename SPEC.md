@@ -330,10 +330,27 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - One task-owned conversation in the same Durable Harness does the review. It
   inherits the current model, thinking and guarded provider route, but starts
   with only reviewer instructions and the supplied scope, not the parent
-  transcript. It has only the confined `read`, `find` and `grep` tools, no
+  transcript. It has only confined `read`, `find`, `grep` and `diff` tools, no
   shell, edits, MCP, codemode or other review calls. Scope is an instruction,
-  not a file allowlist. It reviews the visible working tree, not Git diffs or
-  staged content automatically.
+  not a file allowlist. The caller assigns the work. No automatic diff,
+  authorship inference or session snapshot is supplied.
+- Only the reviewer raises the confined file limit to 256 KiB. Its `read` accepts
+  a 1-based line `offset` and positive line `limit`, returning up to 2,000 lines
+  or 50 KiB of text with a continuation offset. Oversized lines are reported,
+  not silently skipped. `find` and `grep` flag partial coverage when omitting
+  oversized candidates. Ordinary read-only tools and instruction loading keep
+  their existing limits.
+- Reviewer `diff()` lists current local changes at a Git root. `diff({path})`
+  compares HEAD to index and index to working text separately for an eligible
+  path, including deletions, exact Git renames and untracked additions. An
+  unborn HEAD is explicit. Only fixed sandboxed Apple Git commands may supply
+  status, index metadata and blobs. Wu verifies the worktree root from the
+  status process itself, filters both names and reads current text through the confined reader.
+  The model cannot select revisions or commands.
+  Unsupported paths, conflicts, submodules and inventory limits mean partial
+  coverage. Unavailable comparisons (including linked worktrees with external
+  Git metadata, non-Git directories and missing sandbox or Command Line Tools)
+  are errors, not clean results.
 - The terminal shows progress and folds the committed findings into one review
   row, without a child view in the transcript. In an interactive Wu TUI running
   inside Rex (`REX_BLOCK` and `REX_SERVER`), a newly created review also opens a

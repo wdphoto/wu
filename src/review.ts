@@ -15,6 +15,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { projectReader, type ProjectReader } from "./project-read.js";
+import { reviewDiffTool } from "./review-diff.js";
 import { readOnlyTools } from "./tools.js";
 
 export const reviewName = "review";
@@ -61,7 +62,7 @@ export function reviewScope(input: unknown) {
 
 export function reviewerReader(cwd: string): ProjectReader | undefined {
   try {
-    return projectReader(cwd);
+    return projectReader(cwd, "review");
   } catch {
     // Never substitute normal read tools if kernel confinement is unavailable.
     return undefined;
@@ -158,18 +159,22 @@ export function reviewer(options: {
 }) {
   const read =
     options.reader &&
-    readOnlyTools(options.reader, async (_name, _args, api, context) => {
-      const problem = options.checkoutProblem();
-      if (problem) return problem;
-      const allowed = await api.commit(async (tx) => {
-        const child = await tx.conversation(api.conversationId);
-        const owner = child?.owner && (await tx.task(child.owner.taskId));
-        return owner?.kind === reviewTaskName && options.isRoot(owner.conversationId);
-      }, context);
-      return allowed
-        ? options.checkoutProblem()
-        : "Reviewer reads are only available in the owned review conversation.";
-    });
+    readOnlyTools(
+      options.reader,
+      async (_name, _args, api, context) => {
+        const problem = options.checkoutProblem();
+        if (problem) return problem;
+        const allowed = await api.commit(async (tx) => {
+          const child = await tx.conversation(api.conversationId);
+          const owner = child?.owner && (await tx.task(child.owner.taskId));
+          return owner?.kind === reviewTaskName && options.isRoot(owner.conversationId);
+        }, context);
+        return allowed
+          ? options.checkoutProblem()
+          : "Reviewer reads are only available in the owned review conversation.";
+      },
+      [reviewDiffTool(options.reader)],
+    );
   const child = read && defineExtension({ ...read, name: "wu-review-reader" });
   const task = defineTask<ReviewInput, { phase: "review" }, ReviewResult, object>({
     name: reviewTaskName,

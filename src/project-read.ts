@@ -5,7 +5,8 @@ import { open } from "node:fs/promises";
 import { defineTool } from "@earendil-works/pi-durable";
 import { directoryEntries } from "./directory.js";
 
-const maxBytes = 50 * 1024;
+export const reviewFileBytes = 256 * 1024;
+const pageBytes = 50 * 1024;
 // Paths are printable ASCII. Reserve space for JSON keys and the truncation flag.
 const resultBytes = 16000 - 32;
 // Darwin <sys/fcntl.h>. Node doesn't export these flags. O_NOFOLLOW alone
@@ -57,9 +58,18 @@ const ignored = new Set([
 ]);
 const eventOnly = 0x8000; // Darwin O_EVTONLY: metadata only, no file contents.
 
+export function reviewPath(path: string) {
+  return (
+    path.length < 1024 &&
+    path.split("/").every((part) => permitted(part) && !ignored.has(part.toLowerCase()))
+  );
+}
+
 export type ProjectReader = ReturnType<typeof projectReader>;
 
-export function projectReader(cwd: string) {
+export function projectReader(cwd: string, purpose: "read-only" | "review" = "read-only") {
+  const review = purpose === "review";
+  const maxBytes = review ? reviewFileBytes : pageBytes;
   if (cwd !== process.cwd() || cwd === "/" || !supportsBeneath())
     throw Error(
       "Read-only access requires a macOS project directory with kernel path confinement.",
@@ -73,11 +83,14 @@ export function projectReader(cwd: string) {
 
   async function read(path: string) {
     const text = await readText(path);
-    if (text === undefined) throw Error("Expected a small UTF-8 text file.");
+    if (text === undefined)
+      throw Error(
+        review ? "Expected UTF-8 text up to 256 KiB." : "Expected a small UTF-8 text file.",
+      );
     return text;
   }
 
-  async function readText(path: string, budget?: { left: number }) {
+  async function readText(path: string, budget?: { left: number; omitted: boolean }) {
     const relative = path.replace(/^\.\//, "");
     for (const part of relative.split("/")) {
       if (!permitted(part))
@@ -86,19 +99,28 @@ export function projectReader(cwd: string) {
     const file = await confined(relative);
     try {
       const info = await file.stat();
-      if (!info.isFile() || info.dev !== device || info.nlink !== 1 || info.size > maxBytes) return;
+      if (!info.isFile() || info.dev !== device || info.nlink !== 1) return;
+      if (info.size > maxBytes) {
+        if (budget && review) budget.omitted = true;
+        return;
+      }
       // Check and read the same descriptor. Bound memory even if the file grows.
-      const bytes = Buffer.alloc(maxBytes + 1);
+      const capacity = Math.min(maxBytes + 1, budget?.left ?? Infinity);
+      const bytes = Buffer.alloc(capacity);
       let size = 0;
-      while (size <= maxBytes) {
+      while (size < capacity) {
         const { bytesRead } = await file.read(bytes, size, bytes.length - size);
         if (!bytesRead) break;
         if (budget) budget.left -= bytesRead;
         size += bytesRead;
       }
       const content = bytes.subarray(0, size);
-      if (size > maxBytes || content.includes(0) || !isUtf8(content)) return;
-      return new TextDecoder("utf-8", { fatal: true }).decode(content);
+      if (size === capacity) {
+        if (budget && review) budget.omitted = true;
+        return;
+      }
+      if (content.includes(0) || !isUtf8(content)) return;
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: review }).decode(content);
     } finally {
       await file.close();
     }
@@ -169,6 +191,7 @@ export function projectReader(cwd: string) {
     if (query.length > 255) throw Error("Use at most 255 characters");
     const needle = query.toLowerCase();
     const paths: string[] = [];
+    let omitted = false;
     let bytes = 0;
     const truncated = await walk(signal, async (path, name) => {
       if (!name.toLowerCase().includes(needle)) return true;
@@ -176,8 +199,11 @@ export function projectReader(cwd: string) {
       if (!file) return true;
       try {
         const info = await file.stat();
-        if (!info.isFile() || info.dev !== device || info.nlink !== 1 || info.size > maxBytes)
+        if (!info.isFile() || info.dev !== device || info.nlink !== 1) return true;
+        if (info.size > maxBytes) {
+          omitted = review;
           return true;
+        }
       } finally {
         await file.close();
       }
@@ -186,20 +212,21 @@ export function projectReader(cwd: string) {
       paths.push(path);
       return true;
     });
-    return { paths: paths.sort(), truncated };
+    return { paths: paths.sort(), truncated: truncated || omitted };
   }
 
   async function grep(query: string, signal?: AbortSignal) {
     if (!query || query.length > 255 || /[\r\n]/.test(query) || query.includes("\0"))
       throw Error("Use a nonempty single-line literal of at most 255 characters.");
     const matches: { path: string; line: number }[] = [];
-    const budget = { left: 1024 * 1024 };
+    const budget = { left: 1024 * 1024, omitted: false };
     let attempts = 0,
       bytes = 0;
     const truncated = await walk(signal, async (path) => {
-      // Reserve space for an entire bounded read including the growth probe.
+      // Review can spend the remaining budget on smaller files. A full buffer
+      // without an EOF probe never establishes a complete text file.
       // Charge bytes before checking for binary data or malformed UTF-8.
-      if (++attempts > 128 || budget.left < maxBytes + 1) return false;
+      if (++attempts > 128 || budget.left < (review ? 1 : maxBytes + 1)) return false;
       const text = await readText(path, budget).catch(skipLinked);
       signal?.throwIfAborted();
       if (text === undefined) return true;
@@ -213,10 +240,10 @@ export function projectReader(cwd: string) {
       return true;
     });
     matches.sort((a, b) => (a.path === b.path ? a.line - b.line : a.path < b.path ? -1 : 1));
-    return { matches, truncated };
+    return { matches, truncated: truncated || budget.omitted };
   }
 
-  return { read, find, grep };
+  return { read, find, grep, review, cwd };
 }
 
 export function projectSearch(reader: ProjectReader, name: "find" | "grep") {
@@ -245,14 +272,44 @@ export function projectSearch(reader: ProjectReader, name: "find" | "grep") {
   });
 }
 
-export function projectRead(read: ProjectReader["read"]) {
+function page(text: string, offset: number, limit: number) {
+  let start = 0;
+  for (let line = 1; line < offset; line++) {
+    const newline = text.indexOf("\n", start);
+    if (newline < 0 || newline + 1 === text.length) throw Error("Offset past end of file.");
+    start = newline + 1;
+  }
+  let end = start,
+    bytes = 0,
+    count = 0;
+  while (end < text.length && count < limit) {
+    const newline = text.indexOf("\n", end);
+    const next = newline < 0 ? text.length : newline + 1;
+    bytes += Buffer.byteLength(text.slice(end, next));
+    if (bytes > pageBytes) {
+      if (!count) throw Error(`Line ${offset} exceeds 50 KiB. Skip with offset ${offset + 1}.`);
+      break;
+    }
+    count++;
+    end = next;
+  }
+  return { text: text.slice(start, end), next: end < text.length ? offset + count : undefined };
+}
+
+export function projectRead({ read, review }: ProjectReader) {
   return defineTool({
     name: "read",
-    description:
-      "Read a UTF-8 text file up to 50 KiB. Use a project-relative ASCII path. No links, hidden paths, credentials or sessions.",
+    description: review
+      ? "Read confined project UTF-8 text up to 256 KiB. Optional 1-based line offset and line limit. Pages contain up to 2000 lines or 50 KiB. Use relative ASCII paths; no links, hidden paths, credentials or sessions."
+      : "Read a UTF-8 text file up to 50 KiB. Use a project-relative ASCII path. No links, hidden paths, credentials or sessions.",
     parameters: {
       type: "object",
-      properties: { path: { type: "string" } },
+      properties: {
+        path: { type: "string" },
+        ...(review
+          ? { offset: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1 } }
+          : {}),
+      },
       required: ["path"],
       additionalProperties: false,
     },
@@ -260,7 +317,32 @@ export function projectRead(read: ProjectReader["read"]) {
       if (!args || typeof args !== "object" || !("path" in args) || typeof args.path !== "string")
         throw Error("Expected a project path.");
       const text = await read(args.path);
-      return { output: [{ type: "text", text }] };
+      if (!review) return { output: [{ type: "text", text }] };
+      const offset = "offset" in args ? args.offset : 1;
+      const limit = "limit" in args ? args.limit : 2000;
+      if (
+        typeof offset !== "number" ||
+        !Number.isSafeInteger(offset) ||
+        offset < 1 ||
+        typeof limit !== "number" ||
+        !Number.isSafeInteger(limit) ||
+        limit < 1
+      )
+        throw Error("Use positive integer offset and limit.");
+      // Keep continuation outside the content limit, even on a full page.
+      const result = page(text, offset, Math.min(limit, 2000));
+      return {
+        output: [{ type: "text", text: result.text }],
+        diagnostics: result.next
+          ? [
+              {
+                severity: "info",
+                code: "continuation",
+                message: `Continue with offset ${result.next}`,
+              },
+            ]
+          : [],
+      };
     },
   });
 }
