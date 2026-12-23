@@ -26,6 +26,8 @@ export const toolNames = [
   "history_search",
   "history_read",
   "handoff",
+  "web_search",
+  "web_fetch",
   "codemode",
 ] as const;
 export type ToolName = (typeof toolNames)[number];
@@ -37,6 +39,8 @@ export const defaultToolNames: readonly ToolName[] = [
   "history_search",
   "history_read",
   "handoff",
+  "web_search",
+  "web_fetch",
 ];
 const knownToolNames = new Set<string>(toolNames);
 

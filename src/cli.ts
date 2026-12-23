@@ -305,6 +305,7 @@ async function main(
             },
           }
         : {}),
+      ollamaWeb: { key: providers.ollamaWebKey },
       scope: preparedPreferences.scope,
       defaultTools: preparedPreferences.defaultTools,
       preferencesPath: preparedPreferences.path,

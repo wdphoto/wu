@@ -76,6 +76,7 @@ import {
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { loadMcpConfig, mcpAuthPath, mcpConfigPath, type LoadedMcpConfig } from "./mcp-config.js";
 import { handoffName, historyTools } from "./history.js";
+import { ollamaWebTools, readOllamaWebKey, type OllamaWebOptions } from "./ollama-web.js";
 import { reservedCommand } from "./commands.js";
 import {
   expandSkill,
@@ -801,6 +802,8 @@ export interface OpenSessionOptions {
   wuHome?: string;
   /** Interactive Rex watcher launcher; absent in print, read-only and non-Rex runs. */
   watchReview?: (taskId: TaskId) => Promise<string | undefined> | string | undefined;
+  /** Official Ollama Cloud web route; not used in confined sessions. */
+  ollamaWeb?: OllamaWebOptions;
   /** Wu-owned MCP configuration path; tests pass an isolated path. */
   mcpConfigPath?: string;
   mcpAuthPath?: string;
@@ -991,6 +994,15 @@ async function openSessionAttempt(
     root: () => rootConversation,
     rootId: () => rootId,
   });
+  const ollama = options.ollamaWeb;
+  const webTools =
+    !readOnly &&
+    !projectState.inspectOnly &&
+    ollama &&
+    (selectedTools.includes("web_search") || selectedTools.includes("web_fetch")) &&
+    (await readOllamaWebKey(ollama, AbortSignal.timeout(1500)).catch(() => undefined))
+      ? ollamaWebTools({ ...ollama, checkoutProblem })
+      : [];
   const noticeListeners = new Set<(text: string) => void>();
   function notifyNotice(text: string) {
     const message = boundedNotice(text);
@@ -1054,7 +1066,10 @@ async function openSessionAttempt(
   registry.install(
     reader
       ? readOnlyTools(reader, toolGuard, contextTools)
-      : codingToolsFor(toolGuard, selectedTools, () => [...extraAllowed], contextTools),
+      : codingToolsFor(toolGuard, selectedTools, () => [...extraAllowed], [
+          ...contextTools,
+          ...webTools,
+        ]),
   );
   registry.install(
     defineExtension({

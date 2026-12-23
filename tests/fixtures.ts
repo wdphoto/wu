@@ -111,6 +111,7 @@ export async function crash(
     | "mcp"
     | "mcp-nested"
     | "mcp-legacy"
+    | "ollama-web"
     | "generation"
     | "codemode"
     | "codemode-pending"

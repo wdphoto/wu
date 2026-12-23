@@ -72,6 +72,7 @@ export interface AuthInfo {
 export interface ProviderRuntime {
   matchesPlanLogins: MatchPlanLogins;
   models: MutableModels;
+  ollamaWebKey(signal?: AbortSignal): Promise<string | undefined>;
   authorize(model?: Model<Api> | ModelRef | string, signal?: AbortSignal): Promise<void>;
   settleCredentialWrites(): Promise<void>;
   authInfo(model?: Model<Api> | ModelRef | string): Promise<AuthInfo>;
@@ -532,6 +533,12 @@ function buildRuntime(options: {
     authorize,
     authInfo,
     matchesPlanLogins: auth.matchesPlanLogins,
+    async ollamaWebKey(signal) {
+      // The Pi extension registers the chat provider in its own host. The web
+      // route needs only this stored API key, not a chat catalog or OAuth flow.
+      const credential = await auth.read("ollama-cloud", { signal });
+      return credential?.type === "api_key" ? credential.key : undefined;
+    },
     settleCredentialWrites: auth.settleCredentialWrites,
     authRoute: keyMode ? "API key" : "Pi OAuth",
     refresh,

@@ -379,6 +379,28 @@ is not authorization. Bound model-facing output, make truncation visible and
 preserve failures. A user-entered shell command is distinct from a model tool
 call: `!` attaches its result to the next prompt; `!!` keeps it local.
 
+### Native web tools
+
+- `web_search` and `web_fetch` are direct native tools in normal sessions when
+  the `ollama-cloud` Pi API-key login is configured at session open and the
+  tools are allowed by `defaultTools`. Reload after adding the login. Read-only,
+  inspect-only and reviewer sessions cannot use them. Direct and nested calls
+  keep Wu's checkout guard and are unsafe to replay after interruption.
+- Wu reads only the stored Ollama Cloud API-key credential for this route,
+  read-only at request time. Do not require an Ollama chat model, load a Pi
+  extension, export the key, or use environment/auth or provider fallback.
+  Send the key only to the fixed `https://ollama.com` web API; do not follow API
+  redirects. Tool discovery or a configured key does not validate account access
+  or authorize spending.
+- The tools send a query or page URL to Ollama only when called. Search accepts up
+  to 10 results (default 3); its snippets are discovery, not verified evidence.
+  Fetch accepts public HTTP(S) page URLs, refusing IP literals, credentials,
+  non-default ports and recognizable local names. Wu does not resolve or contact
+  the page host itself; Ollama owns page retrieval. Do not send sensitive queries
+  or URLs. Bound the request time, response bytes and tool output. Mark remote
+  text as untrusted, show omissions, and report safe errors without retries or
+  fallbacks. Results are kept in ordinary session history, not a separate cache.
+
 ### MCP
 
 - Wu reads user-level `$WU_HOME/mcp.json` and keeps MCP OAuth state in
@@ -425,6 +447,7 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
 | Do history and selection preserve existing databases and reject unsupported schemas? | `tests/storage.test.ts`, `tests/session-upgrade.test.ts` |
 | Are model selection, context overrides, credentials and routes respected? | `tests/selection.test.ts`, `tests/picker.test.ts`, `tests/radius-refresh.test.ts`, `tests/providers.test.ts`, `tests/credentials.test.ts`, `tests/route.test.ts` |
 | Do nested tools and connection changes preserve policy? | `tests/codemode.test.ts`, `tests/mcp.test.ts`, `tests/mcp-lifecycle.test.ts` |
+| Do native web tools preserve auth, tool permissions and replay boundaries? | `tests/ollama-web.test.ts` |
 | Do own-history recall and handoff preserve context and prompt boundaries? | `tests/context-continuity.test.ts`, `tests/turns.test.ts` |
 | Do instruction hierarchy, skills and templates keep their boundaries? | `tests/resources.test.ts`, `tests/guardrails.test.ts`, `tests/info.test.ts` |
 

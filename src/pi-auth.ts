@@ -109,11 +109,14 @@ export function piLogin(path: string, options: PiAuthOptions = {}) {
   const pending = new Set<Promise<unknown>>();
   let settlement: Promise<void> | undefined;
 
-  async function load(from = path) {
+  async function load(from = path, signal?: AbortSignal) {
     let data: unknown;
     try {
-      data = JSON.parse(await readFile(from, "utf8"));
+      const text = await readFile(from, { encoding: "utf8", signal });
+      signal?.throwIfAborted();
+      data = JSON.parse(text);
     } catch (err) {
+      signal?.throwIfAborted();
       if (record(err) && err.code === "ENOENT") return undefined;
       // JSON errors can quote tokens. pi-ai includes causes in its diagnostics.
       if (err instanceof SyntaxError) {
@@ -247,7 +250,7 @@ export function piLogin(path: string, options: PiAuthOptions = {}) {
     async read(providerId, readOptions) {
       readOptions?.signal?.throwIfAborted();
       if (options.skip?.(providerId)) return undefined;
-      const data = await load();
+      const data = await load(path, readOptions?.signal);
       readOptions?.signal?.throwIfAborted();
       if (!data || !Object.hasOwn(data, providerId)) return undefined;
       return credentialFrom(providerId, data[providerId]);

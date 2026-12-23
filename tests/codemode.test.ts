@@ -63,7 +63,7 @@ text(list.output);`,
   try {
     assert.deepEqual(
       (await session.agent()).tools.map((tool) => tool.name),
-      [...withCodemode],
+      withCodemode.filter((name) => name !== "web_search" && name !== "web_fetch"),
     );
     assert.equal(await session.send("run"), "Done.");
   } finally {

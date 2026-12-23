@@ -122,6 +122,8 @@ test("defaultTools accepts Pi-style deltas and plain selections with strict warn
     "history_search",
     "history_read",
     "handoff",
+    "web_search",
+    "web_fetch",
     "codemode",
   ]);
   assert.deepEqual(parse(["+codemode", "-write"]).preferences.defaultTools, [
@@ -131,6 +133,8 @@ test("defaultTools accepts Pi-style deltas and plain selections with strict warn
     "history_search",
     "history_read",
     "handoff",
+    "web_search",
+    "web_fetch",
     "codemode",
   ]);
   assert.deepEqual(parse(["-codemode"]).preferences.defaultTools, [
@@ -141,6 +145,8 @@ test("defaultTools accepts Pi-style deltas and plain selections with strict warn
     "history_search",
     "history_read",
     "handoff",
+    "web_search",
+    "web_fetch",
   ]);
 
   let parsed = parse(["read", "+codemode"]);
@@ -163,6 +169,8 @@ test("defaultTools accepts Pi-style deltas and plain selections with strict warn
     "history_search",
     "history_read",
     "handoff",
+    "web_search",
+    "web_fetch",
   ]);
 
   parsed = parse(["+codemode", "+nope"]);
@@ -174,6 +182,8 @@ test("defaultTools accepts Pi-style deltas and plain selections with strict warn
     "history_search",
     "history_read",
     "handoff",
+    "web_search",
+    "web_fetch",
     "codemode",
   ]);
   assert.match(parsed.warnings.join("\n"), /unknown tool "nope"/);

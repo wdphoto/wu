@@ -1,5 +1,7 @@
 // Stop at a committed boundary. No close() runs: the parent must recover
 // from the SQLite journal, not from a graceful shutdown.
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -43,9 +45,24 @@ const session = await open(
   false,
   phase === "codemode" || phase === "codemode-pending"
     ? { defaultTools: [...defaultToolNames, "codemode"] }
-    : {},
+    : phase === "ollama-web"
+      ? {
+          ollamaWeb: {
+            key: async () => "offline-crash-fixture",
+            fetch: async () => {
+              appendFileSync(join(cwd, "ollama-web-requests"), "called\n");
+              return crash();
+            },
+          },
+        }
+      : {},
 );
-if (phase === "mcp" || phase === "mcp-nested") {
+if (phase === "ollama-web") {
+  fake.setResponses([
+    reply(fauxToolCall("web_search", { query: "one request" }), { stopReason: "toolUse" }),
+  ]);
+  await session.send("search once");
+} else if (phase === "mcp" || phase === "mcp-nested") {
   const run = McpServerConnection.prototype.callTool;
   // The server logged the effect but Durable has no committed result yet.
   McpServerConnection.prototype.callTool = async function (...args) {
