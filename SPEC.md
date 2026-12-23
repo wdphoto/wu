@@ -256,7 +256,13 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   models, and Option+L lists all thinking levels with unsupported ones marked.
   Provider-scoped model lists (Option+M and the list opened from Option+P)
   show the model ID without repeating the provider prefix; the combined Ctrl+L
-  list keeps provider-qualified IDs.
+  list keeps provider-qualified IDs. Picker filtering uses ranked fuzzy
+  subsequence matching: model rows match provider/lab name, model ID, short
+  alias, and a display name or label, with model `rank` demoting
+  near-equal matches; provider and thinking rows match their visible identity
+  and metadata. Whitespace- or slash-separated tokens must all match; an exact
+  normalized value wins first, and an empty query restores current-model
+  selection.
   Shift+Tab cycles supported levels. Selecting a new model defaults thinking
   to `low` when supported; otherwise a supported current level is kept or the
   model default applies with a note. Exact `/model provider/modelId` remains an

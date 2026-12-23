@@ -741,8 +741,8 @@ test("Ctrl+L keeps listing every configured provider's models", async (t) => {
     tty.write("\x0c");
     await expect("Model picker");
     await expect("draft preserved below");
-    tty.write("dark-one");
-    await expect("filter › dark-one");
+    tty.write("zzzz");
+    await expect("filter › zzzz");
     await expect("No matching models");
     tty.write("\x1b");
     await pause();
@@ -754,6 +754,128 @@ test("Ctrl+L keeps listing every configured provider's models", async (t) => {
     await expect("draft preserved below");
     tty.write("\r");
     await expect("Model set: beta/b-one");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("scoped pickers prefer the displayed exact model ID, including slashes", async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(
+    join(cwd, "models.json"),
+    JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: "http://127.0.0.1:19992/v1",
+          api: "openai-completions",
+          apiKey: "local-key",
+          models: [{ id: "anchor" }, { id: "chat/models" }, { id: "models-chat" }, { id: "/" }],
+        },
+      },
+    }),
+  );
+  await writeFile(
+    join(cwd, "preferences.json"),
+    JSON.stringify({
+      models: ["local/anchor", "local/chat/models", "local/models-chat", "local//"],
+    }),
+  );
+  await runTerminal(cwd, cli, { ...offline, WU_MODEL: "local/anchor" }, async (tty, expect) => {
+    await expect("anchor");
+    tty.write("\x1b[109;3u");
+    await expect("Model picker · local");
+    tty.write("CHAT/MODELS");
+    await expect("filter › CHAT/MODELS");
+    tty.write("\r");
+    await expect("Model set: local/chat/models");
+    tty.write("\x1b[109;3u");
+    await expect("Model picker · local");
+    tty.write("/");
+    await expect("filter › /");
+    tty.write("\r");
+    await expect("Model set: local//");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("scoped exact display IDs outrank another row's hidden qualified key", async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(
+    join(cwd, "models.json"),
+    JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: "http://127.0.0.1:19992/v1",
+          api: "openai-completions",
+          apiKey: "local-key",
+          models: [{ id: "anchor" }, { id: "local/foo" }, { id: "foo" }],
+        },
+      },
+    }),
+  );
+  await writeFile(
+    join(cwd, "preferences.json"),
+    JSON.stringify({ models: ["local/anchor", "local/local/foo", "local/foo"] }),
+  );
+  await runTerminal(cwd, cli, { ...offline, WU_MODEL: "local/anchor" }, async (tty, expect) => {
+    await expect("anchor");
+    tty.write("\x1b[109;3u");
+    await expect("Model picker · local");
+    tty.write("local/foo");
+    await expect("filter › local/foo");
+    tty.write("\r");
+    await expect("Model set: local/local/foo");
+    tty.write("\x0c");
+    await expect("Model picker");
+    tty.write("local/foo");
+    await expect("filter › local/foo");
+    tty.write("\r");
+    await expect("Model set: local/foo");
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("fuzzy model search ranks provider, alias and distinct names", async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(
+    join(cwd, "models.json"),
+    JSON.stringify({
+      providers: {
+        acme: {
+          baseUrl: "http://127.0.0.1:19992/v1",
+          api: "openai-completions",
+          apiKey: "acme-key",
+          models: [
+            { id: "gpt-6-luna", name: "GPT 6 Luna" },
+            { id: "gpt-6.2-sol", name: "GPT 6.2 Sol" },
+            { id: "vision-x", name: "Nano Banana 2 Lite" },
+          ],
+        },
+      },
+    }),
+  );
+  await writeFile(
+    join(cwd, "preferences.json"),
+    JSON.stringify({ models: ["acme/gpt-6-luna", "acme/gpt-6.2-sol", "acme/vision-x"] }),
+  );
+  await runTerminal(cwd, cli, { ...offline, WU_MODEL: "acme/gpt-6-luna" }, async (tty, expect) => {
+    await expect("luna");
+    tty.write("\x0c");
+    await expect("Model picker");
+    tty.write("ac banana");
+    await expect("filter › ac banana");
+    await expect("vision-x");
+    tty.write("\r");
+    await expect("Model set: acme/vision-x");
+    tty.write("\x0c");
+    await expect("Model picker");
+    tty.write("sol");
+    await expect("filter › sol");
+    await expect("gpt-6.2-sol");
+    tty.write("\x1b");
+    await pause();
     tty.write("/quit\r");
     await expect(leave);
   });
@@ -779,6 +901,12 @@ test("Option+L lists all thinking levels, applies a supported one, and Shift+Tab
     tty.write("\x1b[108;3u");
     await expect("Thinking levels");
     await expect("Thinking high · current · draft preserved below");
+    tty.write("current");
+    await expect("filter › current");
+    tty.write("\r");
+    await expect("Thinking set: high");
+    tty.write("\x1b[108;3u");
+    await expect("Thinking levels");
     tty.write("minimal");
     await expect("filter › minimal");
     tty.write("\r");

@@ -20,6 +20,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { fuzzySearch, modelSearchPenalty, modelSearchText } from "./model-search.js";
 import manifest from "../package.json" with { type: "json" };
 import { mayResolveRadius, modelRefText, refOf, resolveModel, shortName } from "./names.js";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -625,31 +626,52 @@ async function edit(
     return state.kind === "thinking" ? "Loading thinking levels…" : "Checking configured models…";
   }
 
-  function pickerFilterMatch(entry: PickerEntry, query: string) {
+  function pickerSearchText(entry: PickerEntry) {
+    if (entry.kind === "model")
+      return modelSearchText({
+        provider: entry.provider,
+        id: entry.modelId,
+        alias: shortName(entry.modelId),
+        name: entry.model?.name,
+        label: entry.model?.label,
+        rank: entry.model?.rank,
+      });
+    if (entry.kind === "provider") return `${entry.provider} ${pickerRowMeta(entry)}`;
+    return `${entry.level ?? entry.key} ${pickerRowMeta(entry)}`;
+  }
+
+  function pickerSearchPenalty(entry: PickerEntry) {
+    return entry.kind === "model" ? modelSearchPenalty({ rank: entry.model?.rank }) : 0;
+  }
+
+  function pickerExactRank(entry: PickerEntry, query: string) {
+    const q = query.toLowerCase();
     if (entry.kind === "model") {
-      return (
-        entry.key.toLowerCase().includes(query) ||
-        entry.modelId.toLowerCase().includes(query) ||
-        shortName(entry.modelId).toLowerCase().includes(query) ||
-        (entry.model ? entry.model.name.toLowerCase().includes(query) : false)
-      );
+      // In scoped lists the displayed bare ID outranks another row's hidden
+      // qualified key; qualified exact still outranks fuzzy-only matches.
+      if (picker?.provider !== undefined && entry.modelId.toLowerCase() === q) return 0;
+      if (entry.key.toLowerCase() === q) return picker?.provider !== undefined ? 1 : 0;
+      return Infinity;
     }
-    if (entry.kind === "provider") {
-      return (
-        entry.provider.toLowerCase().includes(query) ||
-        (entry.authMeta ?? "").toLowerCase().includes(query)
-      );
-    }
-    return (entry.level ?? entry.key).toLowerCase().includes(query);
+    const value = entry.kind === "provider" ? entry.provider : (entry.level ?? entry.key);
+    return value.toLowerCase() === q ? 0 : Infinity;
   }
 
   function filterPicker(keepKey?: string) {
     if (!picker) return;
     pickerRowVisible = false;
-    const query = picker.query.trim().toLowerCase();
-    picker.entries = query
-      ? picker.all.filter((entry) => pickerFilterMatch(entry, query))
-      : picker.all;
+    const query = picker.query.trim();
+    if (query) {
+      const ranked = fuzzySearch(picker.all, query, pickerSearchText, pickerSearchPenalty);
+      const exact = ranked
+        .filter((entry) => pickerExactRank(entry, query) < Infinity)
+        .sort((left, right) => pickerExactRank(left, query) - pickerExactRank(right, query));
+      picker.entries = exact.length
+        ? [...exact, ...ranked.filter((entry) => !exact.includes(entry))]
+        : ranked;
+    } else {
+      picker.entries = picker.all;
+    }
     const currentIndex = picker.entries.findIndex((entry) => entry.current && !entry.disabled);
     const availableIndex = picker.entries.findIndex(
       (entry) => !entry.unavailable && !entry.disabled,
