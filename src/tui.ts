@@ -275,6 +275,7 @@ async function edit(
   );
   let view = transcript.merge(watch.value);
   let note: string | { kind: "context" } = session.notice ?? "";
+  let runtimeNotices = "";
   if (options.reloaded)
     note = [note, "Wu reloaded · " + manifest.version].filter(Boolean).join("\n");
   let shell: AbortController | undefined;
@@ -425,6 +426,11 @@ async function edit(
   let tools: ReturnType<typeof paint> = [];
   const offsets = new Map<string, number>();
   let stopped = false;
+  const unsubscribeNotice = session.subscribeNotice((text) => {
+    if (stopped) return;
+    runtimeNotices = runtimeNotices ? runtimeNotices + "\n" + text : text;
+    render();
+  });
   function usageSource() {
     const ref = currentRef();
     if (!ref) return;
@@ -533,11 +539,13 @@ async function edit(
     if (stopped) return;
     ensureUsage();
     try {
+      const visibleNote =
+        typeof note === "object" ? note : [runtimeNotices, note].filter(Boolean).join("\n");
       tools = paint(
         view,
-        pendingShell && typeof note === "string"
-          ? [note, "Shell context pending · next prompt"].filter(Boolean).join("\n")
-          : note,
+        pendingShell && typeof visibleNote === "string"
+          ? [visibleNote, "Shell context pending · next prompt"].filter(Boolean).join("\n")
+          : visibleNote,
         expanded,
         offsets,
         colors,
@@ -1431,6 +1439,7 @@ async function edit(
 
   async function command(cmd: string, text: string) {
     note = "";
+    runtimeNotices = "";
     clearStatus();
     const rest = text.slice(cmd.length).trim();
     const [arg, extra] =
@@ -1646,7 +1655,9 @@ async function edit(
       if (session.recovery) throw Error("Resolve interrupted work first");
       note = await session.compact(arg);
     } else if (cmd === "/review") {
-      note = (await session.review(rest)) ?? "";
+      const result = await session.review(rest);
+      if (result) note = result;
+      // Keep a runtime launch warning that arrived while the review ran.
     } else if (cmd === "/continue") {
       if (session.recovery) {
         const result = await session.resume();
@@ -1858,6 +1869,7 @@ async function edit(
       });
     }
     note = "";
+    runtimeNotices = "";
     clearStatus();
     // Reserve the context synchronously so rapid Enter cannot attach it twice.
     // A rejected admission leaves it available for the next attempt.
@@ -2062,12 +2074,14 @@ async function edit(
       } else if (session.recovery || busy() || running.size)
         run(async () => {
           note = "";
+          runtimeNotices = "";
           await session.abort();
         });
       else if (matchesKey(data, "ctrl+c")) exit.resolve("quit");
       else {
         shellOutput.setText("");
         note = "";
+        runtimeNotices = "";
         render();
       }
     } else return;
@@ -2115,6 +2129,7 @@ async function edit(
   } finally {
     setKeybindings(previous);
     stopped = true;
+    unsubscribeNotice();
     if (usageTimer) clearInterval(usageTimer);
     if (usage?.phase.kind === "loading") usage.phase.request.abort();
     shell?.abort();

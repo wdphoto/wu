@@ -15,7 +15,7 @@ import { CommandEditor } from "../dist/screen.js";
 import { interactive } from "../dist/tui.js";
 import { fauxSession } from "./fixtures.ts";
 
-const { fake, open } = fauxSession(
+const { fake, open, file } = fauxSession(
   process.cwd(),
   undefined,
   undefined,
@@ -55,6 +55,11 @@ if (process.env.REVIEW_TEST) {
       return reply("Discarded review finding.");
     },
   ]);
+}
+if (process.env.REVIEW_WATCH_FAIL_TEST === "error") {
+  fake.setResponses([reply("", { stopReason: "error", errorMessage: "injected failure" })]);
+} else if (process.env.REVIEW_WATCH_FAIL_TEST) {
+  fake.setResponses([reply("Count can be negative.")]);
 }
 if (process.env.REVIEW_USAGE_TEST) {
   fake.setResponses([
@@ -216,6 +221,21 @@ const session = await open(
         process.stderr.write("[authorizing]");
         await release;
         throw Error("login failed");
+      }
+    : undefined,
+  false,
+  process.env.REVIEW_WATCH_FAIL_TEST
+    ? {
+        watchReview: async (taskId: number) => {
+          const { launchReviewWatch } = await import("../dist/rex-watch.js");
+          const result = await launchReviewWatch({
+            file,
+            taskId,
+            cwd: process.cwd(),
+            ...(process.env.FAKE_REX ? { rexCommand: process.env.FAKE_REX } : {}),
+          });
+          return result.kind === "failed" ? result.warning : undefined;
+        },
       }
     : undefined,
 );

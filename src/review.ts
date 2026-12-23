@@ -7,6 +7,7 @@ import {
   defineExtension,
   defineTask,
   defineTool,
+  NestedCallDoc,
   type ConversationId,
   type TaskId,
   type TaskOutcome,
@@ -153,6 +154,7 @@ export function reviewer(options: {
   checkoutProblem(): string | undefined;
   isRoot(id: ConversationId): boolean;
   recoveredRound(): TaskId | undefined;
+  watch?(taskId: TaskId): void;
 }) {
   const read =
     options.reader &&
@@ -280,6 +282,16 @@ export function reviewer(options: {
               const scope = reviewScope(
                 args && typeof args === "object" && "scope" in args ? args.scope : undefined,
               );
+              // A keyed member means a replay joined the old task: never open
+              // a fresh viewer for recovered or answered work.
+              const existing = await api.snapshot(NestedCallDoc, api.taskId, "review", context);
+              const fresh = existing?.taskId === undefined;
+              const round = options.recoveredRound();
+              let oldRound = false;
+              if (round !== undefined) {
+                const caller = await api.getTask(api.taskId, context);
+                oldRound = caller?.owner === round;
+              }
               const id = await api.createTask(
                 task,
                 { source: "tool", scope, caller: api.taskId },
@@ -290,6 +302,7 @@ export function reviewer(options: {
                 },
                 context,
               );
+              if (fresh && !oldRound) options.watch?.(id);
               return reviewOutput((await api.waitForTask(id, context)).state.outcome);
             },
           }),

@@ -335,9 +335,29 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   not a file allowlist. It reviews the visible working tree, not Git diffs or
   staged content automatically.
 - The terminal shows progress and folds the committed findings into one review
-  row, without a child view. Print writes final findings inline to stdout and
-  review diagnostics to stderr. An explicit print review that cannot complete
-  exits nonzero; a failed model tool does not itself fail the parent turn.
+  row, without a child view in the transcript. In an interactive Wu TUI running
+  inside Rex (`REX_BLOCK` and `REX_SERVER`), a newly created review also opens a
+  read-only `review-watch` block split below the current Wu block in the same
+  Rex tab without taking focus; other workflows keep their columns. Print,
+  read-only, inspect-only and non-Rex sessions skip it, and recovered or
+  replayed old rounds never open one. The viewer reads committed session records
+  from a private temporary copy without opening the source in SQLite — no
+  writer lock, migrations, created source files or writes to the source session
+  — and makes no credentials, model or tool calls. It streams scope,
+  model/thinking, text, thinking, confined tool calls and results, retained
+  error reasons, findings and terminal status (including live partials where
+  Durable exposes them, expanding terminal tabs and wrapping to the pane
+  width), and reconciles the final transcript at terminal. A terminal viewer process exits
+  and Rex `--keep-open` leaves the full transcript in its block. Closing the
+  block does not stop the review; Esc in Wu still stops it and the viewer shows
+  the stopped outcome. A review whose findings were committed before restart
+  settlement shows complete findings, not stopped. Owner/writer loss reports
+  unavailable/interrupted without recovering or mutating the task; missing or
+  non-review task IDs are rejected. If Rex is detected but the block launch
+  fails, Wu reports a bounded sanitized notice through the TUI without blocking
+  the review. Print writes final findings inline to stdout and review
+  diagnostics to stderr. An explicit print review that cannot complete exits
+  nonzero; a failed model tool does not itself fail the parent turn.
 - Esc stops a live reviewer and discards paused work, as elsewhere. On
   `/continue`, use committed final findings if present; otherwise settle the
   review as “Review interrupted,” including a review still waiting to start in

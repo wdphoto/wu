@@ -104,6 +104,7 @@ import {
   staticCredentialIdentity,
 } from "./route.js";
 import { providerBearerToken } from "./pi-auth.js";
+import { boundedNotice } from "./rex-watch.js";
 import {
   CommandReviewDoc,
   lostReview,
@@ -798,6 +799,8 @@ export interface OpenSessionOptions {
   expectedFile?: { dev: number; ino: number };
   /** Wu-owned home for AGENTS.md, skills and prompt templates; tests isolate it. */
   wuHome?: string;
+  /** Interactive Rex watcher launcher; absent in print, read-only and non-Rex runs. */
+  watchReview?: (taskId: TaskId) => Promise<string | undefined> | string | undefined;
   /** Wu-owned MCP configuration path; tests pass an isolated path. */
   mcpConfigPath?: string;
   mcpAuthPath?: string;
@@ -988,6 +991,39 @@ async function openSessionAttempt(
     root: () => rootConversation,
     rootId: () => rootId,
   });
+  const noticeListeners = new Set<(text: string) => void>();
+  function notifyNotice(text: string) {
+    const message = boundedNotice(text);
+    if (!message) return;
+    for (const listener of noticeListeners) {
+      try {
+        listener(message);
+      } catch {
+        // A rendering listener must never fail review work.
+      }
+    }
+  }
+  function startReviewWatch(taskId: TaskId) {
+    if (readOnly || projectState.inspectOnly || !options.watchReview) return;
+    let launched: Promise<string | undefined> | string | undefined;
+    try {
+      launched = options.watchReview(taskId);
+    } catch (error) {
+      notifyNotice(
+        `review-watch block could not open: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
+    void Promise.resolve(launched).then(
+      (warning) => {
+        if (warning) notifyNotice(warning);
+      },
+      (error) =>
+        notifyNotice(
+          `review-watch block could not open: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    );
+  }
   let recoveredReviewRound: TaskId | undefined;
   const review = reviewer({
     reader:
@@ -996,6 +1032,7 @@ async function openSessionAttempt(
         : undefined,
     isRoot: (id) => id === rootId,
     recoveredRound: () => recoveredReviewRound,
+    watch: startReviewWatch,
     checkoutProblem,
   });
   if (review.child) {
@@ -1949,6 +1986,12 @@ async function openSessionAttempt(
         },
         warning,
         notice: startupNotice,
+        subscribeNotice(listener: (text: string) => void) {
+          noticeListeners.add(listener);
+          return () => {
+            noticeListeners.delete(listener);
+          };
+        },
         get inspectOnly() {
           return projectState.inspectOnly;
         },
@@ -2107,6 +2150,7 @@ async function openSessionAttempt(
                 throw Error("Review requires an idle session. Finish or stop active work first.");
             },
           );
+          startReviewWatch(id);
           // Never hold the keyboard admission line while the reviewer runs.
           const { outcome } = (await harness.waitForTask(id, ctx)).state;
           if (outcome.result?.kind === "findings") return;
