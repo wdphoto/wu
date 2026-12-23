@@ -247,6 +247,17 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Resolve aliases to exact provider/model IDs. New defaults must not silently
   repin saved sessions. Reject unsupported thinking levels before dispatch.
   Switching providers can send retained context to the new provider.
+- The model picker lists only models whose credentials are configured for the
+  exact model within the saved model scope; a current model that is
+  unavailable, unconfigured or outside that scope stays visible as the current
+  pin so it can be replaced, without adding other out-of-scope choices or
+  provider counts. Ctrl+L lists all configured models, Option+M limits the
+  list to the current provider, Option+P lists configured providers then their
+  models, and Option+L lists all thinking levels with unsupported ones marked.
+  Shift+Tab cycles supported levels. Selecting a new model defaults thinking
+  to `low` when supported; otherwise a supported current level is kept or the
+  model default applies with a note. Exact `/model provider/modelId` remains an
+  escape hatch.
 - Local session history does not wait for Radius catalog discovery. Opening a
   session waits for discovery only when its saved or requested model,
   model-name resolution, or preferences need the Radius catalog. Use the last
@@ -268,8 +279,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   Never silently switch account, authentication or billing routes. Lock
   contention can be retried; distinguish a rejected renewal from a rotation
   that may not have been saved. A configured login is not proof of model
-  access. The model picker shows credential configuration for each exact model;
-  its display does not authorize requests. Report unavailable quota as
+  access. The model picker shows configured models with credential
+  configuration for each exact model and keeps an unavailable current pin; its
+  display does not authorize requests. Report unavailable quota as
   unavailable, not as zero or a previous provider's reading. OpenCode Go quota
   is read only from the provider's official `opencode.ai` endpoint with the
   selected model's Pi credential, never forwarded through a proxy base URL, and

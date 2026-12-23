@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readdir, writeFile } from "node:fs/promises";
+import { stripVTControlCharacters } from "node:util";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -105,6 +106,7 @@ test("a selected saved Radius pin waits for account discovery after history is v
       await expect("Model picker");
       tty.write("radius/deepseek-v4.1-flash:1214");
       await expect("filter › radius/deepseek-v4.1-flash:1214");
+      await expect("draft preserved below");
       tty.write("\r");
       await expect("Model unchanged: radius/deepseek-v4.1-flash:1214");
       tty.write("/quit\r");
@@ -210,6 +212,66 @@ test("a prompt cannot pass a model change waiting for Radius discovery", async (
     tty.write("\x15/quit\r");
     await expect(leave);
   });
+});
+
+test("a batched bare /model cannot open a picker during a pending Radius change", async (t) => {
+  const cwd = await radiusWorkspace(t);
+  const ref = `radius/${accountModel.modelId}`;
+  let output = "";
+  await runTerminal(cwd, cli, held, async (tty, expect) => {
+    tty.onData((chunk) => {
+      output += chunk;
+    });
+    await expect("luna");
+    tty.write(`/model\r/model ${ref}\r`);
+    await expect(requested);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.doesNotMatch(
+      stripVTControlCharacters(output),
+      /Model picker|Provider picker|Thinking levels/,
+    );
+    process.kill(tty.pid, "SIGUSR2");
+    await expect(`Model set: ${ref}`);
+    tty.write("/session\r");
+    await expect(`Model: ${ref}`);
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+});
+
+test("picker shortcuts wait for a pending Radius model change", async (t) => {
+  const cwd = await radiusWorkspace(t);
+  const ref = `radius/${accountModel.modelId}`;
+  await writeFile(
+    join(cwd, "models.json"),
+    JSON.stringify({
+      providers: {
+        beta: {
+          baseUrl: "http://127.0.0.1:19992/v1",
+          api: "openai-completions",
+          apiKey: "beta-key",
+          models: [{ id: "b-one" }],
+        },
+      },
+    }),
+  );
+  let output = "";
+  await runTerminal(cwd, cli, held, async (tty, expect) => {
+    tty.onData((chunk) => {
+      output += chunk;
+    });
+    await expect("luna");
+    tty.write(`/model ${ref}\r`);
+    await expect(requested);
+    tty.write("\x1b[112;3u\x1b[109;3u\x1b[108;3u");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    process.kill(tty.pid, "SIGUSR2");
+    await expect(`Model set: ${ref}`);
+    tty.write("/quit\r");
+    await expect(leave);
+  });
+  const text = stripVTControlCharacters(output);
+  assert.doesNotMatch(text, /Provider picker|Model picker|Thinking levels/);
 });
 
 test("Radius timeout reports the fallback and retains bundled models", async (t) => {

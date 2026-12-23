@@ -63,7 +63,7 @@ test("model choices describe local support without proving access or switching",
   await runTerminal(
     await workspace(t),
     cli,
-    { WU_MODEL: "openai/gpt-5-pro" },
+    { ...env, WU_MODEL: "openai/gpt-5-pro" },
     async (tty, expect) => {
       await expect("gpt-5-pro");
       tty.write("/model\r");
@@ -86,7 +86,7 @@ test("model choices describe local support without proving access or switching",
       await expect("Model set: openai/gpt-5.4");
       tty.write("/session\r");
       await expect("Model: openai/gpt-5.4");
-      await expect("Thinking: no override");
+      await expect("Thinking: low");
       tty.write("/quit\r");
       await expect(leave);
     },

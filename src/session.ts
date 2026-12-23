@@ -700,6 +700,17 @@ export function thinkingText(level: ModelThinkingLevel | null | undefined) {
 
 export function switchThinking(model: Model<Api>, previous: ModelThinkingLevel | undefined) {
   const levels = supportedThinkingLevels(model);
+  // Selecting a new model defaults to low thinking when the model supports it.
+  if (levels.includes("low")) {
+    if (previous === "low") return { thinkingLevel: "low" as const, preserved: true };
+    return {
+      thinkingLevel: "low" as const,
+      preserved: false,
+      ...(previous !== undefined
+        ? { resetReason: `Thinking ${previous} reset to low for the newly selected model.` }
+        : {}),
+    };
+  }
   const fallback = defaultThinking(model);
   if (previous !== undefined && levels.includes(previous))
     return { thinkingLevel: previous, preserved: true };

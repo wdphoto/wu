@@ -7,6 +7,11 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ## [Unreleased]
 
+### Added
+
+- Model picker shortcuts: Option+P lists configured providers then their models, Option+M lists models of the current provider only, and Option+L opens the full thinking-level list with unsupported levels marked; Ctrl+L keeps the combined list of every configured model in the saved model scope and Shift+Tab still cycles supported levels. Picker lists hide models whose credentials are not configured, while a current pin stays visible even when unavailable, unconfigured or outside the saved scope (without adding other out-of-scope choices or provider counts), and exact `/model provider/modelId` remains an escape hatch.
+- Selecting a new model defaults thinking to `low` when the model supports it; otherwise a supported level is kept or the model default applies with a note.
+
 ## [0.0.43] - 2026-12-22
 
 ### Added

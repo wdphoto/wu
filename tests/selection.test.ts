@@ -65,7 +65,7 @@ test("shared resolver accepts qualified IDs with slash/colon and rejects ambiguo
   assert.throws(() => resolveModel(models, " "), /empty/);
 });
 
-test("Q4 same ref is a no-op and unsupported levels reset without clamping upward", async (t) => {
+test("Q4 same ref is a no-op and a new model defaults thinking to low when supported", async (t) => {
   const dir = await workspace(t);
   const runtime = await openProviders({ agentDir: dir, env });
   const file = join(dir, "model.sqlite");
@@ -84,21 +84,22 @@ test("Q4 same ref is a no-op and unsupported levels reset without clamping upwar
     assert.equal((await session.settings()).thinkingLevel, "high");
 
     const luna = await session.setModel({ provider: "openai", modelId: "gpt-6-luna" });
-    assert.equal(luna.preserved, true);
-    assert.equal(luna.thinkingLevel, "high");
-    assert.equal((await session.settings()).thinkingLevel, "high");
+    assert.equal(luna.preserved, false);
+    assert.equal(luna.thinkingLevel, "low");
+    assert.match(luna.resetReason ?? "", /high reset to low/);
+    assert.equal((await session.settings()).thinkingLevel, "low");
 
     const gpt41 = await session.setModel({ provider: "openai", modelId: "gpt-4.1" });
     assert.equal(gpt41.thinkingLevel, null);
-    assert.match(gpt41.resetReason ?? "", /high is not supported by openai\/gpt-4\.1.*no override/);
+    assert.match(gpt41.resetReason ?? "", /low is not supported by openai\/gpt-4\.1.*no override/);
     assert.equal((await session.settings()).thinkingLevel, undefined);
 
     await session.thinking("off");
     assert.equal((await session.settings()).thinkingLevel, "off");
     assert.equal((await session.thinking()).thinkingLevel, "off");
     const back = await session.setModel({ provider: "openai", modelId: "gpt-6-luna" });
-    assert.equal(back.preserved, true);
-    assert.equal(back.thinkingLevel, "off");
+    assert.equal(back.preserved, false);
+    assert.equal(back.thinkingLevel, "low");
 
     await session.setModel({ provider: "openai", modelId: "gpt-5.4" });
     await session.thinking("low");
@@ -141,7 +142,8 @@ test("Q3 startup override saves model and thinking together and validates before
   });
   try {
     assert.deepEqual((await session.settings()).ref, { provider: "openai", modelId: "gpt-6-luna" });
-    assert.equal((await session.settings()).thinkingLevel, "high");
+    assert.equal((await session.settings()).thinkingLevel, "low");
+    assert.match(session.notice ?? "", /high reset to low/);
   } finally {
     await session.close();
   }
@@ -153,7 +155,7 @@ test("Q3 startup override saves model and thinking together and validates before
     const settings = await session.settings();
     assert.deepEqual(settings.ref, { provider: "openai", modelId: "gpt-4.1" });
     assert.equal(settings.thinkingLevel, undefined);
-    assert.match(session.notice ?? "", /high is not supported/);
+    assert.match(session.notice ?? "", /low is not supported/);
   } finally {
     await session.close();
   }

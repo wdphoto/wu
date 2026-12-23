@@ -22,7 +22,7 @@ import {
 } from "@earendil-works/pi-tui";
 import manifest from "../package.json" with { type: "json" };
 import { mayResolveRadius, modelRefText, refOf, resolveModel, shortName } from "./names.js";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { supportedThinkingLevels } from "./thinking.js";
 import type { MatchPlanLogins } from "./pi-auth.js";
 import type { AuthInfo, ModelRef } from "./providers.js";
@@ -51,11 +51,12 @@ import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
 import { userShell } from "./user-shell.js";
 import { commandName } from "./commands.js";
+import { thinkingLevels } from "./preferences.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact [instructions] · /review SCOPE · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact [instructions] · /review SCOPE · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
 const hotkeys =
-  "Enter steer · Alt+Enter follow-up · Alt+Up edit queued prompts · Ctrl+L model picker · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
+  "Enter steer · Alt+Enter follow-up · Alt+Up edit queued prompts · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
 export type AuthDescribe = (ref?: ModelRef) => AuthInfo | Promise<AuthInfo>;
 const defaultAuth: AuthDescribe = () => ({ route: "custom", configured: false });
@@ -567,85 +568,79 @@ async function edit(
       hasQueuedWrite(view.docs["pi.inbox"])
     );
   }
+  type PickerKind = "model" | "provider" | "thinking";
   interface PickerEntry {
+    kind: PickerKind;
     key: string;
     provider: string;
     modelId: string;
     model?: Model<Api>;
     current: boolean;
     unavailable?: boolean;
+    disabled?: boolean;
+    scopeExcluded?: boolean;
+    authMeta?: string;
+    level?: ModelThinkingLevel;
   }
-  let picker:
-    | { query: string; all: PickerEntry[]; entries: PickerEntry[]; index: number }
-    | undefined;
+  interface PickerState {
+    kind: PickerKind;
+    provider?: string;
+    currentOnly?: boolean;
+    query: string;
+    all: PickerEntry[];
+    entries: PickerEntry[];
+    index: number;
+    loading: boolean;
+    generation: number;
+  }
+  let picker: PickerState | undefined;
   let pickerNotice = "";
   let pickerRowVisible = false;
-  const pickerAuthMeta = new Map<string, string>();
-  const pickerAuthPending = new Set<string>();
-  let pickerVisibleEntries: PickerEntry[] = [];
-
-  function loadPickerMeta() {
-    if (!picker) return;
-    for (const { key, provider, modelId, unavailable } of pickerVisibleEntries) {
-      if (unavailable) continue;
-      // Models under the same provider can have different auth requirements.
-      if (pickerAuthMeta.has(key) || pickerAuthPending.has(key)) continue;
-      pickerAuthPending.add(key);
-      void (async () => {
-        try {
-          const auth = await authInfo({ provider, modelId });
-          pickerAuthMeta.set(
-            key,
-            auth.configured
-              ? `${auth.route} · configured`
-              : auth.route === "not configured"
-                ? "not configured"
-                : `${auth.route} · not configured`,
-          );
-        } catch {
-          /* Leave meta blank if auth status cannot be described. */
-        } finally {
-          pickerAuthPending.delete(key);
-          if (picker && !stopped) render();
-        }
-      })();
-    }
-  }
+  let pickerRowBlocked = "";
 
   function currentRef() {
     const raw = view.docs["pi.agent"] as AgentState | undefined;
     return raw?.model;
   }
 
-  function pickerCatalog(current: ModelRef | undefined, includeRadius: boolean) {
-    const entries: PickerEntry[] = [];
-    if (current && !models.getModel(current.provider, current.modelId)) {
-      entries.push({
-        key: modelRefText(current),
-        provider: current.provider,
-        modelId: current.modelId,
-        current: true,
-        unavailable: true,
-      });
+  function pickerTitle(state: PickerState) {
+    if (state.kind === "provider") return "Provider picker";
+    if (state.kind === "thinking") return "Thinking levels";
+    return state.provider ? `Model picker · ${state.provider}` : "Model picker";
+  }
+
+  function pickerEmptyText(state: PickerState) {
+    if (state.kind === "provider") return "No matching providers";
+    if (state.kind === "thinking") return "No matching thinking levels";
+    return "No matching models";
+  }
+
+  function pickerSearchHint(state: PickerState) {
+    if (state.kind === "provider") return "type provider…";
+    if (state.kind === "thinking") return "type level…";
+    return "type provider, id or alias…";
+  }
+
+  function pickerLoadingText(state: PickerState) {
+    return state.kind === "thinking" ? "Loading thinking levels…" : "Checking configured models…";
+  }
+
+  function pickerFilterMatch(entry: PickerEntry, query: string) {
+    if (entry.kind === "model") {
+      return (
+        entry.key.toLowerCase().includes(query) ||
+        entry.modelId.toLowerCase().includes(query) ||
+        shortName(entry.modelId).toLowerCase().includes(query) ||
+        (entry.model ? entry.model.name.toLowerCase().includes(query) : false)
+      );
     }
-    const scope = session.modelScope;
-    const allowed = scope.length ? new Set(scope.map(modelRefText)) : undefined;
-    for (const model of models.getModels()) {
-      if (!includeRadius && model.provider === "radius") continue;
-      const key = modelRefText({ provider: model.provider, modelId: model.id });
-      if (allowed && !allowed.has(key)) continue;
-      entries.push({
-        key,
-        provider: model.provider,
-        modelId: model.id,
-        model,
-        current:
-          current !== undefined &&
-          current.provider === model.provider &&
-          current.modelId === model.id,
-      });
+    if (entry.kind === "provider") {
+      return (
+        entry.provider.toLowerCase().includes(query) ||
+        (entry.authMeta ?? "").toLowerCase().includes(query)
+      );
     }
-    return entries;
+    return (entry.level ?? entry.key).toLowerCase().includes(query);
   }
 
   function filterPicker(keepKey?: string) {
@@ -653,15 +648,12 @@ async function edit(
     pickerRowVisible = false;
     const query = picker.query.trim().toLowerCase();
     picker.entries = query
-      ? picker.all.filter((entry) => {
-          if (entry.key.toLowerCase().includes(query)) return true;
-          if (entry.modelId.toLowerCase().includes(query)) return true;
-          if (shortName(entry.modelId).toLowerCase().includes(query)) return true;
-          return entry.model ? entry.model.name.toLowerCase().includes(query) : false;
-        })
+      ? picker.all.filter((entry) => pickerFilterMatch(entry, query))
       : picker.all;
-    const currentIndex = picker.entries.findIndex((entry) => entry.current);
-    const availableIndex = picker.entries.findIndex((entry) => !entry.unavailable);
+    const currentIndex = picker.entries.findIndex((entry) => entry.current && !entry.disabled);
+    const availableIndex = picker.entries.findIndex(
+      (entry) => !entry.unavailable && !entry.disabled,
+    );
     const keptIndex = keepKey ? picker.entries.findIndex((entry) => entry.key === keepKey) : -1;
     picker.index =
       keptIndex >= 0
@@ -671,39 +663,6 @@ async function edit(
           : Math.max(0, availableIndex);
     pickerNotice = "";
     render();
-  }
-
-  function openPicker() {
-    editor.dismissMenu();
-    const scope = session.modelScope;
-    const refresh =
-      !scope.length || scope.some(({ provider }) => provider === "radius")
-        ? options.refreshRadius?.()
-        : undefined;
-    // Do not offer bundled Radius routes that the account catalog may remove.
-    // Keep local rows usable while discovery runs, then keep query and highlight.
-    const all = pickerCatalog(currentRef(), !refresh);
-    const opened = { query: "", all, entries: all, index: 0 };
-    picker = opened;
-    const currentIndex = all.findIndex((entry) => entry.current);
-    const availableIndex = all.findIndex((entry) => !entry.unavailable);
-    picker.index = currentIndex >= 0 ? currentIndex : Math.max(0, availableIndex);
-    pickerNotice = "";
-    pickerRowVisible = false;
-    render();
-    void refresh?.then(
-      () => {
-        if (stopped || picker !== opened) return;
-        const key = opened.entries[opened.index]?.key;
-        opened.all = pickerCatalog(currentRef(), true);
-        filterPicker(key);
-      },
-      (error) => {
-        if (stopped || picker !== opened) return;
-        pickerNotice = String(error);
-        render();
-      },
-    );
   }
 
   function closePicker() {
@@ -720,7 +679,8 @@ async function edit(
       const next = index + delta;
       if (next < 0 || next >= picker.entries.length) break;
       index = next;
-      if (!picker.entries[index]?.unavailable) {
+      const entry = picker.entries[index];
+      if (entry && !entry.unavailable && !entry.disabled) {
         picker.index = index;
         pickerNotice = "";
         pickerRowVisible = false;
@@ -730,7 +690,237 @@ async function edit(
     }
   }
 
+  function pickerCandidates(current: ModelRef | undefined, includeRadius: boolean) {
+    const entries: PickerEntry[] = [];
+    const scope = session.modelScope;
+    const allowed = scope.length ? new Set(scope.map(modelRefText)) : undefined;
+    const currentKey = current ? modelRefText(current) : undefined;
+    if (current && !models.getModel(current.provider, current.modelId)) {
+      entries.push({
+        kind: "model",
+        key: modelRefText(current),
+        provider: current.provider,
+        modelId: current.modelId,
+        current: true,
+        unavailable: true,
+      });
+    }
+    for (const model of models.getModels()) {
+      if (!includeRadius && model.provider === "radius") continue;
+      const key = modelRefText({ provider: model.provider, modelId: model.id });
+      const isCurrent = currentKey === key;
+      // Keep the current model visible even outside the preference scope so an
+      // unconfigured pin can be inspected and replaced.
+      if (allowed && !allowed.has(key) && !isCurrent) continue;
+      entries.push({
+        kind: "model",
+        key,
+        provider: model.provider,
+        modelId: model.id,
+        model,
+        current: isCurrent,
+        ...(isCurrent && allowed && !allowed.has(key) ? { scopeExcluded: true } : {}),
+      });
+    }
+    return entries;
+  }
+
+  async function configuredCatalog(candidates: PickerEntry[], active: () => boolean = () => true) {
+    const order = new Map(candidates.map((entry, index) => [entry.key, index]));
+    const entries: PickerEntry[] = [];
+    const providers = new Map<string, { route: string; count: number }>();
+    for (const entry of candidates) {
+      if (!active()) return undefined;
+      if (entry.unavailable) {
+        entries.push(entry);
+        continue;
+      }
+      let auth: AuthInfo;
+      try {
+        auth = await authInfo({ provider: entry.provider, modelId: entry.modelId });
+      } catch {
+        auth = { route: "not configured", configured: false };
+      }
+      if (!active()) return undefined;
+      // Only models whose credentials are configured are offered. The current
+      // model stays visible so an unavailable or unconfigured pin can be
+      // inspected and replaced, even outside the preference scope.
+      if (!auth.configured && !entry.current) continue;
+      const authMeta = auth.configured
+        ? `${auth.route} · configured`
+        : auth.route === "not configured"
+          ? "not configured"
+          : `${auth.route} · not configured`;
+      entries.push({ ...entry, authMeta });
+      // Provider rows count only configured, in-scope models; the current pin
+      // exception never creates or inflates a provider entry.
+      if (auth.configured && !entry.scopeExcluded) {
+        const previous = providers.get(entry.provider);
+        providers.set(entry.provider, {
+          route: previous?.route ?? auth.route,
+          count: (previous?.count ?? 0) + 1,
+        });
+      }
+    }
+    entries.sort((left, right) => (order.get(left.key) ?? 0) - (order.get(right.key) ?? 0));
+    return { entries, providers };
+  }
+
+  function providerRows(
+    catalog: Map<string, { route: string; count: number }>,
+    current: ModelRef | undefined,
+  ): PickerEntry[] {
+    return [...catalog.entries()]
+      .map(([provider, info]) => ({
+        kind: "provider" as const,
+        key: provider,
+        provider,
+        modelId: "",
+        current: current?.provider === provider,
+        authMeta: [
+          current?.provider === provider ? "current" : "",
+          info.route,
+          `${info.count} model${info.count === 1 ? "" : "s"}`,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      }))
+      .sort((left, right) => left.provider.localeCompare(right.provider));
+  }
+
+  async function loadModelCatalog(
+    state: PickerState,
+    current: ModelRef | undefined,
+    includeRadius: boolean,
+  ) {
+    const generation = ++state.generation;
+    const candidates = pickerCandidates(current, includeRadius).filter(
+      (entry) => state.provider === undefined || entry.provider === state.provider,
+    );
+    const catalog = await configuredCatalog(
+      candidates,
+      () => !stopped && picker === state && state.generation === generation,
+    );
+    if (!catalog || stopped || picker !== state || state.generation !== generation) return;
+    const keepKey = state.entries[state.index]?.key;
+    state.all = catalog.entries;
+    state.loading = false;
+    filterPicker(keepKey);
+  }
+
+  async function loadProviderCatalog(
+    state: PickerState,
+    current: ModelRef | undefined,
+    includeRadius: boolean,
+  ) {
+    const generation = ++state.generation;
+    const catalog = await configuredCatalog(
+      pickerCandidates(current, includeRadius),
+      () => !stopped && picker === state && state.generation === generation,
+    );
+    if (!catalog || stopped || picker !== state || state.generation !== generation) return;
+    const keepKey = state.entries[state.index]?.key;
+    state.all = providerRows(catalog.providers, current);
+    state.loading = false;
+    filterPicker(keepKey);
+  }
+
+  function openPicker(kind: PickerKind = "model", provider?: string, currentOnly = false) {
+    if (pendingModel) return;
+    editor.dismissMenu();
+    pickerNotice = "";
+    pickerRowVisible = false;
+    const state: PickerState = {
+      kind,
+      ...(provider === undefined ? {} : { provider }),
+      ...(currentOnly ? { currentOnly: true } : {}),
+      query: "",
+      all: [],
+      entries: [],
+      index: 0,
+      loading: true,
+      generation: 0,
+    };
+    picker = state;
+    render();
+    void (async () => {
+      // Read model and thinking in session order so a picker cannot overtake a
+      // pending model change or snapshot an old pin.
+      let settings: Awaited<ReturnType<typeof session.settings>>;
+      try {
+        settings = await session.settings();
+      } catch (error) {
+        if (stopped || picker !== state) return;
+        state.loading = false;
+        pickerNotice = String(error);
+        render();
+        return;
+      }
+      if (stopped || picker !== state) return;
+      if (pendingModel) {
+        closePicker();
+        return;
+      }
+      const current = settings.ref;
+      if (kind === "model" && state.currentOnly) state.provider = current?.provider;
+      if (kind === "thinking") {
+        state.all = thinkingLevels.map((level) => ({
+          kind: "thinking" as const,
+          key: level,
+          provider: current?.provider ?? "",
+          modelId: current?.modelId ?? "",
+          level,
+          current: level === settings.thinkingLevel,
+          disabled: !settings.levels.includes(level),
+          authMeta:
+            level === settings.thinkingLevel
+              ? settings.levels.includes(level)
+                ? "current"
+                : "current · unsupported"
+              : settings.levels.includes(level)
+                ? "supported"
+                : "unsupported",
+        }));
+        state.entries = state.all;
+        state.loading = false;
+        const currentIndex = state.entries.findIndex((entry) => entry.current && !entry.disabled);
+        const availableIndex = state.entries.findIndex((entry) => !entry.disabled);
+        state.index = currentIndex >= 0 ? currentIndex : Math.max(0, availableIndex);
+        filterPicker();
+        return;
+      }
+      const scope = session.modelScope;
+      const radiusAllowed =
+        kind === "provider" || state.provider === undefined
+          ? !scope.length || scope.some(({ provider: id }) => id === "radius")
+          : state.provider === "radius";
+      const refresh = radiusAllowed ? options.refreshRadius?.() : undefined;
+      const load = (includeRadius: boolean) =>
+        kind === "provider"
+          ? loadProviderCatalog(state, current, includeRadius)
+          : loadModelCatalog(state, current, includeRadius);
+      void load(!refresh);
+      if (refresh) {
+        void refresh.then(
+          () => {
+            if (stopped || picker !== state) return;
+            void load(true);
+          },
+          (error) => {
+            if (stopped || picker !== state) return;
+            state.loading = false;
+            pickerNotice = String(error);
+            render();
+          },
+        );
+      }
+    })();
+  }
+
   async function modelSetNote(selected: Model<Api>) {
+    // A model change invalidates any picker pane opened before it (for
+    // example by a batched /model command): never leave a stale highlight.
+    if (picker) closePicker();
     const result = await session.setModel(refOf(selected));
     const auth = await authInfo(result.ref);
     if (result.unchanged) {
@@ -759,38 +949,89 @@ async function edit(
   }
 
   function commitPicker() {
+    if (pendingModel) {
+      closePicker();
+      return;
+    }
     if (!pickerRowVisible) {
-      pickerNotice = "Resize terminal to see the selected model";
+      // Width-derived blocks stay tied to layout and clear when the row
+      // becomes selectable again; only unrelated layout blocks need a notice.
+      if (!pickerRowBlocked) pickerNotice = "Resize terminal to see the selected entry";
       render();
       return;
     }
     const entry = picker?.entries[picker.index];
     if (!entry) {
-      pickerNotice = "No matching models";
+      pickerNotice = picker ? pickerEmptyText(picker) : "";
       render();
       return;
     }
-    if (entry.unavailable || !entry.model) {
+    if (entry.disabled) {
+      pickerNotice =
+        entry.kind === "thinking"
+          ? "This thinking level is not supported by the current model"
+          : "Unavailable · choose another entry";
+      render();
+      return;
+    }
+    if (entry.unavailable || (entry.kind === "model" && !entry.model)) {
       pickerNotice = "Saved model unavailable · choose an available model";
       render();
       return;
     }
+    if (entry.kind === "provider") {
+      openPicker("model", entry.provider);
+      return;
+    }
+    if (entry.kind === "thinking" && entry.level) {
+      const level = entry.level;
+      closePicker();
+      selecting++;
+      run(async () => {
+        try {
+          const result = await session.thinking(level);
+          if ("unsupported" in result && result.unsupported)
+            note =
+              "Unsupported level: " + level + ". Thinking options: " + result.levels.join(" · ");
+          else statusNote("Thinking set: " + thinkingText(result.thinkingLevel));
+        } finally {
+          selecting--;
+        }
+      });
+      return;
+    }
     const selected = entry.model;
+    if (!selected) {
+      pickerNotice = picker ? pickerEmptyText(picker) : "";
+      render();
+      return;
+    }
     closePicker();
+    selecting++;
     run(async () => {
-      note = await modelSetNote(selected);
+      try {
+        note = await modelSetNote(selected);
+      } finally {
+        selecting--;
+      }
     });
   }
 
   function pickerMetaFor(entry: PickerEntry) {
     if (entry.unavailable) return "not in catalog";
-    return pickerAuthMeta.get(entry.key) ?? "";
+    return entry.authMeta ?? "";
   }
 
   function pickerRowMeta(entry: PickerEntry) {
     const parts: string[] = [];
-    if (session.preferenceDefault && modelRefText(session.preferenceDefault) === entry.key)
-      parts.push("default");
+    if (entry.kind === "model") {
+      if (entry.current) {
+        parts.push("current");
+        if (entry.scopeExcluded) parts.push("outside scope");
+      }
+      if (session.preferenceDefault && modelRefText(session.preferenceDefault) === entry.key)
+        parts.push("default");
+    }
     const auth = pickerMetaFor(entry);
     if (auth) parts.push(auth);
     return parts.join(" · ");
@@ -803,26 +1044,67 @@ async function edit(
     return truncateToWidth(left, width);
   }
 
+  function labelHasText(shown: string) {
+    // truncateToWidth wraps its dots in ANSI resets; ignore those too.
+    return clean(shown).replace(/[.…\s]+/g, "").length > 0;
+  }
+
+  function pickerRowParts(entry: PickerEntry, width: number) {
+    const label = entry.unavailable
+      ? `${entry.key} · unavailable · saved pin`
+      : entry.kind === "thinking"
+        ? (entry.level ?? entry.key)
+        : entry.kind === "provider"
+          ? entry.provider
+          : entry.key;
+    const cleanLabel = clean(label);
+    const metaText = clean(pickerRowMeta(entry));
+    const inner = Math.max(1, width - 2);
+    const fullLabelWidth = visibleWidth(cleanLabel);
+    const keyRoom = metaText ? inner - 2 - visibleWidth(metaText) - 2 : inner - 2;
+    let shownKey = truncateToWidth(cleanLabel, Math.max(0, keyRoom));
+    let shownMeta = metaText;
+    // Keep the complete identity when it fits: drop metadata rather than
+    // truncate the label, and never let truncation dots hide it entirely.
+    const labelOnlyRoom = Math.max(0, inner - 2);
+    if (
+      metaText &&
+      ((fullLabelWidth > keyRoom && fullLabelWidth <= labelOnlyRoom) || !labelHasText(shownKey))
+    ) {
+      shownMeta = "";
+      shownKey = truncateToWidth(cleanLabel, labelOnlyRoom);
+    }
+    return { inner, shownKey, shownMeta, labelVisible: labelHasText(shownKey) };
+  }
+
+  function pickerRowsCollide(left: PickerEntry, right: PickerEntry, width: number) {
+    if (left.key === right.key) return false;
+    const leftParts = pickerRowParts(left, width);
+    const rightParts = pickerRowParts(right, width);
+    // Compare visible text, ignoring ANSI resets around truncation dots.
+    return (
+      clean(leftParts.shownKey) === clean(rightParts.shownKey) &&
+      clean(leftParts.shownMeta) === clean(rightParts.shownMeta)
+    );
+  }
+
   function pickerRow(
     entry: PickerEntry,
     selected: boolean,
     width: number,
     pal = pickerPalette(colors),
   ) {
-    const keyText = entry.unavailable ? `${entry.key} · unavailable · saved pin` : entry.key;
-    const metaText = clean(pickerRowMeta(entry));
-    const inner = Math.max(1, width - 2);
+    const { inner, shownKey, shownMeta } = pickerRowParts(entry, width);
     const mark = selected ? "› " : "  ";
     const canvas = pickerCanvas(width, selected ? pal.selectedBg : pal.panelBg);
     canvas.add(" ");
     canvas.add(mark, pal.accent, selected);
-    const keyColor = entry.unavailable ? pal.error : selected ? pal.selectedText : pal.tag;
-    const keyRoom = metaText ? inner - 2 - visibleWidth(metaText) - 2 : inner - 2;
-    const shownKey = truncateToWidth(clean(keyText), Math.max(0, keyRoom));
+    const keyColor =
+      entry.unavailable || entry.disabled ? pal.error : selected ? pal.selectedText : pal.tag;
     canvas.add(shownKey, keyColor, selected);
-    if (metaText && visibleWidth(shownKey) + 2 + visibleWidth(metaText) <= inner - 2) {
-      canvas.pad(inner - 2 - visibleWidth(shownKey) - visibleWidth(metaText));
-      canvas.add(metaText, selected ? pal.selectedText : pal.muted, false, !selected);
+    if (shownMeta && visibleWidth(shownKey) + 2 + visibleWidth(shownMeta) <= inner - 2) {
+      canvas.pad(inner - 2 - visibleWidth(shownKey) - visibleWidth(shownMeta));
+      canvas.add(shownMeta, selected ? pal.selectedText : pal.muted, false, !selected);
     }
     canvas.add(" ");
     return canvas.finish();
@@ -832,17 +1114,34 @@ async function edit(
     const pal = pickerPalette(colors);
     if (!picker || available < 1) {
       pickerRowVisible = false;
-      pickerVisibleEntries = [];
       return [];
     }
     const state = picker;
+    const title = pickerTitle(state);
     const paused = session.recovery ? " · paused: inspection only" : "";
     const highlighted = state.entries[state.index];
-    let footer = pickerNotice;
+    pickerRowBlocked = "";
+    if (highlighted && !state.loading) {
+      const parts = pickerRowParts(highlighted, width);
+      if (!parts.labelVisible) pickerRowBlocked = "Resize terminal to see the selected entry";
+      else if (state.entries.some((entry) => pickerRowsCollide(highlighted, entry, width)))
+        pickerRowBlocked = "Indistinguishable rows at this width · widen or filter";
+    }
+    let footer = pickerNotice || pickerRowBlocked;
     if (!footer) {
-      if (!highlighted) footer = "No matching models";
+      if (state.loading) footer = pickerLoadingText(state);
+      else if (!highlighted) footer = pickerEmptyText(state);
       else if (highlighted.unavailable)
         footer = "Saved model unavailable · choose an available model";
+      else if (highlighted.disabled)
+        footer =
+          highlighted.kind === "thinking"
+            ? "Unsupported level for this model · choose a supported level · draft preserved below"
+            : "Unavailable · draft preserved below";
+      else if (highlighted.kind === "provider")
+        footer = `Provider ${highlighted.provider} · choose to list its models · draft preserved below`;
+      else if (highlighted.kind === "thinking")
+        footer = `Thinking ${highlighted.level} · ${highlighted.current ? "current" : "select to set"} · draft preserved below`;
       else {
         const levels = highlighted.model ? supportedThinkingLevels(highlighted.model) : [];
         const thinking = `thinking: ${levels.length ? levels.join(" · ") : "none"}`;
@@ -851,19 +1150,19 @@ async function edit(
         footer = visibleWidth(full) <= width - 2 ? full : `${thinking} · draft preserved below`;
       }
     }
+    const loadingText = state.loading ? "loading…" : `${state.entries.length} matches`;
     if (available === 1) {
       pickerRowVisible = false;
-      pickerVisibleEntries = [];
       const status = pickerNotice
         ? pickerNotice
-        : `Model picker · filter › ${state.query} · ${state.entries.length} matches`;
+        : `${title} · filter › ${state.query} · ${loadingText}`;
       return [truncateToWidth(clean(status), width)];
     }
     const headerLine = (background: string) => {
       const canvas = pickerCanvas(width, background);
       canvas.add(" ");
-      canvas.add("Model picker", pal.accent, true);
-      canvas.add(` · ${state.entries.length} matches`, pal.text);
+      canvas.add(title, pal.accent, true);
+      canvas.add(state.loading ? "" : ` · ${state.entries.length} matches`, pal.text);
       if (paused) canvas.add(paused, pal.dim, false, true);
       const remaining = width - 2 - canvas.used;
       for (const hint of ["Esc close · ↑↓ move · Enter select", "Esc close · ↑↓ · Enter"]) {
@@ -880,7 +1179,7 @@ async function edit(
       const canvas = pickerCanvas(width, background);
       canvas.add(" ");
       if (state.query) canvas.add(`filter › ${state.query}`, pal.text);
-      else canvas.add("filter › type provider, id or alias…", pal.muted);
+      else canvas.add(`filter › ${pickerSearchHint(state)}`, pal.muted);
       canvas.add(" ");
       return canvas.finish();
     };
@@ -899,12 +1198,11 @@ async function edit(
       });
     if (available === 2) {
       pickerRowVisible = false;
-      pickerVisibleEntries = [];
       const canvas = pickerCanvas(width, pal.panelBg);
       canvas.add(" ");
       const content =
         pickerNotice ||
-        (state.query ? `filter › ${state.query}` : "filter › type provider, id or alias…");
+        (state.query ? `filter › ${state.query}` : `filter › ${pickerSearchHint(state)}`);
       canvas.add(truncateToWidth(clean(content), Math.max(0, width - 2)), pal.text);
       canvas.add(" ");
       return [headerLine(pal.panelBg), canvas.finish()];
@@ -921,8 +1219,7 @@ async function edit(
       );
     }
     const visibleEntries = state.entries.slice(start, start + rowsAvailable);
-    pickerVisibleEntries = visibleEntries;
-    loadPickerMeta();
+    const emptyText = state.loading ? pickerLoadingText(state) : pickerEmptyText(state);
     const rows = visibleEntries.length
       ? visibleEntries.map((entry, offset) =>
           pickerRow(entry, start + offset === state.index, width, pal),
@@ -931,12 +1228,14 @@ async function edit(
           (() => {
             const canvas = pickerCanvas(width, pal.panelBg);
             canvas.add(" ");
-            canvas.add("No matching models", pal.muted);
+            canvas.add(emptyText, pal.muted);
             canvas.add(" ");
             return canvas.finish();
           })(),
         ];
-    pickerRowVisible = Boolean(highlighted && visibleEntries.includes(highlighted));
+    pickerRowVisible = Boolean(
+      highlighted && visibleEntries.includes(highlighted) && !pickerRowBlocked,
+    );
     if (cells) {
       return [
         borderLine(pal.panelBg),
@@ -958,12 +1257,14 @@ async function edit(
       return [headerLine(pal.panelBg), truncateToWidth(searchLine(pal.searchBg), width), selected];
     }
     const header = pickerColumns(
-      accent("Model picker") + ` · ${state.entries.length} matches` + (paused ? dim(paused) : ""),
+      accent(title) +
+        (state.loading ? "" : ` · ${state.entries.length} matches`) +
+        (paused ? dim(paused) : ""),
       dim("Esc close · ↑↓ move · Enter select"),
       width,
     );
     const search = truncateToWidth(
-      "filter › " + (state.query || dim("type provider, id or alias…")),
+      `filter › ${state.query || dim(pickerSearchHint(state))}`,
       width,
     );
     const withBorders = available >= 6;
@@ -981,6 +1282,13 @@ async function edit(
 
   function pickerKey(data: string) {
     if (!picker) return;
+    if (pendingModel) {
+      closePicker();
+      return;
+    }
+    if (matchesKey(data, "alt+p")) return openPicker("provider");
+    if (matchesKey(data, "alt+m")) return openPicker("model", undefined, true);
+    if (matchesKey(data, "alt+l")) return openPicker("thinking");
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+l")) return closePicker();
     if (matchesKey(data, "enter")) return commitPicker();
     if (matchesKey(data, "up")) return movePicker(-1);
@@ -1005,18 +1313,23 @@ async function edit(
   }
 
   function cycleThinking() {
+    selecting++;
     run(async () => {
-      const result = await session.cycleThinking();
-      const modelText = modelRefText(result.ref);
-      if (result.levels.length === 0) {
-        statusNote(`Thinking options: none · no cycle · ${modelText}`);
-        return;
+      try {
+        const result = await session.cycleThinking();
+        const modelText = modelRefText(result.ref);
+        if (result.levels.length === 0) {
+          statusNote(`Thinking options: none · no cycle · ${modelText}`);
+          return;
+        }
+        if (result.levels.length === 1) {
+          statusNote(`Thinking options: ${result.levels[0]} · only one level · ${modelText}`);
+          return;
+        }
+        statusNote(`Thinking set: ${result.thinkingLevel} · ${modelText}`);
+      } finally {
+        selecting--;
       }
-      if (result.levels.length === 1) {
-        statusNote(`Thinking options: ${result.levels[0]} · only one level · ${modelText}`);
-        return;
-      }
-      statusNote(`Thinking set: ${result.thinkingLevel} · ${modelText}`);
     });
   }
   function pageTool(index: number) {
@@ -1347,6 +1660,9 @@ async function edit(
   let explicitShell = "";
   let dequeuing = false;
   let pendingModel: PromiseWithResolvers<boolean> | undefined;
+  // A model/thinking selection is in flight (deferred run() or Radius wait).
+  // Picker shortcuts must not overtake it or snapshot the old pin.
+  let selecting = 0;
   function dequeue() {
     if (dequeuing) return;
     dequeuing = true;
@@ -1463,18 +1779,33 @@ async function edit(
         // resolves, a following prompt must not go to the previous model.
         const cancelled = Promise.withResolvers<boolean>();
         pendingModel = cancelled;
+        selecting++;
         return run(async () => {
           try {
-            if (!(await Promise.race([refresh.then(() => true), cancelled.promise])) || stopped)
-              return;
+            try {
+              if (!(await Promise.race([refresh.then(() => true), cancelled.promise])) || stopped)
+                return;
+            } finally {
+              pendingModel = undefined;
+            }
+            await command(cmd, text);
           } finally {
-            pendingModel = undefined;
+            selecting--;
           }
-          await command(cmd, text);
         });
       }
     }
-    if (cmd) return run(() => command(cmd, text));
+    if (cmd) {
+      const selectionCommand = cmd === "/model" || cmd === "/thinking";
+      if (selectionCommand) selecting++;
+      return run(async () => {
+        try {
+          await command(cmd, text);
+        } finally {
+          if (selectionCommand) selecting--;
+        }
+      });
+    }
     note = "";
     clearStatus();
     // Reserve the context synchronously so rapid Enter cannot attach it twice.
@@ -1541,6 +1872,9 @@ async function edit(
         matchesKey(data, "ctrl+x") ||
         matchesKey(data, "ctrl+g") ||
         matchesKey(data, "shift+tab") ||
+        matchesKey(data, "alt+p") ||
+        matchesKey(data, "alt+m") ||
+        matchesKey(data, "alt+l") ||
         matchesKey(data, "alt+enter") ||
         matchesKey(data, "alt+up") ||
         matchesKey(data, "enter"))
@@ -1566,7 +1900,12 @@ async function edit(
     }
     if (
       shell &&
-      (matchesKey(data, "ctrl+l") || matchesKey(data, "ctrl+g") || matchesKey(data, "shift+tab"))
+      (matchesKey(data, "ctrl+l") ||
+        matchesKey(data, "ctrl+g") ||
+        matchesKey(data, "shift+tab") ||
+        matchesKey(data, "alt+p") ||
+        matchesKey(data, "alt+m") ||
+        matchesKey(data, "alt+l"))
     )
       return { consume: true };
     if (matchesKey(data, "ctrl+o") && shellOutput.toggle()) {
@@ -1574,7 +1913,8 @@ async function edit(
       return { consume: true };
     }
     if (picker) {
-      if (matchesKey(data, "ctrl+c")) closePicker();
+      if (pendingModel) closePicker();
+      else if (matchesKey(data, "ctrl+c")) closePicker();
       else {
         pickerKey(data);
         return { consume: true };
@@ -1586,10 +1926,34 @@ async function edit(
       // or interrupted session work.
       if (!session.recovery && !busy()) return { consume: true };
     }
-    if (pendingModel && (matchesKey(data, "ctrl+l") || matchesKey(data, "shift+tab")))
+    if (
+      (pendingModel &&
+        (matchesKey(data, "ctrl+l") ||
+          matchesKey(data, "shift+tab") ||
+          matchesKey(data, "alt+p") ||
+          matchesKey(data, "alt+m") ||
+          matchesKey(data, "alt+l"))) ||
+      (selecting > 0 &&
+        (matchesKey(data, "ctrl+l") ||
+          matchesKey(data, "alt+p") ||
+          matchesKey(data, "alt+m") ||
+          matchesKey(data, "alt+l")))
+    )
       return { consume: true };
     if (matchesKey(data, "ctrl+l")) {
-      openPicker();
+      openPicker("model");
+      return { consume: true };
+    }
+    if (matchesKey(data, "alt+p")) {
+      openPicker("provider");
+      return { consume: true };
+    }
+    if (matchesKey(data, "alt+m")) {
+      openPicker("model", undefined, true);
+      return { consume: true };
+    }
+    if (matchesKey(data, "alt+l")) {
+      openPicker("thinking");
       return { consume: true };
     }
     if (matchesKey(data, "shift+tab")) {
