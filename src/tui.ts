@@ -61,6 +61,7 @@ const hotkeys =
 
 export type AuthDescribe = (ref?: ModelRef) => AuthInfo | Promise<AuthInfo>;
 const defaultAuth: AuthDescribe = () => ({ route: "custom", configured: false });
+const pickerResizeNotice = "Resize terminal to see the selected entry";
 // Number() alone also accepts exponents, hex and fractional forms.
 export function positiveIndex(value: string) {
   const n = Number(value);
@@ -665,7 +666,7 @@ async function edit(
     return value.toLowerCase() === q ? 0 : Infinity;
   }
 
-  function filterPicker(keepKey?: string) {
+  function filterPicker(keepKey?: string, catalogUpdate = false) {
     if (!picker) return;
     pickerRowVisible = false;
     const query = picker.query.trim();
@@ -691,7 +692,8 @@ async function edit(
         : !query && currentIndex >= 0
           ? currentIndex
           : Math.max(0, availableIndex);
-    pickerNotice = "";
+    // Finishing a background load must not erase feedback from the last key.
+    if (!catalogUpdate) pickerNotice = "";
     render();
   }
 
@@ -835,7 +837,7 @@ async function edit(
     const keepKey = state.entries[state.index]?.key;
     state.all = catalog.entries;
     state.loading = false;
-    filterPicker(keepKey);
+    filterPicker(keepKey, true);
   }
 
   async function loadProviderCatalog(
@@ -852,7 +854,7 @@ async function edit(
     const keepKey = state.entries[state.index]?.key;
     state.all = providerRows(catalog.providers, current);
     state.loading = false;
-    filterPicker(keepKey);
+    filterPicker(keepKey, true);
   }
 
   function openPicker(kind: PickerKind = "model", provider?: string, currentOnly = false) {
@@ -916,7 +918,7 @@ async function edit(
         const currentIndex = state.entries.findIndex((entry) => entry.current && !entry.disabled);
         const availableIndex = state.entries.findIndex((entry) => !entry.disabled);
         state.index = currentIndex >= 0 ? currentIndex : Math.max(0, availableIndex);
-        filterPicker();
+        filterPicker(undefined, true);
         return;
       }
       const scope = session.modelScope;
@@ -986,7 +988,7 @@ async function edit(
     if (!pickerRowVisible) {
       // Width-derived blocks stay tied to layout and clear when the row
       // becomes selectable again; only unrelated layout blocks need a notice.
-      if (!pickerRowBlocked) pickerNotice = "Resize terminal to see the selected entry";
+      if (!pickerRowBlocked) pickerNotice = pickerResizeNotice;
       render();
       return;
     }
@@ -1172,10 +1174,12 @@ async function edit(
     const title = pickerTitle(state);
     const paused = session.recovery ? " · paused: inspection only" : "";
     const highlighted = state.entries[state.index];
+    // Once the panel has room for a row, let loading and width checks speak for themselves.
+    if (available >= 3 && pickerNotice === pickerResizeNotice) pickerNotice = "";
     pickerRowBlocked = "";
     if (highlighted && !state.loading) {
       const parts = pickerRowParts(highlighted, width);
-      if (!parts.labelVisible) pickerRowBlocked = "Resize terminal to see the selected entry";
+      if (!parts.labelVisible) pickerRowBlocked = pickerResizeNotice;
       else if (state.entries.some((entry) => pickerRowsCollide(highlighted, entry, width)))
         pickerRowBlocked = "Indistinguishable rows at this width · widen or filter";
     }

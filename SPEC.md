@@ -276,8 +276,9 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Local session history does not wait for Radius catalog discovery. Opening a
   session waits for discovery only when its saved or requested model,
   model-name resolution, or preferences need the Radius catalog. Use the last
-  available catalog if discovery fails or times out; do not replace saved
-  pins. The model picker can show other models while discovery runs.
+  eligible catalog if discovery fails or times out; Pi no longer restores
+  legacy Radius catalogs embedded in credentials. Do not replace saved pins.
+  The model picker can show other models while discovery runs.
 - For an existing chat model in a built-in provider's catalog, use a positive
   safe-integer `providers.<provider>.modelOverrides.<modelId>.contextWindow`
   from Pi's user-level `models.json` (`~/.pi/agent` or an absolute

@@ -492,13 +492,15 @@ test("a full draft in a short pane still shows the picker and protects invisible
       await expect("aaaaa");
       tty.write("\x0c");
       await expect("Model picker");
-      tty.write("search");
-      await expect("filter \u203a search");
+      tty.write("gpt-5");
+      await expect("filter \u203a gpt-5");
       tty.write("\r");
       await expect("Resize terminal");
       tty.resize(100, 30);
       await expect("Model picker");
-      await expect("filter \u203a search");
+      await expect("filter \u203a gpt-5");
+      // Widening should replace the resize warning with the selected model's footer.
+      await expect("draft preserved below");
       tty.write("\x1b");
       await pause();
       tty.write("\x15/session\r");

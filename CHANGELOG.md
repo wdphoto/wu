@@ -9,6 +9,8 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- Updated the pinned Pi libraries to 1.11.0. Catalog changes can make a saved model unavailable without rewriting its pin. Radius no longer restores legacy catalogs embedded in credentials; Wu preserves the last eligible catalog after a failed refresh.
+
 - Thinking-level changes (`/thinking`, Option+L, Shift+Tab) are accepted while a turn is active and apply on the next root model request prepared after the commit, with a `next turn` status note; model changes still require an idle, inspectable session with interrupted work resolved.
 - Model picker filtering is ranked fuzzy search built on Pi's public `fuzzyFilter`: provider/lab names, model IDs, short aliases, display names and labels match by subsequence and multi-token queries; exact normalized values rank first and model rank breaks near ties.
 - OpenCode Go's footer shows every unexpired window inline on the dash row as percent plus reset countdown without window labels (`8% ↻1h27m · 7% ↻5d · 3% ↻30d`); tight rows drop the tool descriptor then wrap only at window boundaries, while compact or short panes keep the activity light and show the most-used complete window. `/usage` keeps the full dated breakdown.
@@ -21,6 +23,10 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 - In interactive Wu inside Rex, newly created `/review` and model `review` tasks open a read-only `review-watch` block split below the current Wu block in the same tab without taking focus or the session writer lock. The viewer reads committed session records from a private temporary file copy (no source-side SQLite open, writer lock, migrations, created sidecars or source writes), streams scope, model and thinking level, thinking, text, confined tool calls/results, retained error reasons, findings and terminal status, updates committed output once with a replaceable live region, catches up beyond Durable's watch window, reconciles terminal output, and reports owner loss without changing the task. Recovered/replayed old rounds open nothing; findings saved on restart settlement remain complete; closing the block does not stop the review, and launch failures show a bounded sanitized TUI notice. Print, read-only, inspect-only and non-Rex sessions skip it.
 - Model picker shortcuts: Option+P lists configured providers then their models, Option+M lists models of the current provider only, and Option+L opens the full thinking-level list with unsupported levels marked; Ctrl+L keeps the combined list of every configured model in the saved model scope and Shift+Tab still cycles supported levels. Picker lists hide models whose credentials are not configured, while a current pin stays visible even when unavailable, unconfigured or outside the saved scope (without adding other out-of-scope choices or provider counts), and exact `/model provider/modelId` remains an escape hatch.
 - Selecting a new model defaults thinking to `low` when the model supports it; otherwise a supported level is kept or the model default applies with a note.
+
+### Fixed
+
+- Finishing a background model catalog load no longer erases the model picker’s resize notice.
 
 ## [0.0.43] - 2026-12-22
 

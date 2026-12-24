@@ -103,9 +103,9 @@ test("Q4 same ref is a no-op and a new model defaults thinking to low when suppo
 
     await session.setModel({ provider: "openai", modelId: "gpt-5.4" });
     await session.thinking("low");
-    const pro = await session.setModel({ provider: "openai", modelId: "gpt-5-pro" });
+    const pro = await session.setModel({ provider: "openai", modelId: "gpt-5.4-pro" });
     assert.equal(pro.thinkingLevel, null);
-    assert.match(pro.resetReason ?? "", /low is not supported by openai\/gpt-5-pro/);
+    assert.match(pro.resetReason ?? "", /low is not supported by openai\/gpt-5\.4-pro/);
     assert.equal((await session.settings()).thinkingLevel, undefined);
   } finally {
     await session.close();
@@ -538,14 +538,14 @@ test("interactive resume override shows the thinking reset note and /new uses la
   await runTerminal(
     cwd,
     cli,
-    { ...offline, WU_MODEL: "openai/gpt-5-pro" },
+    { ...offline, WU_MODEL: "openai/gpt-5.4-pro" },
     async (tty, expect) => {
       await expect("gpt-4.1");
       tty.write("/new\r");
       await expect(leave);
-      await expect("gpt-5-pro");
+      await expect("gpt-5.4-pro");
       tty.write("/session\r");
-      await expect("Model: openai/gpt-5-pro");
+      await expect("Model: openai/gpt-5.4-pro");
       await expect("Thinking: no override");
       tty.write("/quit\r");
       await expect(leave);

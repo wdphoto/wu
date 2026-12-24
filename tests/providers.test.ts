@@ -764,8 +764,10 @@ test("Radius OAuth refresh uses the read-only stored access token", async (t) =>
   });
   await writeFile(join(dir, "auth.json"), auth);
   const requests: string[] = [];
+  let unavailable = false;
   stubFetch(t, async (url, init) => {
     requests.push(url + " " + new Headers(init?.headers).get("authorization"));
+    if (unavailable) return Response.json({ error: "unavailable" }, { status: 503 });
     return Response.json({
       baseUrl: "https://radius.example/v1",
       models: [
@@ -781,7 +783,11 @@ test("Radius OAuth refresh uses the read-only stored access token", async (t) =>
       ],
     });
   });
-  const runtime = await openProviders({ agentDir: dir, env: {}, refreshTimeoutMs: 100 });
+  const runtime = await openProviders({
+    agentDir: dir,
+    env: { RADIUS_API_KEY: "ambient-key" },
+    refreshTimeoutMs: 100,
+  });
   const result = await runtime.refresh();
   assert.equal(result.aborted, false);
   assert.equal(result.errors.size, 0);
@@ -791,6 +797,12 @@ test("Radius OAuth refresh uses the read-only stored access token", async (t) =>
     ["radius-oauth-model"],
   );
   assert.equal(await readFile(join(dir, "auth.json"), "utf8"), auth);
+  unavailable = true;
+  assert.ok((await runtime.refresh()).errors.has("radius"));
+  const cached = runtime.models.getModel("radius", "radius-oauth-model");
+  assert.ok(cached);
+  await writeFile(join(dir, "auth.json"), "{}");
+  await assert.rejects(runtime.authorize(cached), /Restart Wu to refresh the catalog/);
 });
 
 test("auth status is per selected provider and never exposes credentials", async (t) => {
@@ -1079,7 +1091,7 @@ test("Radius catalog binds to the credential that fetched it even if auth change
   await assert.rejects(runtime.authorize(model), /Restart Wu to refresh the catalog/);
 });
 
-test("Radius cached OAuth catalog remains bound after a failed refresh and logout", async (t) => {
+test("Radius does not restore legacy OAuth catalog without a gateway-tagged publication", async (t) => {
   const dir = await workspace(t);
   await writeFile(
     join(dir, "auth.json"),
@@ -1113,10 +1125,8 @@ test("Radius cached OAuth catalog remains bound after a failed refresh and logou
   });
   const result = await runtime.refresh();
   assert.ok(result.errors.has("radius"));
-  const model = runtime.models.getModel("radius", "cached-only");
-  assert.ok(model);
-  await writeFile(join(dir, "auth.json"), "{}");
-  await assert.rejects(runtime.authorize(model), /Restart Wu to refresh the catalog/);
+  // Pi 1.11 no longer trusts pre-gateway catalogs embedded in credentials.
+  assert.equal(runtime.models.getModel("radius", "cached-only"), undefined);
 });
 
 test("Radius in-flight key discovery binds to the key that fetched it", async (t) => {

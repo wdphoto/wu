@@ -22,12 +22,12 @@
     "pi:drift": "node src/pi-drift.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.10.0",
-    "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-codemode": "1.10.0",
-    "@earendil-works/pi-durable": "1.10.0",
-    "@earendil-works/pi-mcp": "1.10.0",
-    "@earendil-works/pi-tui": "1.10.0",
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-codemode": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/pi-mcp": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
     "@smithy/core": "3.42.1",
     "diff": "8.0.4",
     "proper-lockfile": "4.1.2"

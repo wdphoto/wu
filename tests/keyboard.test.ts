@@ -63,20 +63,20 @@ test("model choices describe local support without proving access or switching",
   await runTerminal(
     await workspace(t),
     cli,
-    { ...env, WU_MODEL: "openai/gpt-5-pro" },
+    { ...env, WU_MODEL: "openai/gpt-5.4-pro" },
     async (tty, expect) => {
-      await expect("gpt-5-pro");
+      await expect("gpt-5.4-pro");
       tty.write("/model\r");
       await expect("Model picker");
       await expect("filter ›");
-      await expect("gpt-5-pro");
-      await expect("thinking: high");
+      await expect("gpt-5.4-pro");
+      await expect("thinking: medium");
       tty.write("\x1b");
       await pause();
       tty.write("/thinking low\r");
-      await expect("Unsupported level: low. Thinking options: high");
+      await expect("Unsupported level: low. Thinking options: medium");
       tty.write("/session\r");
-      await expect("Model: openai/gpt-5-pro");
+      await expect("Model: openai/gpt-5.4-pro");
       await expect("Thinking: no override");
       tty.write("/model openai/gpt-4.1\r");
       await expect("Model set: openai/gpt-4.1");
