@@ -4,6 +4,7 @@ All notable changes to Wu are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Study-only releases are marked separately and do not change Wu’s behavior.
+Versions 0.0.41 through 0.0.43 below are development snapshots, not published releases.
 
 ## [Unreleased]
 
@@ -384,10 +385,10 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.43...HEAD
-[0.0.43]: https://github.com/wdphoto/wu/compare/v0.0.42...v0.0.43
-[0.0.42]: https://github.com/wdphoto/wu/compare/v0.0.41...v0.0.42
-[0.0.41]: https://github.com/wdphoto/wu/compare/v0.0.40...v0.0.41
+[Unreleased]: https://github.com/wdphoto/wu/compare/299317a275f60e2f8d2f0b9b22cca81e9149139b...stage
+[0.0.43]: https://github.com/wdphoto/wu/compare/1b91225f3a9b58eef1f47567ac7fe057f1619d60...299317a275f60e2f8d2f0b9b22cca81e9149139b
+[0.0.42]: https://github.com/wdphoto/wu/compare/444e09d10cdc181327615c934f33a01d294adcbb...1b91225f3a9b58eef1f47567ac7fe057f1619d60
+[0.0.41]: https://github.com/wdphoto/wu/compare/v0.0.40...444e09d10cdc181327615c934f33a01d294adcbb
 [0.0.40]: https://github.com/wdphoto/wu/compare/v0.0.39..v0.0.40
 [0.0.39]: https://github.com/wdphoto/wu/compare/v0.0.38...v0.0.39
 [0.0.38]: https://github.com/wdphoto/wu/compare/v0.0.37...v0.0.38
