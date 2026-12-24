@@ -409,6 +409,90 @@ native("a committed report ends the child and print shows the validated result",
   }
 });
 
+native("a reviewer can submit its report in the twenty-fourth tool round", async (t) => {
+  const { fake, open } = await fixture(t);
+  await writeFile("subject.txt", "count = input\n");
+  const read = () => call("read", { path: "subject.txt" });
+  fake.setResponses([
+    reply([read(), read()], { stopReason: "toolUse" }),
+    ...Array.from({ length: 22 }, () => reply(read(), { stopReason: "toolUse" })),
+    reportCall(cleanReport),
+    reply("Unexpected request after the report."),
+  ]);
+  const session = await open();
+  try {
+    assert.equal(await session.review(scope), undefined);
+    assert.equal(fake.state.callCount, 24);
+    assert.equal(fake.getPendingResponseCount(), 1);
+    const review = rows(await currentView(session)).output.find(
+      (row) => row.kind === "tool" && row.name === "review",
+    );
+    assert.ok(review?.kind === "tool");
+    assert.match(review.pages?.join("\n") ?? "", /^No issues found\n/);
+  } finally {
+    await session.close();
+  }
+});
+
+for (const source of ["command", "tool"] as const) {
+  native(
+    `a ${source}-started reviewer stops after twenty-four tool rounds without a report`,
+    async (t) => {
+      const { fake, open } = await fixture(t);
+      await writeFile("subject.txt", "count = input\n");
+      const readRound: Parameters<typeof fake.setResponses>[0][number] = ({ messages }) => {
+        // A premature cutoff could otherwise spend the remaining scripted reads in the parent.
+        assert.ok(messages.some((message) => message.role === "user" && message.content === scope));
+        return reply(call("read", { path: "subject.txt" }), { stopReason: "toolUse" });
+      };
+      const rounds = Array.from({ length: 24 }, () => readRound);
+      fake.setResponses(
+        source === "command"
+          ? [...rounds, reply("Unexpected request after the cap.")]
+          : [
+              reviewCall(),
+              ...rounds,
+              ({ messages }) => {
+                const result = messages.find((message) => message.role === "toolResult");
+                assert.equal(result?.toolName, "review");
+                assert.equal(result.isError, true);
+                return reply("Parent continued after the review cutoff.");
+              },
+            ],
+      );
+      const session = await open();
+      let stdout = "";
+      const diagnostics: string[] = [];
+      const out = new Writable({
+        write(chunk, _encoding, done) {
+          stdout += String(chunk);
+          done();
+        },
+      });
+      const collect = (message: string) => diagnostics.push(message);
+      try {
+        if (source === "command") {
+          await assert.rejects(
+            print(session, `/review ${scope}`, out, undefined, collect),
+            /Review incomplete: turn_limit/,
+          );
+          assert.equal(stdout, "");
+          assert.equal(fake.state.callCount, 24);
+          assert.equal(fake.getPendingResponseCount(), 1);
+          assert.deepEqual(diagnostics, []); // The CLI reports the thrown failure.
+        } else {
+          await print(session, "Review the count.", out, undefined, collect);
+          assert.equal(stdout, "Parent continued after the review cutoff.\n");
+          assert.equal(fake.state.callCount, 26);
+          assert.deepEqual(diagnostics, ["Review incomplete: turn_limit."]);
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
+}
+
 native("a partial report preserves evidence without passing standalone print", async (t) => {
   const { fake, open } = await fixture(t);
   const session = await open();

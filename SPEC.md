@@ -361,6 +361,11 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   coverage. Unavailable comparisons (including linked worktrees with external
   Git metadata, non-Git directories and missing sandbox or Command Line Tools)
   are errors, not clean results.
+- A review can finish early and has a hard ceiling of 24 tool rounds, not
+  individual calls or provider attempts. The last tool batch can commit a final
+  report; without one, reaching the ceiling ends the review as incomplete. Wu
+  sends no extra request to finish it and does not start another review. This is
+  not a token or spend cap.
 - The reviewer calls `review_report` by itself to end the run. Wu requires a
   successful committed result matching the answered round, not the model's
   tool arguments or an earlier call. Its fixed report records what was

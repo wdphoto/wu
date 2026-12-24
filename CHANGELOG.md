@@ -9,6 +9,7 @@ Study-only releases are marked separately and do not change Wu’s behavior.
 
 ### Changed
 
+- Native reviews may use up to 24 tool rounds instead of six. They can finish earlier and stop as incomplete if they reach the ceiling without a report.
 - Updated the pinned Pi libraries to 1.11.0. Catalog changes can make a saved model unavailable without rewriting its pin. Radius no longer restores legacy catalogs embedded in credentials; Wu preserves the last eligible catalog after a failed refresh.
 
 - Thinking-level changes (`/thinking`, Option+L, Shift+Tab) are accepted while a turn is active and apply on the next root model request prepared after the commit, with a `next turn` status note; model changes still require an idle, inspectable session with interrupted work resolved.
