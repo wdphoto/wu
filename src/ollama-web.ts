@@ -66,12 +66,7 @@ function responseError(status: number) {
 }
 
 async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
-  if (
-    response.status !== 200 ||
-    response.headers.has("content-range") ||
-    !response.body ||
-    !/^application\/json(?:\s*;|\s*$)/i.test(response.headers.get("content-type") ?? "")
-  ) {
+  if (response.status !== 200 || response.headers.has("content-range") || !response.body) {
     void response.body?.cancel().catch(() => {});
     if (response.status !== 200) throw responseError(response.status);
     throw new WebError("Ollama Cloud did not return a complete JSON response.");
@@ -200,7 +195,11 @@ async function request(
       redirect: "error",
       credentials: "omit",
       signal,
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify(payload),
     });
     return { body: await readJson(response, signal), key };

@@ -30,6 +30,8 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 
 ### Fixed
 
+
+- Native Ollama search and fetch accept valid bounded JSON when Ollama Cloud mislabels it as `text/html`, while malformed or actual HTML responses still fail safely.
 - Finishing a background model catalog load no longer erases the model picker’s resize notice.
 
 ## [0.0.43] - 2026-12-22

@@ -440,7 +440,11 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
   the page host itself; Ollama owns page retrieval. Do not send sensitive queries
   or URLs. Bound the request time, response bytes and tool output. Mark remote
   text as untrusted, show omissions, and report safe errors without retries or
-  fallbacks. Results are kept in ordinary session history, not a separate cache.
+  fallbacks. The Cloud endpoint may label valid JSON as `text/html`; Wu accepts
+  a bounded HTTP 200 response without `Content-Range` and with any declared or
+  missing media type only when its body parses as JSON and passes the expected
+  result checks. Results are kept in ordinary session history, not a separate
+  cache.
 
 ### MCP
 

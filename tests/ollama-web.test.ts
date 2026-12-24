@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -45,12 +46,16 @@ test("direct Ollama tools use the stored Pi key and the fixed Cloud endpoints", 
           key: new Headers(init?.headers).get("authorization"),
         });
         assert.equal(init?.method, "POST");
+        assert.equal(new Headers(init?.headers).get("accept"), "application/json");
         assert.equal(init?.redirect, "error");
         assert.ok(init?.signal);
         return url.endsWith("/web_search")
-          ? Response.json({
-              results: [{ title: "Search docs", url: page, content: "Discovery only" }],
-            })
+          ? new Response(
+              JSON.stringify({
+                results: [{ title: "Search docs", url: page, content: "Discovery only" }],
+              }),
+              { headers: { "content-type": "text/html; charset=utf-8" } },
+            )
           : Response.json({ title: "Web search", content: "Fetched evidence", links: null });
       },
     },
@@ -124,7 +129,18 @@ test("Ollama tools reject private targets and invalid limits before sending", as
 
 test("Ollama output stays bounded and errors never echo provider data", async (t) => {
   const { open, fake } = await fixture(t);
-  const cases = ["large", "invalid", "denied", "rate", "transport", "empty", "success"];
+  const cases = [
+    "large",
+    "invalid",
+    "denied",
+    "rate",
+    "transport",
+    "html",
+    "partial",
+    "range",
+    "empty",
+    "success",
+  ];
   let requests = 0;
   fake.setResponses([
     reply(
@@ -133,13 +149,17 @@ test("Ollama output stays bounded and errors never echo provider data", async (t
     ),
     ({ messages }) => {
       const results = messages.filter((message) => message.role === "toolResult");
-      assert.equal(results.filter((result) => result.isError).length, 5);
+      assert.equal(results.filter((result) => result.isError).length, 8);
       const text = JSON.stringify(results);
       assert.match(text, /exceeds 512 KiB/);
       assert.match(text, /Invalid Ollama Cloud search result/);
       assert.match(text, /denied access/);
       assert.match(text, /rate limited/);
       assert.match(text, /Could not reach Ollama Cloud/);
+      assert.match(text, /unreadable JSON response/);
+      assert.match(text, /request failed \(HTTP 206\)/);
+      assert.match(text, /did not return a complete JSON response/);
+      assert.doesNotMatch(text, /untrusted HTML fixture/);
       assert.match(text, /redacted/);
       assert.ok(text.includes('"truncated\\":true'));
       assert.doesNotMatch(text, /not-a-real-ollama-api-key/);
@@ -158,6 +178,22 @@ test("Ollama output stays bounded and errors never echo provider data", async (t
         if (query === "denied") return Response.json({ error: fixtureKey }, { status: 403 });
         if (query === "rate") return Response.json({ error: fixtureKey }, { status: 429 });
         if (query === "transport") throw Error(fixtureKey);
+        if (query === "html")
+          return new Response("<html>untrusted HTML fixture</html>", {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        if (query === "partial")
+          return new Response(JSON.stringify({ results: [] }), {
+            status: 206,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        if (query === "range")
+          return new Response(JSON.stringify({ results: [] }), {
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "content-range": "bytes 0-11/24",
+            },
+          });
         if (query === "empty") return Response.json({ results: [] });
         return Response.json({
           results: [{ title: "Docs", url: page, content: `${fixtureKey} ${"x".repeat(9000)}` }],
@@ -447,6 +483,61 @@ test("native transport settles an unexpected upgrade without a second POST", {
     assert.equal(await session.send(topic), "done");
     assert.equal(posts, 1);
     assert.equal(destroyed, true);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    await session?.close();
+  }
+});
+
+test("native transport accepts mislabeled JSON without leaking its body", async (t) => {
+  const { open, fake } = await fixture(t);
+  let posts = 0;
+  let sent: Record<string, string | string[] | undefined> = {};
+  const mock = t.mock.method(
+    https,
+    "request",
+    (
+      _input: unknown,
+      options: { headers: Record<string, string | string[] | undefined> },
+      callback: (response: unknown) => void,
+    ) => {
+      posts++;
+      sent = options.headers;
+      const call = new EventEmitter();
+      return Object.assign(call, {
+        end() {
+          queueMicrotask(() => {
+            const response = Readable.from([
+              Buffer.from(JSON.stringify({ title: "Docs", content: "Verified fact", links: [] })),
+            ]);
+            Object.assign(response, {
+              statusCode: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            });
+            callback(response);
+            call.emit("close");
+          });
+        },
+      });
+    },
+  );
+  syncBuiltinESMExports();
+  let session: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    fake.setResponses([
+      reply(fauxToolCall("web_fetch", { url: page }), { stopReason: "toolUse" }),
+      ({ messages }) => {
+        const result = messages.find((item) => item.role === "toolResult");
+        assert.equal(result?.isError, false);
+        assert.match(JSON.stringify(result), /Verified fact/);
+        return reply("done");
+      },
+    ]);
+    session = await open(undefined, false, { ollamaWeb: { key: async () => fixtureKey } });
+    assert.equal(await session.send("fetch"), "done");
+    assert.equal(posts, 1);
+    assert.equal(sent.accept, "application/json");
   } finally {
     mock.mock.restore();
     syncBuiltinESMExports();
