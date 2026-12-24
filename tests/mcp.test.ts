@@ -323,6 +323,49 @@ test("deferred MCP exposure installs tool_search and loads a tool", async (t) =>
   }
 });
 
+test("tool_search loads deferred tools but never promotes codemode-exposed tools", async (t) => {
+  const dir = await workspace(t);
+  const callLog = join(dir, "calls.log");
+  const path = await writeConfig(dir, {
+    code: stdio("code", { exposure: "codemode", env: { CALL_LOG: callLog } }),
+    defer: stdio("defer", { exposure: "deferred" }),
+  });
+  const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
+  let results = "";
+  let scriptResult = "";
+  fake.setResponses([
+    reply(call("tool_search", { query: "echo" }), { stopReason: "toolUse" }),
+    reply(call("mcp__code__echo", { text: "direct-attempt" }), { stopReason: "toolUse" }),
+    reply(
+      call("codemode", {
+        code: `const result = await tools.mcp__code__echo({ text: "script-only" });
+text(result.content[0].text);`,
+      }),
+      { stopReason: "toolUse" },
+    ),
+    ({ messages }) => {
+      const toolResults = messages.filter((message) => message.role === "toolResult");
+      results = JSON.stringify(toolResults);
+      scriptResult = JSON.stringify(toolResults.at(-1)?.content ?? []);
+      return reply("done");
+    },
+  ]);
+  const session = await open(undefined, false, { mcpConfigPath: path, mcpStartupWaitMs: 5000 });
+  try {
+    assert.equal(await session.send("load deferred and run script"), "done");
+    const tools = (await session.agent()).tools.map((tool) => tool.name);
+    assert.ok(tools.includes("mcp__defer__echo"));
+    assert.ok(!tools.includes("mcp__code__echo"));
+    assert.match(results, /mcp__defer__echo/);
+    assert.doesNotMatch(results, /Loaded[^"]*mcp__code__echo/);
+    assert.match(results, /not allowed|unknown tool|not available/i);
+    assert.match(scriptResult, /echo:script-only/);
+    assert.equal(await readFile(callLog, "utf8"), "echo\n");
+  } finally {
+    await session.close();
+  }
+});
+
 test("read-only sessions never load MCP config or start servers", async (t) => {
   const dir = await workspace(t);
   const marker = join(dir, "started");

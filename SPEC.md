@@ -460,8 +460,10 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
   registry, codemode and tool search. Pi's coding-agent extension requires a
   different host; do not depend on its private runtime modules.
 - Register `mcp__<server>__<tool>` names. `codemode` is the default indirect
-  exposure; `deferred` supports discovery through tool search; `direct` declares
-  tools to the model; `hidden` makes them unreachable. MCP calls are unsafe to
+  exposure: its tools are callable only from scripts and are never declared to
+  the model or offered to `tool_search`. `deferred` supports discovery through
+  tool search; `direct` declares tools to the model; `hidden` makes them
+  unreachable. MCP calls are unsafe to
   replay, including calls nested in scripts.
 - A broken server must not prevent unrelated work. Refresh tool lists after
   subscription acknowledgement and changes without allowing stale responses to

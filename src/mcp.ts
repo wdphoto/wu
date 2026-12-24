@@ -243,12 +243,13 @@ export class McpManager {
         });
         used.add(name);
         this.toolOwners.set(name, owner);
-        const deferred = exposure === "codemode" || exposure === "deferred";
+        const deferred = exposure === "deferred";
         const registration = createToolRegistration(this, {
           entry,
           tool,
           name,
           namespace,
+          ...(exposure === "codemode" ? { callers: ["tools"] as const } : {}),
           ...(deferred ? { deferred: true as const } : {}),
         });
         registrations.push({ registration, server: entry.name, toolName: tool.name });

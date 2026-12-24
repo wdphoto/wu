@@ -26,6 +26,7 @@ export function createToolRegistration(
     tool: McpTool;
     name: string;
     namespace: ToolNamespace;
+    callers?: readonly ("model" | "tools")[];
     deferred?: true;
   },
 ): ToolRegistration {
@@ -42,6 +43,7 @@ export function createToolRegistration(
     structuredOutputSchema: resultSchema,
     namespace,
     replay: "unsafe",
+    ...(options.callers ? { callers: options.callers } : {}),
     ...(options.deferred ? { deferred: true as const } : {}),
     async execute(args, api, context) {
       const current = manager.entry(server);
