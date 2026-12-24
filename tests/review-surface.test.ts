@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFile, readFile, symlink } from "node:fs/promises";
+import { mkdir, writeFile, readFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { print } from "../dist/print.js";
+import { reviewReport } from "../dist/review-report.js";
 import { rows } from "../dist/transcript.js";
 import { childEnv, fauxSession, openTestSession, runCli, withHome, workspace } from "./fixtures.ts";
 import {
@@ -35,6 +36,16 @@ const native = process.platform === "darwin" ? test : test.skip;
 const scope = "Review subject.txt for a concrete correctness issue.";
 const finding = "subject.txt:1 — Validate the count before use.";
 const reviewCall = () => reply(call("review", { scope }), { stopReason: "toolUse" });
+
+const cleanReport = {
+  complete: true,
+  summary: "Checked the count validation and its callers.",
+  findings: [],
+  limitations: [],
+};
+const reportCall = (report: Parameters<typeof call>[1]) =>
+  reply(call("review_report", report), { stopReason: "toolUse" });
+const unstructured = "Review returned unstructured text; coverage is not verified.";
 
 async function fixture(t: TestContext) {
   const previous = process.cwd();
@@ -111,6 +122,66 @@ native("reviewer can locate and page source beyond 50 KiB", async (t) => {
   }
 });
 
+native("reviewer discovers eligible shared skills by name without inheriting files", async (t) => {
+  const { cwd, file } = await fixture(t);
+  const home = await workspace(t);
+  await mkdir(join(home, "skills"));
+  for (const [name, disabled] of [
+    ["review-go", false],
+    ["hidden-skill", true],
+  ] as const) {
+    await mkdir(join(home, "skills", name));
+    await writeFile(
+      join(home, "skills", name, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Checks ${name}.\ndisable-model-invocation: ${disabled}\n---\n\n${name} body.\n`,
+    );
+  }
+  await writeFile(join(home, "AGENTS.md"), "caller-only home instructions");
+  await writeFile(join(cwd, "AGENTS.override.md"), "project-only instruction body");
+  const models = createModels();
+  const fake = fauxProvider({ models: [{ id: "faux-1" }] });
+  models.setProvider(fake.provider);
+  const session = await openTestSession(
+    file,
+    cwd,
+    models,
+    { provider: "faux", modelId: "faux-1" },
+    undefined,
+    undefined,
+    { wuHome: home },
+  );
+  const skill = (name?: string) => call("review_skill", name ? { name } : {});
+  try {
+    let result: string[] = [];
+    fake.setResponses([
+      ({ messages }) => {
+        const prompt = JSON.stringify(messages);
+        assert.match(prompt, /Project instruction paths.*AGENTS\.override\.md/);
+        assert.doesNotMatch(
+          prompt,
+          /caller-only home instructions|project-only instruction body|hidden-skill|review-go body|SKILL\.md/,
+        );
+        return reply([skill(), skill("review-go"), skill("hidden-skill"), skill("../AGENTS.md")], {
+          stopReason: "toolUse",
+        });
+      },
+      ({ messages }) => {
+        result = messages.filter((m) => m.role === "toolResult").map((m) => JSON.stringify(m));
+        return reply("Checked selected skill.");
+      },
+    ]);
+    await session.review("Check handling against the Go skill.");
+    const [catalog, body, disabled, arbitrary] = result;
+    assert.match(catalog ?? "", /Checks review-go/);
+    assert.doesNotMatch(catalog ?? "", /review-go body|hidden-skill|SKILL\.md/);
+    assert.match(body ?? "", /review-go body/);
+    assert.match(disabled ?? "", /Skill unavailable/);
+    assert.match(arbitrary ?? "", /Skill unavailable/);
+  } finally {
+    await session.close();
+  }
+});
+
 native(
   "command and tool share a fresh confined reviewer, on the current model and thinking",
   { timeout: 10000 },
@@ -148,7 +219,12 @@ native(
               "find",
               "grep",
               "read",
+              "review_report",
             ]);
+            const brief = JSON.stringify(messages.filter((message) => message.role === "system"));
+            assert.match(brief, /disprove each concern/i);
+            assert.match(brief, /what triggers it, what happens, and why/);
+            assert.match(brief, /essential evidence.*incomplete/i);
             assert.equal(model.id, "faux-1");
             assert.equal(options?.reasoning, thinking);
             assert.equal(messages.at(-1)?.content, scope);
@@ -195,7 +271,7 @@ native(
         (row) => row.kind === "tool" && row.name === "review",
       );
       assert.equal(reviews.length, 2);
-      assert.ok(reviews.every((row) => row.kind === "tool" && row.pages?.includes(finding)));
+      assert.ok(reviews.every((row) => row.kind === "tool" && row.pages?.[0]?.startsWith(finding)));
       assert.doesNotMatch(JSON.stringify(view), /count = input/);
     } finally {
       await session.close();
@@ -302,7 +378,7 @@ native(
           stdout,
           source === "command" ? `${finding}\n` : `${finding}\nParent continuation\n`,
         );
-        assert.deepEqual(stderr, []);
+        assert.deepEqual(stderr, [unstructured]);
         assert.equal(fake.state.callCount, source === "command" ? 1 : 4);
       } finally {
         await session.close();
@@ -310,6 +386,185 @@ native(
     }
   },
 );
+
+native("a committed report ends the child and print shows the validated result", async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  let stdout = "";
+  const out = new Writable({
+    write(chunk, _encoding, done) {
+      stdout += String(chunk);
+      done();
+    },
+  });
+  const diagnostics: string[] = [];
+  try {
+    fake.setResponses([reportCall(cleanReport), reply("Unexpected follow-up.")]);
+    await print(session, `/review ${scope}`, out, undefined, (text) => diagnostics.push(text));
+    assert.equal(stdout, `No issues found\n\n${cleanReport.summary}\n`);
+    assert.deepEqual(diagnostics, []);
+    assert.equal(fake.getPendingResponseCount(), 1);
+  } finally {
+    await session.close();
+  }
+});
+
+native("a partial report preserves evidence without passing standalone print", async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  let stdout = "";
+  const out = new Writable({
+    write(chunk, _encoding, done) {
+      stdout += String(chunk);
+      done();
+    },
+  });
+  try {
+    fake.setResponses([
+      reportCall({ ...cleanReport, complete: false, limitations: ["No baseline."] }),
+    ]);
+    await assert.rejects(print(session, `/review ${scope}`, out), /Review incomplete/);
+    assert.match(stdout, /^Review incomplete[\s\S]*Limitations:\n- No baseline\./);
+    assert.doesNotMatch(stdout, /No issues found/);
+    assert.equal(fake.state.callCount, 1);
+  } finally {
+    await session.close();
+  }
+});
+
+native("model-started rows distinguish partial and unstructured review results", async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  try {
+    fake.setResponses([
+      reviewCall(),
+      reportCall({ ...cleanReport, complete: false, limitations: ["No baseline."] }),
+      reply("Parent continued after partial findings."),
+      reviewCall(),
+      reply(finding),
+      reply("Parent continued after prose."),
+    ]);
+    assert.equal(
+      await session.send("Review the count."),
+      "Parent continued after partial findings.",
+    );
+    assert.equal(await session.send("Review another count."), "Parent continued after prose.");
+    const [partial, legacy] = rows(await currentView(session)).output.filter(
+      (row) => row.kind === "tool" && row.name === "review",
+    );
+    assert.ok(partial?.kind === "tool" && legacy?.kind === "tool");
+    assert.match(partial.meta ?? "", /Review incomplete/);
+    assert.doesNotMatch(partial.meta ?? "", /Review complete/);
+    assert.match(partial.pages?.join("\n") ?? "", /No baseline/);
+    assert.match(legacy.meta ?? "", /unstructured/);
+    assert.match(legacy.pages?.join("\n") ?? "", /Validate the count/);
+  } finally {
+    await session.close();
+  }
+});
+
+native("model-started review returns validated findings without a child follow-up", async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  try {
+    fake.setResponses([
+      reviewCall(),
+      reportCall({
+        ...cleanReport,
+        findings: [
+          {
+            kind: "defect",
+            title: "Negative counts pass validation",
+            explanation: "A negative count reaches the caller's allocation.",
+            location: { path: "subject.txt", line: 1 },
+            suggestion: "Reject negatives before allocation.",
+          },
+        ],
+      }),
+      ({ messages }) => {
+        const result = messages.find((message) => message.role === "toolResult");
+        assert.equal(result?.toolName, "review");
+        assert.equal(result.isError, false);
+        assert.match(
+          JSON.stringify(result.content),
+          /Findings · 1 defect · 0 advice.*subject.txt:1/,
+        );
+        return reply("Parent continuation");
+      },
+    ]);
+    assert.equal(await session.send("Check the count."), "Parent continuation");
+    assert.equal(fake.state.callCount, 3);
+  } finally {
+    await session.close();
+  }
+});
+
+native("malformed and oversized reports cannot become a clean result", async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  try {
+    for (const report of [
+      { ...cleanReport, complete: "true" },
+      { ...cleanReport, complete: false },
+      { ...cleanReport, summary: "\u200b" },
+      { ...cleanReport, summary: "\u2800" },
+      { ...cleanReport, complete: false, limitations: ["\u0000 \u200d"] },
+      { ...cleanReport, complete: false, limitations: ["\u2800"] },
+      { ...cleanReport, summary: "é".repeat(7 * 1024) },
+      { ...cleanReport, summary: "checked\n".repeat(241) },
+      { ...cleanReport, findings: [{ kind: "defect", title: "  ", explanation: "Invalid." }] },
+    ]) {
+      fake.setResponses([
+        reportCall(report),
+        ({ messages }) => {
+          const result = messages.find((message) => message.role === "toolResult");
+          assert.equal(result?.toolName, "review_report");
+          assert.equal(result.isError, true);
+          return reply("");
+        },
+      ]);
+      assert.equal(await session.review(scope), "Review returned no findings text.");
+    }
+    const view = await currentView(session);
+    assert.equal(rows(view).output.filter((row) => row.kind === "tool" && row.failed).length, 9);
+    assert.doesNotMatch(JSON.stringify(view), /No issues found/);
+  } finally {
+    await session.close();
+  }
+});
+
+test("saved report validation rejects unknown fields without relying on tool argument validation", () => {
+  const item = { kind: "defect", title: "One issue", explanation: "The check misses it." };
+  for (const details of [
+    { ...cleanReport, defects: [item] },
+    { ...cleanReport, findings: [{ ...item, severity: "high" }] },
+    { ...cleanReport, findings: [{ ...item, location: { path: "subject.txt", column: 1 } }] },
+  ]) {
+    assert.equal(reviewReport(details), undefined);
+  }
+  assert.deepEqual(reviewReport(cleanReport), cleanReport);
+  const withBrailleSpacing = { ...cleanReport, summary: "⠓⠊\u2800⠞⠓⠑⠗⠑" };
+  assert.deepEqual(reviewReport(withBrailleSpacing), withBrailleSpacing);
+});
+
+native("a round containing two successful reports is not a valid receipt", async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  try {
+    fake.setResponses([
+      reply([call("review_report", cleanReport), call("review_report", cleanReport)], {
+        stopReason: "toolUse",
+      }),
+      reply("Unexpected follow-up."),
+    ]);
+    assert.equal(await session.review(scope), "Review incomplete: no valid committed report.");
+    assert.equal(fake.getPendingResponseCount(), 1);
+    const view = await currentView(session);
+    assert.doesNotMatch(JSON.stringify(view), /No issues found/);
+  } finally {
+    await session.close();
+  }
+});
 
 native("print reports review diagnostic on stderr, never as findings", async (t) => {
   const { fake, open } = await fixture(t);
@@ -342,7 +597,8 @@ async function cutReview(t: TestContext, source: "tool" | "command", phase: stri
   );
   assert.ifError(crash.error);
   assert.equal(crash.signal, "SIGKILL", crash.stderr);
-  const requests = source === "tool" && (phase === "in-flight" || phase === "answered") ? 2 : 1;
+  const requests =
+    source === "tool" && (phase === "in-flight" || phase.startsWith("answered")) ? 2 : 1;
   assert.equal(crash.stdout, `${phase}: ${requests} provider requests\n`);
   const copy = join(cwd, "recovery.sqlite");
   const original = await Promise.all([readFile(file), readFile(`${file}-wal`)]);
@@ -360,14 +616,19 @@ async function cutReview(t: TestContext, source: "tool" | "command", phase: stri
 
 for (const source of ["tool", "command"] as const) {
   for (const phase of source === "tool"
-    ? ["sequential", "tool-intent", "in-flight", "answered"]
-    : ["in-flight", "answered"]) {
+    ? ["sequential", "tool-intent", "in-flight", "answered", "answered-report"]
+    : ["in-flight", "answered", "answered-report"]) {
     native(
       `${source} review after ${phase} crash never dispatches another reviewer`,
       { timeout: 10000 },
       async (t) => {
         const { open, fake, verifyOriginal } = await cutReview(t, source, phase);
-        const expected = phase === "answered" ? finding : "Review interrupted";
+        const expected =
+          phase === "answered-report"
+            ? "No issues found"
+            : phase === "answered"
+              ? finding
+              : "Review interrupted";
         const parentResults: string[] = [];
         const recoveryResponse: Parameters<typeof fake.setResponses>[0][number] = ({
           messages,
@@ -394,7 +655,12 @@ for (const source of ["tool", "command"] as const) {
             (row) => row.kind === "tool" && row.name === "review",
           );
           assert.ok(review?.kind === "tool");
-          if (phase === "answered") assert.deepEqual(review.pages, [finding]);
+          if (phase === "answered") {
+            assert.deepEqual(review.pages, [
+              source === "tool" ? `${finding}\n${unstructured}` : finding,
+            ]);
+          } else if (phase === "answered-report")
+            assert.deepEqual(review.pages, [`No issues found\n\n${finding}`]);
           else assert.match(review.meta ?? "", /Review interrupted/);
         } finally {
           await session.close();
@@ -442,7 +708,7 @@ native(
       const [old, current] = reviews;
       assert.ok(old?.kind === "tool" && current?.kind === "tool");
       assert.match(old.meta ?? "", /Review interrupted/);
-      assert.deepEqual(current.pages, [finding]);
+      assert.deepEqual(current.pages, [`${finding}\n${unstructured}`]);
     } finally {
       await session.close();
     }
@@ -724,7 +990,10 @@ native("wu -p prints both entry points and reports failed reviews on stderr", as
       (failed ? "" : "CLI finding: validate the count.\n") +
         (command ? "" : "Parent continuation.\n"),
     );
-    assert.equal(result.stderr, failed ? "wu: Review returned no findings text.\n" : "");
+    assert.equal(
+      result.stderr,
+      `wu: ${failed ? "Review returned no findings text." : unstructured}\n`,
+    );
   }
 });
 
@@ -763,9 +1032,12 @@ native("print bounds committed findings and diagnoses truncation on stderr", asy
   });
   const stderr: string[] = [];
   try {
-    await print(session, `/review ${scope}`, out, undefined, (message) => stderr.push(message));
+    await assert.rejects(
+      print(session, `/review ${scope}`, out, undefined, (message) => stderr.push(message)),
+      /Review incomplete: findings were truncated/,
+    );
     assert.equal(stdout, lines.slice(0, 240).join("\n") + "\n");
-    assert.deepEqual(stderr, ["Review findings were truncated."]);
+    assert.deepEqual(stderr, []);
     assert.equal(fake.state.callCount, 1);
   } finally {
     await session.close();

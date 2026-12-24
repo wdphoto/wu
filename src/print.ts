@@ -9,7 +9,7 @@ import {
   type EntryId,
 } from "@earendil-works/pi-durable";
 import { commandName } from "./commands.js";
-import { ReviewEntry, reviewName } from "./review.js";
+import { ReviewEntry, reviewName, unstructuredReview } from "./review.js";
 import { type CodingSession, live, textOf } from "./session.js";
 import { clean } from "./transcript.js";
 
@@ -56,7 +56,7 @@ async function stream(
         const { result } = entry.data;
         if (result.kind === "findings") {
           chunk += boundary() + clean(result.text) + "\n";
-          if (result.truncated) diagnostic("Review findings were truncated.");
+          if (!result.report && !result.truncated) diagnostic(unstructuredReview);
         }
         continue;
       }

@@ -331,10 +331,19 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - One task-owned conversation in the same Durable Harness does the review. It
   inherits the current model, thinking and guarded provider route, but starts
   with only reviewer instructions and the supplied scope, not the parent
-  transcript. It has only confined `read`, `find`, `grep` and `diff` tools, no
-  shell, edits, MCP, codemode or other review calls. Scope is an instruction,
+  transcript. Wu identifies known project instruction files by eligible
+  launch-relative path, not by injecting their contents or user instructions.
+  It has confined `read`, `find`, `grep` and `diff`, and can
+  discover and load eligible shared Wu skills on demand by name. Only the
+  already-validated skill catalog is available; model-disabled skills,
+  arbitrary home files and skill references do not gain access. The child also
+  has its own `review_report` tool. It has no shell, edits, MCP, codemode or
+  other review calls. Scope is an instruction,
   not a file allowlist. The caller assigns the work. No automatic diff,
-  authorship inference or session snapshot is supplied.
+  authorship inference or session snapshot is supplied. The reviewer is
+  instructed to check relevant callers, tests and contracts, seek contrary
+  evidence, explain the consequences of findings, and disclose coverage gaps
+  rather than issuing an approval verdict.
 - Only the reviewer raises the confined file limit to 256 KiB. Its `read` accepts
   a 1-based line `offset` and positive line `limit`, returning up to 2,000 lines
   or 50 KiB of text with a continuation offset. Oversized lines are reported,
@@ -352,6 +361,15 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   coverage. Unavailable comparisons (including linked worktrees with external
   Git metadata, non-Git directories and missing sandbox or Command Line Tools)
   are errors, not clean results.
+- The reviewer calls `review_report` by itself to end the run. Wu requires a
+  successful committed result matching the answered round, not the model's
+  tool arguments or an earlier call. Its fixed report records what was
+  checked, explicit completeness, up to 16 defect or advice findings with
+  explanations and optional locations or suggestions, and up to 10 limitations.
+  An incomplete report needs a limitation. The report is bounded at 12 KiB
+  and its rendered text at 240 lines; oversize is rejected, not silently cut.
+  Only a valid complete report with no findings yields “No issues found.”
+  Freeform answers are preserved as unstructured text, without verified coverage.
 - The terminal shows progress and folds the committed findings into one review
   row, without a child view in the transcript. In an interactive Wu TUI running
   inside Rex (`REX_BLOCK` and `REX_SERVER`), a newly created review also opens a
@@ -377,8 +395,8 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   diagnostics to stderr. An explicit print review that cannot complete exits
   nonzero; a failed model tool does not itself fail the parent turn.
 - Esc stops a live reviewer and discards paused work, as elsewhere. On
-  `/continue`, use committed final findings if present; otherwise settle the
-  review as “Review interrupted,” including a review still waiting to start in
+  `/continue`, use the committed report or legacy final text if present;
+  otherwise settle the review as “Review interrupted,” including a review still waiting to start in
   a committed sequential tool round. Recovery never dispatches that review.
   The parent can continue with the restored result or diagnostic and make new
   calls in a later round.

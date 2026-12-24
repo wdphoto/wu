@@ -16,7 +16,8 @@ import {
   type TranscriptView,
 } from "@earendil-works/pi-durable";
 import { live, textOf, withdrawn } from "./session.js";
-import { ReviewEntry, reviewName, reviewStatus } from "./review.js";
+import { findingsProblem, ReviewEntry, reviewName, reviewStatus } from "./review.js";
+import { reportLabel } from "./review-report.js";
 
 export const clean = (text: string) =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
@@ -462,7 +463,23 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
   row.failed = msg.isError;
   if (exit) addMeta(row, "exit " + exit);
   else if (!msg.isError && msg.toolName === "bash") addMeta(row, "exit 0");
-  else if (!msg.isError && msg.toolName === reviewName) addMeta(row, "Review complete");
+  else if (!msg.isError && msg.toolName === reviewName) {
+    // Partial findings still succeed as a tool result so the caller can use them.
+    const incomplete = diagnostics.some(
+      ({ code }) =>
+        code === "review_incomplete" || code === "review_truncated" || code === "truncated",
+    );
+    const unstructured = diagnostics.some(({ code }) => code === "review_unstructured");
+    if (incomplete) row.failed = true;
+    addMeta(
+      row,
+      incomplete
+        ? "Review incomplete"
+        : unstructured
+          ? "Review complete · unstructured"
+          : "Review complete",
+    );
+  }
   if (msg.isError) {
     if (row.name === reviewName && error?.code === "interrupted")
       addMeta(row, "Review interrupted");
@@ -624,8 +641,13 @@ export function rows(view: TranscriptView) {
       const { result } = event;
       if (result.kind === "findings") {
         row.pages = pages(clean(result.text));
-        addMeta(row, "Review complete");
-        if (result.truncated) addMeta(row, "truncated");
+        const problem = findingsProblem(result);
+        if (problem) row.failed = true;
+        addMeta(
+          row,
+          problem ??
+            (result.report ? reportLabel(result.report) : "Review complete · unstructured"),
+        );
       } else {
         row.failed = true;
         row.pages = [];

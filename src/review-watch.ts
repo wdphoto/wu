@@ -16,6 +16,7 @@ import { stripVTControlCharacters } from "node:util";
 import { apply, assertValidOp } from "@earendil-works/chord/delta";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { lostReview, reviewTaskName } from "./review.js";
+import { reportLabel, reviewReport } from "./review-report.js";
 
 const schemaVersion = 3;
 const taskStatuses = new Set([
@@ -544,8 +545,14 @@ function outcomeStatus(task: ReadTask): { status: string; finding?: TerminalFind
   if (!isRecord(outcome)) return { status: lostReview };
   const result = isRecord(outcome.result) ? outcome.result : undefined;
   if (result?.kind === "findings") {
+    const report = reviewReport(result.report);
     return {
-      status: "Review complete",
+      status:
+        result.truncated === true || (result.report !== undefined && !report)
+          ? "Review incomplete"
+          : report
+            ? reportLabel(report)
+            : "Review complete · unstructured",
       finding: {
         text: typeof result.text === "string" ? cleanText(result.text) : "",
         truncated: result.truncated === true,

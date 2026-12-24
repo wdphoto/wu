@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { inspectRecovery } from "./recovery.js";
 import {
   checkpointIdle,
@@ -108,6 +108,7 @@ import { providerBearerToken } from "./pi-auth.js";
 import { boundedNotice } from "./rex-watch.js";
 import {
   CommandReviewDoc,
+  findingsProblem,
   lostReview,
   reconcileCommandReview,
   ReviewEntry,
@@ -1045,6 +1046,10 @@ async function openSessionAttempt(
     isRoot: (id) => id === rootId,
     recoveredRound: () => recoveredReviewRound,
     watch: startReviewWatch,
+    skills: resources?.skills,
+    instructionPaths: resources?.instructions.files
+      .filter((file) => file.scope === "project")
+      .map((file) => relative(cwd, file.path)),
     checkoutProblem,
   });
   if (review.child) {
@@ -2168,7 +2173,7 @@ async function openSessionAttempt(
           startReviewWatch(id);
           // Never hold the keyboard admission line while the reviewer runs.
           const { outcome } = (await harness.waitForTask(id, ctx)).state;
-          if (outcome.result?.kind === "findings") return;
+          if (outcome.result?.kind === "findings") return findingsProblem(outcome.result);
           if (outcome.result) return reviewStatus(outcome.result);
           await ordered(reconcileReview);
           throw Error(lostReview);

@@ -13,7 +13,7 @@ const { open, fake } = fauxSession(process.cwd(), file);
 const read = call("read", { path: "subject.txt" });
 const review = call("review", { scope }, { id: "review-call" });
 function cutAt(write: StorageWrite) {
-  if (phase === "answered")
+  if (phase === "answered" || phase === "answered-report")
     return (
       write.type === "submission" &&
       write.value.type === "input" &&
@@ -77,7 +77,20 @@ fake.setResponses([
   ...(source === "tool"
     ? [reply(phase === "sequential" ? [read, review] : review, { stopReason: "toolUse" })]
     : []),
-  () => (phase === "in-flight" ? cut() : reply(finding)),
+  () => {
+    if (phase === "in-flight") cut();
+    if (phase === "answered-report")
+      return reply(
+        call("review_report", {
+          complete: true,
+          summary: finding,
+          findings: [],
+          limitations: [],
+        }),
+        { stopReason: "toolUse" },
+      );
+    return reply(finding);
+  },
 ]);
 const session = await open();
 if (source === "tool") await session.send("Please get a fresh review.");
