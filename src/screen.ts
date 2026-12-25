@@ -938,8 +938,8 @@ export class Footer {
     const counts = this.used && this.size ? dim(this.used + "/" + this.size) : "";
     const percent = this.usage ? dim(this.usage) : "";
     const rateText = liveRate ? `${speed}t/s` : average ? `~${average}t/s` : "";
-    // Reserve the sign's cell across live/held transitions. Counts always
-    // end the stats cluster; the percentage is the first piece to drop.
+    // Reserve the sign's cell across live/held transitions. The trailing
+    // percentage is the first piece to drop.
     const opacity = liveRate ? 1 : 0.5 + fade / (2 * RATE_FADE_MS);
     const slimRate = rateText ? paintRate(rateText, opacity, this.theme) : "";
     // The single row shares its remaining cells with quota. Let footerRow
@@ -948,8 +948,8 @@ export class Footer {
       singleRow || !rateText ? slimRate : paintRate(rateText.padStart(7), opacity, this.theme);
     const combine = (...parts: string[]) => parts.filter(Boolean).join(dim(" · "));
     const stats = [
-      combine(rate, percent, counts),
-      combine(slimRate, percent, counts),
+      combine(rate, counts, percent),
+      combine(slimRate, counts, percent),
       combine(rate, counts),
       combine(slimRate, counts),
       counts,

@@ -120,9 +120,9 @@ test("active file tool keeps context before a case-sensitive filename fallback",
   f.used = "47.4k";
   f.size = "128k";
   f.usage = "37%";
-  assert.match(plain(f, 48)[0] ?? "", /^■ edit src\/Screen\.ts\s+37% · 47\.4k\/128k$/);
-  assert.match(plain(f, 36)[0] ?? "", /^■ edit Screen\.ts\s+37% · 47\.4k\/128k$/);
-  assert.match(plain(f, 27)[0] ?? "", /^■ edit\s+37% · 47\.4k\/128k$/);
+  assert.match(plain(f, 48)[0] ?? "", /^■ edit src\/Screen\.ts\s+47\.4k\/128k · 37%$/);
+  assert.match(plain(f, 36)[0] ?? "", /^■ edit Screen\.ts\s+47\.4k\/128k · 37%$/);
+  assert.match(plain(f, 27)[0] ?? "", /^■ edit\s+47\.4k\/128k · 37%$/);
 });
 
 test("file targets are sanitized and never inferred from generic tool arguments", () => {
@@ -268,7 +268,7 @@ test("alert and notice share row three only when both are intact", () => {
   f.important = ["summary queued · esc to discard"];
   f.quota = "42% ↻1h27m";
   f.setStatus("copied last answer");
-  assert.match(plain(f, 60)[0] ?? "", /37% · 47\.4k\/128k/);
+  assert.match(plain(f, 60)[0] ?? "", /47\.4k\/128k · 37%/);
   assert.equal(plain(f, 60)[1], "summary queued · esc to discard · copied last answer");
   assert.match(plain(f, 34)[0] ?? "", /^■ edit\s+copied last answer$/);
   assert.equal(plain(f, 34)[1], "summary queued · esc to discard");
@@ -291,17 +291,17 @@ test("a single wide footer row keeps context and complete Go windows, or both me
   f.usage = "37%";
   f.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
   const render = () => stripVTControlCharacters(f.render(100, true)[0] ?? "");
-  assert.match(render(), /■ idle\s+37% · 47\.4k\/128k {2}30% ↻1h30m · 60% ↻5d · 50% ↻29d/);
+  assert.match(render(), /■ idle\s+47\.4k\/128k · 37% {2}30% ↻1h30m · 60% ↻5d · 50% ↻29d/);
   const note = "copied last answer";
   f.setStatus(note);
-  const minimum = visibleWidth(` ■ idle ${note}  37% · 47.4k/128k  ${f.quota} `);
+  const minimum = visibleWidth(` ■ idle ${note}  47.4k/128k · 37%  ${f.quota} `);
   assert.match(
     stripVTControlCharacters(f.render(minimum, true)[0] ?? ""),
-    /copied last answer {2}37% · 47\.4k\/128k {2}30% ↻1h30m · 60% ↻5d · 50% ↻29d/,
+    /copied last answer {2}47\.4k\/128k · 37% {2}30% ↻1h30m · 60% ↻5d · 50% ↻29d/,
   );
   assert.match(
     stripVTControlCharacters(f.render(minimum - 1, true)[0] ?? ""),
-    /copied last answer {2}37% · 47\.4k\/128k {2}60% ↻5d/,
+    /copied last answer {2}47\.4k\/128k · 37% {2}60% ↻5d/,
   );
   assert.equal(
     stripVTControlCharacters(f.render(39, true)[0] ?? "").trim(),
@@ -459,7 +459,7 @@ test("the average survives tools and waits but starts fresh with the next turn's
   assert.equal(meter.read(11000).average, 30);
 });
 
-test("footer orders rate, optional percent and right-aligned counts, then fades only the average", () => {
+test("footer orders rate, counts and optional percentage, then fades only the average", () => {
   const f = new Footer();
   f.theme = "dark";
   f.phase = "stream";
@@ -471,14 +471,14 @@ test("footer orders rate, optional percent and right-aligned counts, then fades 
   f.meter.observe("one", 1000, 2600);
   const line = (width: number, now: number) => f.render(width, false, now)[0] ?? "";
   const render = (width: number, now: number) => stripVTControlCharacters(line(width, now)).trim();
-  assert.match(render(70, 2600), /94t\/s · 43% · 116\.8k\/272k$/);
+  assert.match(render(70, 2600), /94t\/s · 116\.8k\/272k · 43%$/);
   assert.match(render(31, 2600), /94t\/s · 116\.8k\/272k$/);
   const active = line(70, 2600);
   assert.ok(active.includes("\x1b[2m  94t/s"));
   f.meter.observe(undefined, 0, 2650);
   f.phase = "tool";
   f.tool = { name: "bash" };
-  assert.match(render(70, 2650), /~96t\/s · 43% · 116\.8k\/272k$/);
+  assert.match(render(70, 2650), /~96t\/s · 116\.8k\/272k · 43%$/);
   assert.equal(f.nextDelay(2650), 40);
   const fading = line(70, 2775);
   const faded = line(70, 3000);
@@ -488,9 +488,9 @@ test("footer orders rate, optional percent and right-aligned counts, then fades 
     stripVTControlCharacters(active).indexOf("116.8k"),
     stripVTControlCharacters(faded).indexOf("116.8k"),
   );
-  assert.equal(render(70, 3000).split("116.8k")[1], "/272k");
+  assert.equal(render(70, 3000).split("116.8k")[1], "/272k · 43%");
   f.phase = "finished";
-  assert.match(render(70, 4500), /~96t\/s · 43% · 116\.8k\/272k$/);
+  assert.match(render(70, 4500), /~96t\/s · 116\.8k\/272k · 43%$/);
   assert.equal(f.nextDelay(4500), undefined);
 });
 
@@ -518,7 +518,7 @@ test("single-row rate padding yields to complete quota at the exact boundary", (
     [1000, "10t/s"],
     [2000, "~10t/s"],
   ] as const) {
-    const expected = ` ■ reply ${rate} · 37% · 47.4k/128k  60% ↻5d `;
+    const expected = ` ■ reply ${rate} · 47.4k/128k · 37%  60% ↻5d `;
     const width = visibleWidth(expected);
     const row = (w: number) => stripVTControlCharacters(f.render(w, true, now)[0] ?? "");
     assert.equal(row(width), expected);
@@ -591,8 +591,8 @@ test("C keeps provider examples inside three rows at every cell boundary", () =>
       const text = lines.map((l) => stripVTControlCharacters(l).trim());
       if (w >= 40) assert.match(text[0] ?? "", /wu\//);
       if (w >= 32) assert.match(text[1] ?? "", /43t\/s/);
-      if (w === 40) assert.match(text[1] ?? "", /43t\/s · 37% · 47\.4k\/128k$/);
-      if (w >= 52) assert.match(text[1] ?? "", /^■ reply\s+43t\/s · 37% · 47\.4k\/128k$/);
+      if (w === 40) assert.match(text[1] ?? "", /43t\/s · 47\.4k\/128k · 37%$/);
+      if (w >= 52) assert.match(text[1] ?? "", /^■ reply\s+43t\/s · 47\.4k\/128k · 37%$/);
       if (w >= 80 && provider !== "custom-界")
         assert.ok(
           text[0]?.endsWith([label ?? provider, modelAbbreviation(model), "high"].join("/")),

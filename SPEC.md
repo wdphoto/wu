@@ -43,7 +43,7 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   call. Neither they nor the footer reconstruct time before observation.
 - With room for three rows, the footer shows checkout/branch and compact model
   identity; the activity light and action next to the output rate, context
-  percentage when it fits, and used/capacity at the right edge; then observed
+  used/capacity, and a trailing percentage when it fits; then observed
   active-turn time in whole seconds beside bracketed prompt position and plan
   quota. Tight panes may abbreviate or omit details. The live `t/s` is a short-
   window estimate of observed model output, not a count reported by the provider.
