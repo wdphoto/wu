@@ -103,7 +103,7 @@ test("short OpenCode Go panes keep the phase and the picker usable", async (t) =
     cli,
     env,
     async (tty, expect) => {
-      await expect("Idle");
+      await expect("idle");
       await expect("60% ↻5d");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
@@ -117,7 +117,7 @@ test("short OpenCode Go panes keep the phase and the picker usable", async (t) =
     cli,
     env,
     async (tty, expect) => {
-      await expect("Idle");
+      await expect("idle");
       await expect("60% ↻5d");
       tty.write("\x1b[109;3u");
       await expect("Model picker");

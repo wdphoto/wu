@@ -1,14 +1,22 @@
-// Durable publishes cumulative partials, not a token stream. Keep only counts
-// from the last second. A delayed flush pays for the preceding silence.
+// Durable publishes cumulative partials, not a token stream. Estimate from
+// their growth: one second of samples for the live rate and the observed
+// generation spans of the current turn for the held average.
 export class Tokometer {
   private samples: { at: number; rate: number }[] = [];
   private last = 0;
   private chars = 0;
   private peak = 0;
   private attempt?: string;
+  private turnChars = 0;
+  private turnMs = 0;
+  private average = 0;
 
-  observe(key: string | undefined, chars: number, now: number, _output = 0) {
-    if (key !== this.attempt) {
+  observe(key: string | undefined, chars: number, now: number, newTurn = false) {
+    if (newTurn) {
+      this.turnChars = 0;
+      this.turnMs = 0;
+    }
+    if (key !== this.attempt || newTurn) {
       if (this.attempt !== undefined) this.end();
       if (key !== undefined) this.start(now);
       this.attempt = key;
@@ -25,7 +33,15 @@ export class Tokometer {
   private sample(chars: number, now: number) {
     if (chars <= this.chars) return;
     if (!this.chars) this.peak = 0;
-    const rate = (chars - this.chars) / 4 / Math.max(1, (now - this.last) / 1000);
+    const growth = chars - this.chars;
+    const elapsed = Math.max(0, now - this.last);
+    const rate = growth / 4 / Math.max(1, elapsed / 1000);
+    // Each attempt starts its own measured span. Tools, backoff and deferred
+    // waits do not contribute seconds, and time after the final sample does
+    // not drag the estimate down. Keep the old average until real new output.
+    this.turnChars += growth;
+    this.turnMs += elapsed;
+    this.average = Math.max(1, Math.round(this.turnChars / 4 / Math.max(1, this.turnMs / 1000)));
     this.last = now;
     this.chars = chars;
     this.samples.push({ at: now, rate });
@@ -45,6 +61,12 @@ export class Tokometer {
     const speed = this.speed(now);
     const expiry = this.samples[0]?.at;
     const delay = expiry === undefined ? undefined : Math.max(0, expiry + 1000 - now);
-    return { speed: Math.round(speed), peak: Math.round(this.peak), delay };
+    // Zero signals an expired window, even when a fresh delta is under half a token/s.
+    return {
+      speed: speed > 0 ? Math.max(1, Math.round(speed)) : 0,
+      average: this.average,
+      peak: this.peak > 0 ? Math.max(1, Math.round(this.peak)) : 0,
+      delay,
+    };
   }
 }

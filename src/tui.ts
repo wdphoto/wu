@@ -246,21 +246,33 @@ export function observeMeter(
   paused: boolean,
   now: number,
 ) {
-  if (paused) return;
+  if (paused) {
+    meter.observe(undefined, 0, now);
+    return;
+  }
   const entry = latestAnswer(next);
-  const final = entry && entry.id !== latestAnswer(view)?.id ? entry.model?.[0] : undefined;
+  const prior = live(view).run;
   const { run, generation } = live(next);
+  // Generation tasks change after tools. A new queued prompt can also start
+  // without an idle frame, so compare the stable run entry and first input.
+  const newTurn =
+    run !== undefined &&
+    (!prior ||
+      (run.first !== undefined && prior.first !== undefined && run.first !== prior.first) ||
+      (run.inputs[0] !== undefined &&
+        prior.inputs[0] !== undefined &&
+        run.inputs[0] !== prior.inputs[0]));
   // An overflow may commit an error and restart after compaction without
   // incrementing the attempt. A coalesced watch still sees the new entry.
   const key =
-    run && generation && !generation.retry
+    run && generation && !generation.retry && !generation.deferred
       ? [run.taskId, run.turns, generation.attempt, entry?.id].join(":")
       : undefined;
   meter.observe(
     key,
     generation?.message ? outputLength(generation.message.content) : 0,
     now,
-    final?.role === "assistant" ? final.usage.output : 0,
+    newTurn,
   );
 }
 
@@ -371,7 +383,7 @@ async function edit(
     const text = lastReplyText();
     if (!text) throw Error("No committed reply to copy.");
     await (options.clipboard ?? copyToClipboard)(text);
-    statusNote("Copied last answer");
+    statusNote("copied last answer");
   }
   let editorAbort: AbortController | undefined;
   let editorWork: Promise<void> | undefined;
@@ -396,7 +408,7 @@ async function edit(
       if (result.status === "complete") {
         // The editor renders only visible text; setText strips controls/ANSI.
         editor.setText(result.content);
-        statusNote("Draft updated from external editor.");
+        statusNote("draft updated from external editor.");
       } else note = result.message;
       ui.start();
       render();
@@ -1027,7 +1039,7 @@ async function edit(
               "Unsupported level: " + level + ". Thinking options: " + result.levels.join(" · ");
           else
             statusNote(
-              "Thinking set: " +
+              "thinking set: " +
                 thinkingText(result.thinkingLevel) +
                 ("queued" in result && result.queued ? " · next turn" : ""),
             );
@@ -1266,7 +1278,9 @@ async function edit(
     const wrappedFooter = wrapPickerFooter(footer, Math.max(1, width - 2), 2);
     const cellsFixed = 7 + wrappedFooter.length;
     const cells = available >= cellsFixed + 1;
-    const rowsAvailable = cells ? Math.max(1, available - cellsFixed) : Math.max(1, available - 3);
+    // Borders belong only to the full panel: compact space buys results.
+    const fixed = cells ? cellsFixed : 3;
+    const rowsAvailable = Math.max(1, available - fixed);
     let start = 0;
     if (state.entries.length > rowsAvailable) {
       start = Math.max(
@@ -1323,17 +1337,7 @@ async function edit(
       `filter › ${state.query || dim(pickerSearchHint(state))}`,
       width,
     );
-    const withBorders = available >= 6;
-    return withBorders
-      ? [
-          dim("─".repeat(Math.max(0, width))),
-          header,
-          search,
-          ...rows,
-          truncateToWidth(clean(footer), width),
-          dim("─".repeat(Math.max(0, width))),
-        ]
-      : [header, search, ...rows, truncateToWidth(clean(footer), width)];
+    return [header, search, ...rows, truncateToWidth(clean(footer), width)];
   }
 
   function pickerKey(data: string) {
@@ -1375,15 +1379,15 @@ async function edit(
         const result = await session.cycleThinking();
         const modelText = modelRefText(result.ref);
         if (result.levels.length === 0) {
-          statusNote(`Thinking options: none · no cycle · ${modelText}`);
+          statusNote(`thinking options: none · no cycle · ${modelText}`);
           return;
         }
         if (result.levels.length === 1) {
-          statusNote(`Thinking options: ${result.levels[0]} · only one level · ${modelText}`);
+          statusNote(`thinking options: ${result.levels[0]} · only one level · ${modelText}`);
           return;
         }
         statusNote(
-          `Thinking set: ${result.thinkingLevel}${"queued" in result && result.queued ? " · next turn" : ""} · ${modelText}`,
+          `thinking set: ${result.thinkingLevel}${"queued" in result && result.queued ? " · next turn" : ""} · ${modelText}`,
         );
       } finally {
         selecting--;
@@ -1481,7 +1485,7 @@ async function edit(
         }
         colors = arg;
       }
-      statusNote("Theme: " + colors + " · /theme dark | light | terminal");
+      statusNote("theme: " + colors + " · /theme dark | light | terminal");
     } else if (cmd === "/help") note = help;
     else if (cmd === "/hotkeys") note = hotkeys;
     else if (cmd === "/copy") await copyReply();
@@ -1535,7 +1539,7 @@ async function edit(
         if (action === "login") {
           await session.mcp.login(target, {
             openUrl: (url) => {
-              statusNote("Open: " + url.href);
+              statusNote("open: " + url.href);
               const opener = process.platform === "darwin" ? "open" : "xdg-open";
               try {
                 const child = spawn(opener, [url.href], { stdio: "ignore", detached: true });
@@ -1544,20 +1548,20 @@ async function edit(
               } catch {}
             },
           });
-          statusNote(`Signed in to MCP server "${target}".`);
+          statusNote(`signed in to MCP server "${target}".`);
         } else if (action === "logout") {
           const removed = session.mcp.logout(target);
           statusNote(
             removed
-              ? `Signed out of MCP server "${target}".`
-              : `No stored OAuth credentials for MCP server "${target}".`,
+              ? `signed out of MCP server "${target}".`
+              : `no stored OAuth credentials for MCP server "${target}".`,
           );
         } else if (action === "reconnect") {
           await session.mcp.reconnect(target);
-          statusNote(`Reconnected MCP server "${target}".`);
+          statusNote(`reconnected MCP server "${target}".`);
         } else {
           await session.mcp.setEnabled(target, action === "enable");
-          statusNote(`${action === "enable" ? "Enabled" : "Disabled"} MCP server "${target}".`);
+          statusNote(`${action === "enable" ? "enabled" : "disabled"} MCP server "${target}".`);
         }
         const status = session.mcp.status().find((item) => item.name === target);
         if (status) {
@@ -1607,17 +1611,17 @@ async function edit(
         throw Error("Draft not empty; clear it before restoring a withdrawn prompt.");
       editor.setText(draftDisplay(item.text));
       markLiteral(item.text);
-      statusNote("Restored withdrawn prompt #" + index + " to the editor (not sent).");
+      statusNote("restored withdrawn prompt #" + index + " to the editor (not sent).");
     } else if (cmd === "/dismiss") {
       if (arg) {
         const index = positiveIndex(arg);
         const item = withdrawn(view).find((prompt) => prompt.seq === index);
         if (!item) throw Error("Use /dismiss N with a withdrawn prompt number.");
         await session.dismiss([item.id]);
-        statusNote("Dismissed withdrawn prompt #" + index + ".");
+        statusNote("dismissed withdrawn prompt #" + index + ".");
       } else {
         if (!(await session.dismiss())) throw Error("No withdrawn prompts to dismiss.");
-        statusNote("Dismissed withdrawn prompts.");
+        statusNote("dismissed withdrawn prompts.");
       }
     } else if (cmd === "/earlier") {
       const gap = view.items.find((item) => item.kind === "gap");
@@ -1645,7 +1649,7 @@ async function edit(
           note = "Unsupported level: " + arg + ". Thinking options: " + result.levels.join(" · ");
         else
           statusNote(
-            "Thinking set: " +
+            "thinking set: " +
               thinkingText(result.thinkingLevel) +
               ("queued" in result && result.queued ? " · next turn" : ""),
           );
@@ -1656,7 +1660,7 @@ async function edit(
         ].join("\n");
       }
     } else if (cmd === "/compact") {
-      if (session.recovery) throw Error("Resolve interrupted work first");
+      if (session.recovery) throw Error("resolve interrupted work first");
       note = await session.compact(arg);
     } else if (cmd === "/review") {
       const result = await session.review(rest);
@@ -1750,10 +1754,10 @@ async function edit(
         });
         if (stopped) return;
         const restoredNote = restored
-          ? `Restored ${restored} queued prompt${restored === 1 ? "" : "s"} to the editor`
+          ? `restored ${restored} queued prompt${restored === 1 ? "" : "s"} to the editor`
           : "";
-        const skippedNote = skipped ? `Skipped ${skipped} no longer queued` : "";
-        statusNote([restoredNote, skippedNote].filter(Boolean).join(" · ") || "No queued prompts");
+        const skippedNote = skipped ? `skipped ${skipped} no longer queued` : "";
+        statusNote([restoredNote, skippedNote].filter(Boolean).join(" · ") || "no queued prompts");
       } finally {
         dequeuing = false;
       }
@@ -1958,7 +1962,7 @@ async function edit(
       return { consume: true };
     }
     if (!shell && !picker && matchesKey(data, "ctrl+r")) {
-      if (!inspect("start")) statusNote("No tool rows to inspect");
+      if (!inspect("start")) statusNote("no tool rows to inspect");
       return { consume: true };
     }
     if (shell && (matchesKey(data, "escape") || matchesKey(data, "ctrl+c"))) {
@@ -2048,21 +2052,21 @@ async function edit(
           literalEditor === draft &&
           normalizedDraft(draft) === literalDraft;
         if (!restored && (input.startsWith("!") || commandName(input))) {
-          statusNote("Use Enter to run a command");
+          statusNote("use Enter to run a command");
         } else submit(draft, "followUp");
       }
       return { consume: true };
     }
     if (matchesKey(data, "alt+up")) {
       if (session.recovery) {
-        statusNote("Resolve interrupted work first");
+        statusNote("resolve interrupted work first");
       } else if (!shell && !attachingShell) dequeue();
       return { consume: true };
     }
     if (matchesKey(data, "ctrl+t")) {
       preservePosition();
       showThinking = !showThinking;
-      statusNote("Thinking: " + (showThinking ? "visible" : "collapsed"));
+      statusNote("thinking: " + (showThinking ? "visible" : "collapsed"));
       render();
       return { consume: true };
     }

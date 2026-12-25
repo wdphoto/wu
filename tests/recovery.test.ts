@@ -49,9 +49,9 @@ test("the terminal shows queued input before continuing a not-yet-started comman
   await runTerminal(cwd, script, {}, async (tty, expect) => {
     await expect("Follow-up: queued follow-up");
     await expect("bash not started");
-    await expect("Paused");
+    await expect("paused");
     tty.write("\x1b[1;3A");
-    await expect("Resolve interrupted work first");
+    await expect("resolve interrupted work first");
     assert.equal(existsSync(join(cwd, "marker")), false);
     const path = "/Users/example/Desktop/Screenshot with spaces.png";
     tty.write(`\x1b[200~${path}\x1b[201~\r`);
@@ -128,11 +128,31 @@ test("the terminal identifies interrupted tools and warns about their effects", 
     {},
     async (tty, expect) => {
       await expect("echo once >> marker");
+      await expect("/continue or esc to discard");
       await expect("bash may have partially run");
-      await expect("/continue");
       tty.write("/quit\r");
     },
     ["-c"],
+  );
+});
+
+test("recovery and the blocked withdrawal notice both fit in a five-line pane", async (t) => {
+  const { cwd, file } = await fixture(t);
+  await crash(cwd, file, "tool");
+  const script = join(import.meta.dirname, "interactive.ts");
+  await runTerminal(
+    cwd,
+    script,
+    {},
+    async (tty, expect) => {
+      await expect("/continue or esc to discard");
+      tty.write("\x1b[1;3A");
+      await expect("resolve interrupted work first");
+      tty.write("/quit\r");
+    },
+    [],
+    0,
+    { cols: 56, rows: 5 },
   );
 });
 

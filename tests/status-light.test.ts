@@ -168,20 +168,20 @@ test("deferred responses show an automatic wait across resizes, then finish", as
     async (tty, expect) => {
       await expect("faux-1");
       tty.write("check\r");
-      await expect("Waiting on provider · auto-check");
+      await expect("waiting on provider · auto-check");
       for (const width of [40, 43, 67, 100, 160]) {
         tty.resize(width, 24);
         await expect("\x1b[2J");
-        await expect("Waiting on provider · auto-check");
+        await expect("waiting on provider · auto-check");
       }
       tty.resize(32, 24);
       await expect("\x1b[2J");
-      await expect("Provider wait");
+      await expect("provider wait");
       tty.write("/more 1\r");
       await expect("1 · page 1/2");
       process.kill(tty.pid, "SIGUSR2");
       await expect("Deferred answer ready.");
-      await expect("Done");
+      await expect("done");
       tty.write("/quit\r");
       await expect("cooked");
     },
@@ -267,7 +267,7 @@ test("footer outcome: aborted standalone compaction stops, and a later reply fin
     const failure = { taskId: 7, trigger: "compact", error: "old failure" };
     render({ run: { taskId: 9, turns: 0, inputs: [] }, compactionFailure: failure });
     const finished = render({ compactionFailure: failure });
-    assert.match(finished, /Done/);
+    assert.match(finished, /done/);
     assert.match(finished, /38;2;31;111;63m/);
     assert.doesNotMatch(finished, /38;2;113;0;33m/);
   } finally {
@@ -293,15 +293,15 @@ test("screen phases render their status-row terms before settling", async (t) =>
       panel.render(view, "", new Set(), new Map(), "terminal");
       return stripVTControlCharacters(panel.ui.render(40).join("\n"));
     };
-    assert.match(render({}), /Idle/);
+    assert.match(render({}), /■ idle/);
     const run = { taskId: 1, turns: 0, inputs: [] };
     const generation = { attempt: 1, deferred: { pollAt: 1234 } };
-    assert.match(render({ run, generation }), /Waiting on provider · auto-check/);
-    assert.doesNotMatch(render({ generation }), /Waiting on provider/);
-    assert.match(render({ run, generation: { ...generation, retry: { attempt: 1 } } }), /Retry/);
+    assert.match(render({ run, generation }), /waiting on provider · auto-check/);
+    assert.doesNotMatch(render({ generation }), /waiting on provider/);
+    assert.match(render({ run, generation: { ...generation, retry: { attempt: 1 } } }), /■ retry/);
     assert.match(
       render({ run, generation, compactions: [{ taskId: 2, trigger: "compact" }] }),
-      /Compact/,
+      /■ compact/,
     );
     assert.match(
       render({
@@ -309,26 +309,26 @@ test("screen phases render their status-row terms before settling", async (t) =>
         generation,
         tools: [{ callId: "a", name: "read", status: "running", taskId: 3 }],
       }),
-      /Tool/,
+      /■ read/,
     );
-    assert.match(render({ generation: { retry: { attempt: 1 } } }), /Retry/);
-    assert.match(render({ run: { taskId: 1, turns: 0, inputs: [] } }), /Thinking/);
+    assert.match(render({ generation: { retry: { attempt: 1 } } }), /■ retry/);
+    assert.match(render({ run: { taskId: 1, turns: 0, inputs: [] } }), /■ thinking/);
     assert.match(
       render({
         run: { taskId: 1, turns: 0, inputs: [] },
         generation: { message: { content: [{ type: "text", text: "partial" }] } },
       }),
-      /Reply/,
+      /■ reply/,
     );
     assert.match(
       render({
         run: { taskId: 1, turns: 0, inputs: [] },
         tools: [{ callId: "call", name: "bash", status: "running", taskId: 2 }],
       }),
-      /Tool/,
+      /■ bash/,
     );
-    assert.match(render({ compactions: [{ taskId: 3, trigger: "compact" }] }), /Compact/);
-    assert.match(render({ runFailure: { reason: "error" } }), /Failed/);
+    assert.match(render({ compactions: [{ taskId: 3, trigger: "compact" }] }), /■ compact/);
+    assert.match(render({ runFailure: { reason: "error" } }), /■ failed/);
   } finally {
     panel.dispose();
     await session.close();
@@ -358,16 +358,16 @@ test("finished solid light holds until the next prompt and still mode stops moti
   const script = join(import.meta.dirname, "interactive.ts");
   await runTerminal(cwd, script, { LIGHT_TEST: "1" }, async (tty, expect) => {
     await expect("faux-1");
-    await expect("Idle");
+    await expect("idle");
     tty.write("first\r");
     await expect("First done.");
     await expect("\x1b[32m■");
-    await expect("Done");
+    await expect("done");
     tty.write("second\r");
     await expect("\x1b[34m■");
     await expect("Second done.");
     await expect("\x1b[32m■");
-    await expect("Done");
+    await expect("done");
     tty.write("/quit\r");
     await expect("\x1b[?2004l");
   });
@@ -378,11 +378,11 @@ test("finished solid light holds until the next prompt and still mode stops moti
     { LIGHT_TEST: "1", WU_REDUCED_MOTION: "1" },
     async (tty, expect) => {
       await expect("faux-1");
-      await expect("Idle");
+      await expect("idle");
       tty.write("first\r");
       await expect("First done.");
       await expect("\x1b[32m■");
-      await expect("Done");
+      await expect("done");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
     },

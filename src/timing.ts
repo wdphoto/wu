@@ -71,6 +71,16 @@ export class WorkTimer {
     return this.runStart !== undefined || this.tools.size > 0;
   }
 
+  turnClock(now: number) {
+    if (this.runStart === undefined) return undefined;
+    const seconds = Math.floor(Math.max(0, now - this.runStart) / 1000);
+    const pair = (n: number) => String(n).padStart(2, "0");
+    const hours = Math.floor(seconds / 3600);
+    return (
+      (hours ? hours + ":" : "") + pair(Math.floor(seconds / 60) % 60) + ":" + pair(seconds % 60)
+    );
+  }
+
   runElapsed(now: number) {
     return this.runStart === undefined ? undefined : formatElapsed(now - this.runStart);
   }

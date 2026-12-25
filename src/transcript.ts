@@ -22,6 +22,15 @@ import { reportLabel } from "./review-report.js";
 export const clean = (text: string) =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
   stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+// Only the path argument of a known file tool belongs in the footer. Never
+// reuse a transcript preview: it can include code, scope or arbitrary input.
+export function fileToolTarget(name: string, args: unknown) {
+  if (name !== "read" && name !== "edit" && name !== "write") return undefined;
+  if (!args || typeof args !== "object" || !("path" in args) || typeof args.path !== "string")
+    return undefined;
+  return clean(args.path).replace(/[\t\n]/g, " ") || undefined;
+}
+
 export type Row =
   | { kind: "user" | "answer" | "note" | "thinking"; text: string }
   | { kind: "withdrawn"; text: string; preview: string; reason: string; actions: string }
@@ -38,6 +47,7 @@ type ToolRow = {
   command?: string;
   code?: string;
   readOffset?: number;
+  fileTarget?: string;
   text: string;
   pages?: string[];
   spill?: string;
@@ -716,6 +726,7 @@ export function rows(view: TranscriptView) {
             typeof rawOffset === "number" && Number.isSafeInteger(rawOffset) && rawOffset > 0
               ? rawOffset
               : undefined;
+          const fileTarget = fileToolTarget(part.name, part.arguments);
           const row: ToolRow = {
             kind: "tool",
             key: item.entry.id + ":" + part.id,
@@ -727,6 +738,7 @@ export function rows(view: TranscriptView) {
             ...(command === undefined ? {} : { command }),
             ...(code === undefined ? {} : { code }),
             ...(readOffset === undefined ? {} : { readOffset }),
+            ...(fileTarget === undefined ? {} : { fileTarget }),
             ...(executedCalls ? { pending: true } : {}),
           };
           if (executedCalls) tools.set(part.id, { row, name: part.name, target });

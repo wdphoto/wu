@@ -128,16 +128,16 @@ test("Shift+Tab cycles thinking, ignores repeat/release, and reports one/zero le
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-5.4" }, async (tty, expect) => {
     await expect("gpt-5.4");
     tty.write("\x1b[Z");
-    await expect("Thinking set: off · openai/gpt-5.4");
+    await expect("thinking set: off · openai/gpt-5.4");
     tty.write("\x1b[Z");
-    await expect("Thinking set: low · openai/gpt-5.4");
+    await expect("thinking set: low · openai/gpt-5.4");
     let output = "";
     tty.onData((data) => {
       output += data;
     });
     tty.write("\x1b[9;2:1u\x1b[9;2:2u\x1b[9;2:3u");
-    await expect("Thinking set: medium · openai/gpt-5.4");
-    assert.doesNotMatch(stripVTControlCharacters(output), /Thinking set: (high|xhigh|off|low)/);
+    await expect("thinking set: medium · openai/gpt-5.4");
+    assert.doesNotMatch(stripVTControlCharacters(output), /thinking set: (high|xhigh|off|low)/);
     assert.match(stripVTControlCharacters(output), /\bmed\b/);
     tty.write("/session\r");
     await expect("Thinking: medium");
@@ -149,7 +149,7 @@ test("Shift+Tab cycles thinking, ignores repeat/release, and reports one/zero le
   await runTerminal(one, cli, { ...offline, WU_MODEL: "openai/gpt-4.1" }, async (tty, expect) => {
     await expect("gpt-4.1");
     tty.write("\x1b[Z");
-    await expect("Thinking options: off · only one level · openai/gpt-4.1");
+    await expect("thinking options: off · only one level · openai/gpt-4.1");
     tty.write("/session\r");
     await expect("Thinking: no override");
     tty.write("/quit\r");
@@ -187,7 +187,7 @@ test("Shift+Tab cycles thinking, ignores repeat/release, and reports one/zero le
   await runTerminal(zero, cli, { ...offline, WU_MODEL: "local/no-levels" }, async (tty, expect) => {
     await expect("no-levels");
     tty.write("\x1b[Z");
-    await expect("Thinking options: none · no cycle · local/no-levels");
+    await expect("thinking options: none · no cycle · local/no-levels");
     tty.write("/session\r");
     await expect("Thinking: no override");
     tty.write("/quit\r");
@@ -339,7 +339,34 @@ test("paused recovery allows picker and thinking inspection but blocks mutations
       tty.write("/model faux/faux-2\r");
       await expect("Cannot change model or thinking");
       tty.write("/compact\r");
-      await expect("Resolve interrupted work first");
+      await expect("resolve interrupted work first");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+    ["-c"],
+  );
+});
+
+test("resizing the picker into its compact layout cannot crop the recovery footer", async (t) => {
+  const cwd = await workspace(t);
+  const file = await withHome(cwd, async () => (await project(cwd)).fresh());
+  await crash(cwd, file);
+  await runTerminal(
+    cwd,
+    cli,
+    offline,
+    async (tty, expect) => {
+      await expect("/continue or esc to discard");
+      tty.write("\x0c");
+      await expect("Model picker");
+      tty.resize(100, 13);
+      await expect("\x1b[2J");
+      await expect("Model picker");
+      await expect("filter ›");
+      await expect("paused");
+      await expect("/continue or esc to discard");
+      tty.write("\x1b");
+      await pause();
       tty.write("/quit\r");
       await expect(leave);
     },
@@ -446,7 +473,7 @@ test("rapid Shift+Tab presses advance more than one thinking step", async (t) =>
       await expect("gpt-5.4");
       tty.write("\x1b[Z");
       tty.write("\x1b[Z");
-      await expect("Thinking set: low");
+      await expect("thinking set: low");
       tty.write("/session\r");
       await expect("Thinking: low");
       tty.write("/quit\r");
@@ -476,6 +503,29 @@ test("batched Ctrl+L filter Enter does not choose an unpainted picker row", asyn
       tty.write("/quit\r");
       await expect(leave);
     },
+  );
+});
+
+test("a seven-row pane can select a model with an empty draft", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    cli,
+    { ...offline, WU_MODEL: "openai/gpt-5.4" },
+    async (tty, expect) => {
+      await expect("idle");
+      tty.write("\x0c");
+      await expect("Model picker");
+      tty.write("gpt-4.1");
+      await expect("filter › gpt-4.1");
+      await expect("gpt-4.1");
+      tty.write("\r");
+      await expect("openai/gpt-4.1 ");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+    [],
+    0,
+    { cols: 80, rows: 7 },
   );
 });
 
@@ -888,7 +938,7 @@ test("Option+L lists all thinking levels, applies a supported one, and Shift+Tab
   await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-5.4" }, async (tty, expect) => {
     await expect("gpt-5.4");
     tty.write("/thinking high\r");
-    await expect("Thinking set: high");
+    await expect("thinking set: high");
     tty.write("\x1b[108;3u");
     await expect("Thinking levels");
     await expect("minimal");
@@ -897,16 +947,16 @@ test("Option+L lists all thinking levels, applies a supported one, and Shift+Tab
     tty.write("\x1b[A");
     await expect("Thinking medium · select to set · draft preserved below");
     tty.write("\r");
-    await expect("Thinking set: medium");
+    await expect("thinking set: medium");
     tty.write("\x1b[Z");
-    await expect("Thinking set: high");
+    await expect("thinking set: high");
     tty.write("\x1b[108;3u");
     await expect("Thinking levels");
     await expect("Thinking high · current · draft preserved below");
     tty.write("current");
     await expect("filter › current");
     tty.write("\r");
-    await expect("Thinking set: high");
+    await expect("thinking set: high");
     tty.write("\x1b[108;3u");
     await expect("Thinking levels");
     tty.write("minimal");
@@ -928,7 +978,7 @@ test("selecting a new low-capable model defaults thinking to low", async (t) => 
     async (tty, expect) => {
       await expect("gpt-5.4");
       tty.write("/thinking high\r");
-      await expect("Thinking set: high");
+      await expect("thinking set: high");
       tty.write("/model openai/gpt-6-luna\r");
       await expect("Model set: openai/gpt-6-luna");
       await expect("Thinking: low");
@@ -1147,9 +1197,9 @@ test("a batched Shift+Tab and Option+L keeps the cycle and opens nothing", async
     });
     await expect("gpt-5.4");
     tty.write("/thinking high\r");
-    await expect("Thinking set: high");
+    await expect("thinking set: high");
     tty.write("\x1b[Z\x1b[108;3u");
-    await expect("Thinking set: xhigh");
+    await expect("thinking set: xhigh");
     await pause();
     assert.doesNotMatch(stripVTControlCharacters(output), /Thinking levels/);
     tty.write("/session\r");

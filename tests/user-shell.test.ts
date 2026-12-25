@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
+import { stripVTControlCharacters } from "node:util";
 import { workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 const script = join(import.meta.dirname, "interactive.ts");
@@ -122,8 +123,8 @@ test("long unbroken shell output folds by screen width without changing phase", 
     tty.write("\x1b");
     tty.resize(95, 29);
     await expect("\x1b[2J");
-    await expect("Idle");
-    assert.doesNotMatch(raw, /Failed/);
+    await expect("idle");
+    assert.doesNotMatch(stripVTControlCharacters(raw), /■ failed/);
     tty.write("/quit\r");
   });
 });

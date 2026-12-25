@@ -65,7 +65,7 @@ test("withdrawn follow-ups are durable, ordered and keep the primary failure", a
     await assert.rejects(first, /model_error|permanent|error/);
     await assert.rejects(second, /run_failed/);
     await assert.rejects(third, /run_failed/);
-    assert.match(progress, /^1\/3 · /);
+    assert.match(progress, /^\d\d:\d\d \[1\/3\]/);
     const notes = withdrawn(await viewOf(session));
     assert.deepEqual(
       notes.map((item) => ({ text: item.text, reason: item.reason })),

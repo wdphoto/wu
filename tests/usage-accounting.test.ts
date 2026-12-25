@@ -521,10 +521,10 @@ native(
         await expect("25% ↻");
         tty.write("First prompt\r");
         await expect("First answer.");
-        await expect("Done");
+        await expect("done");
         tty.write("Second prompt\r");
         await expect("Second answer.");
-        await expect("Done");
+        await expect("done");
         tty.write("/usage\r");
         await expect(breakdown(2));
         await expect("Session model usage: 30 tokens");

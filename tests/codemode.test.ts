@@ -489,14 +489,29 @@ await tools.bash({ command: "sleep 5" });`,
     assert.doesNotMatch(text, /@options/);
     assert.match(text, /2 nested/);
     assert.match(text, /…\s+bash\s+\{"command":"sleep 5"\}\s+\d\.\ds/);
-    assert.match(text, /■ 0\/0/);
+    assert.match(text, /■ bash/);
     const footer = text
       .split("\n")
       .slice(-2)
       .map((line) => line.trim());
-    assert.match(footer[0] ?? "", /^■ 0\/0.* · bash$/);
-    assert.match(footer[1] ?? "", /^1\/1 · Tool · turn \d+\.\ds$/);
+    assert.match(footer[0] ?? "", /^■ bash(?:\s|$)/);
+    assert.match(footer[1] ?? "", /^\d\d:\d\d \[1\/1\]$/);
     assert.doesNotMatch(footer.join("\n"), /sleep 5/);
+    const state = live(snapshot);
+    const children = state.nestedTools?.map((slot) =>
+      slot.name === "bash" && slot.status === "running"
+        ? { ...slot, name: "read", arguments: { path: "Src/界.TS" } }
+        : slot,
+    );
+    assert.ok(children?.length);
+    panel.render(
+      { ...snapshot, docs: { ...snapshot.docs, "pi.live": { ...state, nestedTools: children } } },
+      "",
+      new Set(),
+      new Map(),
+      "terminal",
+    );
+    assert.match(stripVTControlCharacters(panel.ui.render(60).at(-2) ?? ""), /■ read Src\/界\.TS/);
     assert.doesNotMatch(text, /↑|t\/s/);
     await session.abort();
     await turn;

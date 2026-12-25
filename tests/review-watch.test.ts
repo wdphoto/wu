@@ -1705,7 +1705,7 @@ native(
         tty.onData((chunk) => {
           data += chunk;
         });
-        await expect("Idle");
+        await expect("idle");
         tty.write("/review Check the count.\r");
         await expect("review-watch block could not open: boom server down");
         const deadline = Date.now() + 4000;
@@ -1751,7 +1751,7 @@ native(
         tty.onData((chunk) => {
           data += chunk;
         });
-        await expect("Idle");
+        await expect("idle");
         tty.write("/review Check the count.\r");
         await until(
           () =>

@@ -151,7 +151,10 @@ export async function inspectRecovery(
       return message(true);
     },
     get footer() {
-      return message(false);
+      if (!pending) return undefined;
+      // Footer clipping must leave the recovery commands at the front.
+      const action = cancelling ? "esc to finish" : "/continue or esc to discard";
+      return action + " · " + status(false);
     },
     get queued() {
       return pending ? inbox?.items : undefined;

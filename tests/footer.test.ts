@@ -13,6 +13,7 @@ import {
   statusNoteOpacity,
 } from "../dist/screen.js";
 import { modelAbbreviation, modelChoices, shortName } from "../dist/names.js";
+import { fileToolTarget } from "../dist/transcript.js";
 import { Tokometer } from "../dist/tokometer.js";
 import { LIGHT_INKS, LIGHT_TERMS, type LightPhase } from "../dist/status-light.js";
 
@@ -84,48 +85,83 @@ test("thinking labels use their natural width at the right margin", () => {
   })) {
     footer.details = ["openai", "luna", footerThinkingLabel(level)];
     const line = stripVTControlCharacters(footer.renderTop(60)[0] ?? "");
-    assert.ok(line.endsWith(`openai · luna · ${label} `));
+    assert.ok(line.endsWith(`openai/luna/${label} `));
   }
 });
 
-test("top line puts path left and model right; dash stats + quota sit over the status row", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["openai", "luna", footerThinkingLabel("low")];
-  footer.usage = "7%";
-  footer.size = "128k";
-  footer.important = ["1 queued"];
-  const compact = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.deepEqual(compact, ["■ 1 queued", "Idle"]);
+function plain(footer: Footer, width: number) {
+  return footer.render(width).map((line) => stripVTControlCharacters(line).trim());
+}
 
-  footer.important = [];
-  const top = footer.renderTop(60).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(top.length, 1);
-  assert.match(top[0] ?? "", /^~\/Code\/wu\/ \(main\)\s+openai · luna · low$/);
-  const dash = footer.render(60).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(dash.length, 2);
-  assert.match(dash[0] ?? "", /^■ 0\/0 · 7% · 128k$/);
-  assert.equal(dash[1], "Idle");
-  assert.doesNotMatch(dash.join(" "), /↓|↑|t\/s/);
-
-  footer.theme = "dark";
-  footer.still = true;
-  footer.phase = "tool";
-  footer.tool = "bash npm test";
-  footer.quota = "Used 40% ↻15d";
-  footer.setStatus("Thinking set: high · radius/luna");
-  const raw = footer.render(60);
-  assert.equal(raw.length, 2);
-  const [row1, row2] = raw.map((line) => stripVTControlCharacters(line).trim());
-  assert.match(row1 ?? "", /^■ 0\/0 · 7% · 128k · bash npm test\s+Used 40% ↻15d$/);
-  assert.equal(row2 ?? "", "Tool  Thinking set: high · radius/luna");
-  assert.ok(raw[0]?.includes("38;2;137;180;250m"), "tool is not painted solid in the light ink");
-  assert.ok(
-    raw[1]?.includes("38;2;137;180;250mTool"),
-    "status term is not painted solid in phase ink",
+test("identity above activity and dimmed plan quota", () => {
+  const f = new Footer();
+  f.location = "~/Code/wu/ (main)";
+  f.details = ["openai", "luna", "low"];
+  assert.match(
+    stripVTControlCharacters(f.renderTop(40)[0] ?? ""),
+    /^ ~\/Code\/wu\/ \(main\)\s+openai\/luna\/low $/,
   );
-  assert.ok(raw[1]?.includes("38;2;255;221;51m"), "status output is not painted in accent");
-  assert.doesNotMatch(row2 ?? "", /\d\.\ds/);
+  assert.deepEqual(plain(f, 40), ["■ idle", ""]);
+  f.phase = "tool";
+  f.theme = "dark";
+  f.still = true;
+  f.tool = { name: "bash" };
+  f.quota = "Used 40% ↻15d";
+  assert.deepEqual(plain(f, 40), ["■ bash", "Used 40% ↻15d"]);
+  const bottom = f.render(40)[1] ?? "";
+  assert.ok(f.render(40)[0]?.includes("38;2;200;173;255mbash"));
+  assert.ok(bottom.includes("\x1b[2mUsed 40% ↻15d"));
+});
+
+test("active file tool keeps context before a case-sensitive filename fallback", () => {
+  const f = new Footer();
+  f.phase = "tool";
+  f.tool = { name: "edit", path: "src/Screen.ts" };
+  f.used = "47.4k";
+  f.size = "128k";
+  f.usage = "37%";
+  assert.match(plain(f, 48)[0] ?? "", /^■ edit src\/Screen\.ts\s+37% · 47\.4k\/128k$/);
+  assert.match(plain(f, 36)[0] ?? "", /^■ edit Screen\.ts\s+37% · 47\.4k\/128k$/);
+  assert.match(plain(f, 27)[0] ?? "", /^■ edit\s+37% · 47\.4k\/128k$/);
+});
+
+test("file targets are sanitized and never inferred from generic tool arguments", () => {
+  const args = { path: "Src/界\u001b[31m.TS", scope: "private review", command: "npm test" };
+  for (const tool of ["read", "edit", "write"])
+    assert.equal(fileToolTarget(tool, args), "Src/界.TS");
+  for (const tool of ["bash", "review", "find", "grep", "mcp__fixture__read"])
+    assert.equal(fileToolTarget(tool, args), undefined);
+  assert.equal(fileToolTarget("read", { path: false }), undefined);
+});
+
+test("the live tool name keeps steady semantic ink while the lamp changes", () => {
+  for (const theme of ["light", "dark", "terminal"] as const) {
+    const f = new Footer();
+    f.theme = theme;
+    f.phase = "tool";
+    f.tool = { name: "edit", path: "Src/界.TS" };
+    const moving = f.render(60)[0]?.split("■").at(-1);
+    f.still = true;
+    assert.equal(f.render(60)[0]?.split("■").at(-1), moving);
+    assert.notEqual(
+      f.render(60)[0]?.split("■").at(-1)?.split("edit")[0],
+      f.light.paint("edit", "tool", 1, { theme }).split("edit")[0],
+    );
+    f.important = ["/continue or esc to discard", "project moved"];
+    f.setStatus("copied last answer");
+    f.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
+    for (let width = 1; width <= 120; width++) {
+      for (const singleRow of [true, false]) {
+        const lines = f.render(width, singleRow);
+        assert.equal(lines.length, singleRow ? 1 : 2);
+        assert.ok(lines[0]?.includes("■"), `${theme} lamp at ${width}`);
+        assert.ok(
+          lines.every((line) => visibleWidth(line) <= width),
+          `${theme} width ${width}`,
+        );
+      }
+    }
+  }
 });
 
 test("status output pulses for two seconds, holds for one, then fades in 400ms", () => {
@@ -140,33 +176,33 @@ test("status output pulses for two seconds, holds for one, then fades in 400ms",
 
   const footer = new Footer();
   footer.phase = "tool";
-  footer.tool = "bash npm test";
+  footer.tool = { name: "bash" };
   footer.setStatus("Thinking set: high · radius/luna");
   footer.setStatus("Thinking set: high · radius/luna", performance.now() - 3400);
   const faded = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(faded.length, 2);
-  assert.equal(faded[0], "■ 0/0 · bash npm test");
-  assert.equal(faded[1], "Tool");
-  footer.tool = "";
+  assert.equal(faded[0], "■ bash");
+  assert.equal(faded[1], "");
+  footer.tool = undefined;
   footer.phase = "idle";
   const empty = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
   assert.equal(empty.length, 2);
-  assert.equal(empty[0], "■ 0/0");
-  assert.equal(empty[1], "Idle");
+  assert.equal(empty[0], "■ idle");
+  assert.equal(empty[1], "");
 });
 test("status row names every phase in solid phase ink", () => {
   const phases: Record<LightPhase, { term: string; ink: keyof typeof LIGHT_INKS.dark }> = {
-    idle: { term: "Idle", ink: "neutral" },
-    thinking: { term: "Thinking", ink: "work" },
-    waiting: { term: "Waiting on provider · auto-check", ink: "work" },
-    tool: { term: "Tool", ink: "work" },
-    stream: { term: "Reply", ink: "work" },
-    retry: { term: "Retry", ink: "caution" },
-    compact: { term: "Compact", ink: "compact" },
-    paused: { term: "Paused", ink: "caution" },
-    finished: { term: "Done", ink: "done" },
-    stopped: { term: "Stopped", ink: "stop" },
-    failed: { term: "Failed", ink: "fail" },
+    idle: { term: "idle", ink: "neutral" },
+    thinking: { term: "thinking", ink: "work" },
+    waiting: { term: "waiting on provider · auto-check", ink: "work" },
+    tool: { term: "tool", ink: "work" },
+    stream: { term: "reply", ink: "work" },
+    retry: { term: "retry", ink: "caution" },
+    compact: { term: "compact", ink: "compact" },
+    paused: { term: "paused", ink: "caution" },
+    finished: { term: "done", ink: "done" },
+    stopped: { term: "stopped", ink: "stop" },
+    failed: { term: "failed", ink: "fail" },
   };
   assert.deepEqual(
     LIGHT_TERMS,
@@ -189,8 +225,8 @@ test("status row names every phase in solid phase ink", () => {
       const footer = new Footer();
       footer.theme = theme;
       footer.phase = phase;
-      const raw = footer.render(40)[1] ?? "";
-      assert.equal(stripVTControlCharacters(raw).trim(), term, theme + " " + phase);
+      const raw = footer.render(40)[0] ?? "";
+      assert.equal(stripVTControlCharacters(raw).trim(), "■ " + term, theme + " " + phase);
       const expected =
         theme === "terminal"
           ? "\x1b[" + terminalCodes[ink] + "m" + term + "\x1b[0m"
@@ -200,108 +236,80 @@ test("status row names every phase in solid phase ink", () => {
   }
 });
 
-test("session progress shares the status row and yields to the phase at narrow widths", () => {
-  const footer = new Footer();
-  footer.progress = "14/16";
-  footer.phase = "thinking";
-  footer.setStatus("Copied last answer");
-  const [dash, status] = footer.render(60).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(dash, "■ 0/0");
-  assert.equal(status, "14/16 · Thinking  Copied last answer");
-  assert.equal(
-    stripVTControlCharacters(footer.render(18, true)[1] ?? "").trim(),
-    "14/16 · Thinking",
-  );
-  assert.equal(stripVTControlCharacters(footer.render(10, true)[1] ?? "").trim(), "Thinking");
+test("progress yields to phase, page and waiting remain distinct", () => {
+  const f = new Footer();
+  f.progress = "14/16";
+  f.phase = "thinking";
+  f.setStatus("copied last answer");
+  assert.deepEqual(plain(f, 60), ["■ thinking", "copied last answer"]);
+  assert.equal(plain(f, 12)[0], "■ thinking");
+  f.phase = "waiting";
+  f.progress = "10000/10000";
+  f.setStatus({ page: "123 · page 12/15", type: "bash" });
+  assert.deepEqual(plain(f, 22), ["■ provider wait", "123 · page 12/15"]);
+  assert.deepEqual(plain(f, 60), ["■ waiting on provider · auto-check", "123 · page 12/15 · bash"]);
+  f.theme = "dark";
+  f.setStatus("copied last answer", performance.now() - 500);
+  const pulse = f.render(16);
+  f.setStatus("copied last answer", performance.now() - 3200);
+  const fade = f.render(16);
+  assert.equal(pulse[0], fade[0]);
+  assert.notEqual(pulse[1], fade[1]);
+  assert.match(stripVTControlCharacters(fade[1] ?? ""), /copied last a…/);
 });
 
-test("provider wait leaves room for the selected page and transient notes", () => {
-  const footer = new Footer();
-  footer.phase = "waiting";
-  footer.progress = "12/12";
-  footer.setStatus({ page: "123 · page 12/15", type: "bash" });
-  assert.equal(
-    stripVTControlCharacters(footer.render(40)[1] ?? "").trim(),
-    "Provider wait  123 · page 12/15 · bash",
-  );
-  assert.match(stripVTControlCharacters(footer.render(32)[1] ?? ""), /Waiting.*123 · page 12\/15/);
-  footer.setStatus("Copied last answer");
+test("alert and notice share row three only when both are intact", () => {
+  const f = new Footer();
+  f.phase = "tool";
+  f.tool = { name: "edit", path: "src/screen.ts" };
+  f.used = "47.4k";
+  f.size = "128k";
+  f.usage = "37%";
+  f.important = ["summary queued · esc to discard"];
+  f.quota = "42% ↻1h27m";
+  f.setStatus("copied last answer");
+  assert.match(plain(f, 60)[0] ?? "", /37% · 47\.4k\/128k/);
+  assert.equal(plain(f, 60)[1], "summary queued · esc to discard · copied last answer");
+  assert.match(plain(f, 34)[0] ?? "", /^■ edit\s+copied last answer$/);
+  assert.equal(plain(f, 34)[1], "summary queued · esc to discard");
+  f.clearStatus();
+  assert.match(plain(f, 60)[1] ?? "", /^summary queued · esc to discard\s+42% ↻1h27m$/);
+  f.important = ["/continue or esc to discard", "x".repeat(100)];
+  f.setStatus("copied last answer");
+  assert.match(plain(f, 36)[1] ?? "", /^\/continue or esc to discard.*…$/);
+  assert.match(plain(f, 36)[0] ?? "", /copied last answer$/);
   assert.match(
-    stripVTControlCharacters(footer.render(43)[1] ?? ""),
-    /Provider wait.*Copied last answer/,
+    stripVTControlCharacters(f.render(36, true)[0] ?? ""),
+    /■ \/continue or esc to discard/,
   );
-  footer.clearStatus();
+});
+
+test("a single wide footer row keeps context and complete Go windows, or both messages", () => {
+  const f = new Footer();
+  f.used = "47.4k";
+  f.size = "128k";
+  f.usage = "37%";
+  f.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
+  const render = () => stripVTControlCharacters(f.render(100, true)[0] ?? "");
+  assert.match(render(), /■ idle\s+37% · 47\.4k\/128k {2}30% ↻1h30m · 60% ↻5d · 50% ↻29d/);
+  const note = "copied last answer";
+  f.setStatus(note);
+  const minimum = visibleWidth(` ■ idle ${note}  37% · 47.4k/128k  ${f.quota} `);
   assert.match(
-    stripVTControlCharacters(footer.render(43)[1] ?? ""),
-    /12\/12 · Waiting on provider · auto-check/,
+    stripVTControlCharacters(f.render(minimum, true)[0] ?? ""),
+    /copied last answer {2}37% · 47\.4k\/128k {2}30% ↻1h30m · 60% ↻5d · 50% ↻29d/,
   );
-});
-
-test("a long progress counter yields to the page fraction on a narrow terminal", () => {
-  const footer = new Footer();
-  footer.progress = "10000/10000";
-  footer.phase = "thinking";
-  footer.setStatus({ page: "123 · page 12/15", type: "bash" });
-  assert.equal(
-    stripVTControlCharacters(footer.render(40)[1] ?? "").trim(),
-    "Thinking  123 · page 12/15 · bash",
-  );
-  assert.equal(
-    stripVTControlCharacters(footer.render(67)[1] ?? "").trim(),
-    "10000/10000 · Thinking  123 · page 12/15 · bash",
-  );
-  footer.progress = "1000/1000";
-  assert.equal(
-    stripVTControlCharacters(footer.render(40)[1] ?? "").trim(),
-    "1000/1000 · Thinking  123 · page 12/15",
-  );
-});
-
-test("status term stays solid while a note pulses/fades and truncates", () => {
-  const footer = new Footer();
-  footer.theme = "dark";
-  footer.phase = "thinking";
-  footer.still = false;
-  const term = "\x1b[38;2;137;180;250mThinking\x1b[0m";
-  footer.setStatus("Copied last answer", performance.now() - 500);
-  const pulsing = footer.render(60)[1] ?? "";
-  footer.setStatus("Copied last answer", performance.now() - 3200);
-  const fading = footer.render(60)[1] ?? "";
-  assert.ok(pulsing.includes(term));
-  assert.ok(fading.includes(term));
-  assert.equal(stripVTControlCharacters(pulsing).trim(), "Thinking  Copied last answer");
-  assert.equal(stripVTControlCharacters(fading).trim(), "Thinking  Copied last answer");
-  const narrow = footer.render(16)[1] ?? "";
-  assert.ok(narrow.includes(term));
-  assert.ok(visibleWidth(narrow) <= 16);
-  assert.match(stripVTControlCharacters(narrow), /^ Thinking {2}Cop…/);
-  footer.phase = "idle";
-  footer.clearStatus();
-  assert.equal(stripVTControlCharacters(footer.render(60)[1] ?? "").trim(), "Idle");
-});
-
-test("alerts stay visible and the quota label drops first at narrow widths", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["openai", "luna", footerThinkingLabel("low")];
-  footer.usage = "7%";
-  footer.size = "128k";
-  footer.phase = "tool";
-  footer.tool = "bash npm test";
-  footer.quota = "Used 40% ↻15d";
-  footer.important = ["1 queued", "read-only"];
-  const narrow = footer.render(47).map((line) => stripVTControlCharacters(line).trim());
-  assert.match(narrow[0] ?? "", /■/);
-  assert.match(narrow[0] ?? "", /1 queued · read-only/);
-  assert.match(narrow[0] ?? "", /40% ↻15d/);
-  assert.doesNotMatch(narrow[0] ?? "", /Used 40%/);
-  assert.equal(narrow[1], "Tool");
-  const wide = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
   assert.match(
-    wide[0] ?? "",
-    /^■ 0\/0 · 7% · 128k · bash npm test · 1 queued · read-only\s+Used 40% ↻15d$/,
+    stripVTControlCharacters(f.render(minimum - 1, true)[0] ?? ""),
+    /copied last answer {2}37% · 47\.4k\/128k {2}60% ↻5d/,
   );
-  assert.equal(wide[1], "Tool");
+  assert.equal(
+    stripVTControlCharacters(f.render(39, true)[0] ?? "").trim(),
+    "■ idle copied last answer  47.4k/128k",
+  );
+  f.important = ["/continue or esc to discard"];
+  f.setStatus("copied last answer");
+  assert.match(render(), /■ \/continue or esc to discard · copied last answer/);
 });
 
 test("watch updates ignore paused partials and split a coalesced overflow restart", async (t) => {
@@ -349,14 +357,55 @@ test("watch updates ignore paused partials and split a coalesced overflow restar
     assert.equal(streaming.read(0).speed, 100);
     observeMeter(streaming, savedPartial, snapshot(40, true), false, 100);
     assert.deepEqual([paused.read(0).speed, streaming.read(100).speed], [0, 10]);
+
+    const meter = new Tokometer();
+    const active = (
+      size: number,
+      taskId: number,
+      first: number,
+      input: number,
+      deferred = false,
+    ) => {
+      const next = snapshot(size);
+      return {
+        ...next,
+        docs: {
+          ...next.docs,
+          "pi.live": {
+            run: { taskId, turns: 0, first, inputs: [input] },
+            generation: next.docs["pi.live"].generation && {
+              ...next.docs["pi.live"].generation,
+              ...(deferred ? { deferred: { pollAt: 9000 } } : {}),
+            },
+          },
+        },
+      };
+    };
+    const start = active(0, 5, 10, 1);
+    const first = active(400, 5, 10, 1);
+    const wait = active(400, 5, 10, 1, true);
+    const resumed = active(0, 6, 10, 1);
+    const second = active(1600, 6, 10, 1);
+    const queued = active(0, 7, 11, 2);
+    observeMeter(meter, view, start, false, 0);
+    observeMeter(meter, start, first, false, 1000);
+    observeMeter(meter, first, wait, false, 1200);
+    assert.equal(meter.read(1200).speed, 0);
+    observeMeter(meter, wait, resumed, false, 10000);
+    observeMeter(meter, resumed, second, false, 12000);
+    assert.equal(meter.read(12000).average, 167);
+    observeMeter(meter, second, queued, false, 12001);
+    assert.equal(meter.read(12001).average, 167);
+    observeMeter(meter, queued, active(120, 7, 11, 2), false, 13001);
+    assert.equal(meter.read(13001).average, 30);
   } finally {
     await saved.close();
   }
 });
-test("retry and tool handoffs reset cumulative counts; settled usage is not a speed sample", () => {
+test("retry and tool handoffs reset cumulative counts; settling is not a speed sample", () => {
   const meter = new Tokometer();
   meter.observe("turn:1", 400, 0);
-  meter.observe(undefined, 0, 500, 5000);
+  meter.observe(undefined, 0, 500);
   assert.equal(meter.read(500).peak, 100);
   assert.equal(meter.read(500).speed, 0);
   meter.observe("turn:2", 0, 600);
@@ -366,7 +415,7 @@ test("retry and tool handoffs reset cumulative counts; settled usage is not a sp
   meter.observe("tool:1", 80, 800);
   assert.equal(meter.read(800).speed, 20);
   meter.observe(undefined, 0, 900);
-  meter.observe(undefined, 0, 1000, 5000);
+  meter.observe(undefined, 0, 1000);
   assert.equal(meter.read(1000).peak, 20);
 });
 test("Tokometer measures growth, weights delayed flushes and schedules sample expiry", () => {
@@ -381,7 +430,7 @@ test("Tokometer measures growth, weights delayed flushes and schedules sample ex
   assert.equal(meter.read(2700).speed, 51);
   assert.equal(meter.read(3100).speed, 0);
   assert.equal(meter.read(3100).delay, undefined);
-  meter.observe(undefined, 0, 3200, 640);
+  meter.observe(undefined, 0, 3200);
   assert.equal(meter.read(3200).speed, 0);
   assert.equal(meter.read(3200).peak, 51);
   assert.equal(meter.read(3200).delay, undefined);
@@ -393,179 +442,162 @@ test("Tokometer measures growth, weights delayed flushes and schedules sample ex
   assert.equal(meter.read(6700).speed, 2);
   assert.equal(meter.read(7700).speed, 0);
 });
-for (const width of [40, 60, 100])
-  test("footer at " + width + " columns", () => {
-    const status = new Footer();
-    status.location = "~/Code/wu/ (main)";
-    status.details = ["openai", "luna", footerThinkingLabel("low")];
-    status.usage = "36%";
-    status.size = "128k";
-    const top = () =>
-      status.renderTop(width).map((line) => {
-        assert.ok(visibleWidth(line) <= width);
-        return stripVTControlCharacters(line).trim();
-      });
-    const dash = () =>
-      status.render(width).map((line) => {
-        assert.ok(visibleWidth(line) <= width);
-        return stripVTControlCharacters(line).trim();
-      });
-    const [path] = top();
-    assert.equal(path?.split(" (main)")[0], "~/Code/wu/");
-    assert.match(path ?? "", /\(main\)\s+openai · luna · low$/);
-    const [activity] = dash();
-    assert.match(activity ?? "", /^■ 0\/0 · 36% · 128k$/);
-    const lines = [...top(), ...dash()];
-    assert.equal(lines.length, 3);
-    assert.equal(dash()[1], "Idle");
-    status.quota = "Used 40% ↻15d";
-    assert.match(dash()[0] ?? "", /40% ↻15d$/);
-    status.location = "~/a\n" + "界".repeat(100) + "/ (main)";
-    assert.equal(top().length, 1);
-    assert.match(top()[0] ?? "", /\(main\)\s+openai · luna · low$/);
-    status.details = ["luna"];
-    status.usage = "";
-    status.size = "";
-    status.quota = "";
-    assert.match(top()[0] ?? "", /luna$/);
-    assert.match(dash()[0] ?? "", /^■ 0\/0$/);
-    status.important = ["1 queued", "read-only"];
-    assert.match(dash()[0] ?? "", /1 queued · read-only/);
-    const error = "Unable to continue: " + "x".repeat(100);
-    status.important = [error];
-    assert.match(dash().join(""), /Unable to continue:/);
-    assert.match(dash().join(""), /■/);
-  });
-
-test("multi-window quota stays inline on the dash row and wraps only at window boundaries", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
-  footer.usage = "4%";
-  footer.size = "1M";
-  footer.phase = "tool";
-  footer.tool = "bash npm test";
-  const quota = "8% ↻1h27m · 7% ↻5d · 3% ↻30d";
-  footer.quota = quota;
-  const wide = footer.render(80).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(wide.length, 2);
-  assert.match(wide[0] ?? "", /^■ 0\/0 · 4% · 1M · bash npm test\s+8% ↻1h27m · 7% ↻5d · 3% ↻30d$/);
-  assert.equal(wide[1], "Tool");
-  const narrow = footer.render(40).map((line) => stripVTControlCharacters(line).trim());
-  assert.deepEqual(narrow, ["■ 0/0 · 4% · 1M · bash npm test", quota, "Tool"]);
-  const oneLine = footer.render(30).map((line) => stripVTControlCharacters(line).trim());
-  assert.deepEqual(oneLine, ["■ 0/0 · 4% · 1M", "8% ↻1h27m · 7% ↻5d · 3% ↻30d", "Tool"]);
-  const wrapped = footer.render(27).map((line) => stripVTControlCharacters(line).trim());
-  assert.deepEqual(wrapped, ["■ 0/0 · 4% · 1M", "8% ↻1h27m · 7% ↻5d", "3% ↻30d", "Tool"]);
-  footer.important = ["1 queued", "read-only"];
-  const alerts = footer.render(46).map((line) => stripVTControlCharacters(line).trim());
-  assert.match(alerts[0] ?? "", /1 queued · read-only/);
-  assert.match(alerts.join(" "), /8% ↻1h27m/);
-  assert.match(alerts.join(" "), /3% ↻30d/);
-  footer.important = [];
-  const compact = footer.render(30, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(compact.length, 2);
-  assert.match(compact[0] ?? "", /^■ 0\/0/);
-  assert.match(compact[0] ?? "", /8% ↻1h27m$/);
-  assert.doesNotMatch(compact[0] ?? "", /7%|3%|↻1h…/);
-  assert.equal(compact[1], "Tool");
+test("the average survives tools and waits but starts fresh with the next turn's first output", () => {
+  const meter = new Tokometer();
+  meter.observe("turn:1", 0, 0, true);
+  meter.observe("turn:1", 400, 1000);
+  meter.observe(undefined, 0, 1100);
+  assert.equal(meter.read(6000).average, 100);
+  meter.observe("turn:2", 0, 6000);
+  meter.observe("turn:2", 1600, 8000);
+  assert.equal(meter.read(8000).speed, 200);
+  assert.equal(meter.read(8000).average, 167);
+  meter.observe(undefined, 0, 8100);
+  meter.observe("next:1", 0, 10000, true);
+  assert.equal(meter.read(10100).average, 167);
+  meter.observe("next:1", 120, 11000);
+  assert.equal(meter.read(11000).average, 30);
 });
 
-test("quota continuation drops its indent before truncating a window that still fits", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
-  footer.usage = "4%";
-  footer.size = "1M";
-  footer.phase = "tool";
-  footer.quota = "30% ↻1h30m · 60% ↻5d";
-  const lines = footer.render(12).map((line) => stripVTControlCharacters(line).trim());
-  assert.ok(lines.includes("30% ↻1h30m"));
-  assert.ok(lines.includes("60% ↻5d"));
-  assert.doesNotMatch(lines.join(" "), /1h30…|↻5…/);
+test("footer orders rate, optional percent and right-aligned counts, then fades only the average", () => {
+  const f = new Footer();
+  f.theme = "dark";
+  f.phase = "stream";
+  f.usage = "43%";
+  f.used = "116.8k";
+  f.size = "272k";
+  f.meter.observe("one", 0, 0, true);
+  f.meter.observe("one", 400, 1000);
+  f.meter.observe("one", 1000, 2600);
+  const line = (width: number, now: number) => f.render(width, false, now)[0] ?? "";
+  const render = (width: number, now: number) => stripVTControlCharacters(line(width, now)).trim();
+  assert.match(render(70, 2600), /94t\/s · 43% · 116\.8k\/272k$/);
+  assert.match(render(31, 2600), /94t\/s · 116\.8k\/272k$/);
+  const active = line(70, 2600);
+  assert.ok(active.includes("\x1b[2m  94t/s"));
+  f.meter.observe(undefined, 0, 2650);
+  f.phase = "tool";
+  f.tool = { name: "bash" };
+  assert.match(render(70, 2650), /~96t\/s · 43% · 116\.8k\/272k$/);
+  assert.equal(f.nextDelay(2650), 40);
+  const fading = line(70, 2775);
+  const faded = line(70, 3000);
+  assert.notEqual(fading, faded);
+  assert.match(faded, /38;2;97;96;95m\s*~96t\/s/);
+  assert.equal(
+    stripVTControlCharacters(active).indexOf("116.8k"),
+    stripVTControlCharacters(faded).indexOf("116.8k"),
+  );
+  assert.equal(render(70, 3000).split("116.8k")[1], "/272k");
+  f.phase = "finished";
+  assert.match(render(70, 4500), /~96t\/s · 43% · 116\.8k\/272k$/);
+  assert.equal(f.nextDelay(4500), undefined);
 });
 
-test("narrow no-wrap quota keeps alerts and the activity light within width", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
-  footer.phase = "tool";
-  footer.quota = "60% ↻5d";
-  footer.important = ["read-only"];
-  for (const width of [10, 12]) {
-    const raw = footer.render(width, false, false);
-    for (const line of raw) assert.ok(visibleWidth(line) <= width);
-    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
-    assert.match(dash, /■/);
-    assert.match(dash, /read/);
-    assert.doesNotMatch(dash, /60%/);
-  }
-  footer.quota = "100% ↻1h30m";
-  const raw = footer.render(12, false, false);
-  for (const line of raw) assert.ok(visibleWidth(line) <= 12);
-  const dash = stripVTControlCharacters(raw[0] ?? "").trim();
-  assert.match(dash, /■/);
-  assert.match(dash, /read/);
-  assert.doesNotMatch(dash, /100%/);
+test("a tiny delayed sample stays live until it expires", () => {
+  const f = new Footer();
+  f.phase = "stream";
+  f.meter.observe("one", 0, 0, true);
+  f.meter.observe("one", 1, 3000);
+  const row = (now: number) => stripVTControlCharacters(f.render(40, false, now)[0] ?? "").trim();
+  assert.match(row(3000), /reply\s+1t\/s$/);
+  assert.match(row(3999), /reply\s+1t\/s$/);
+  assert.match(row(4000), /reply\s+~1t\/s$/);
 });
 
-test("compact and no-wrap footers try the full quota after dropping the tool", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
-  footer.phase = "tool";
-  footer.tool = "codemode";
-  footer.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
-  for (const raw of [footer.render(45, true), footer.render(45, false, false)]) {
-    for (const line of raw) assert.ok(visibleWidth(line) <= 45);
-    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
-    assert.match(dash, /^■ 0\/0\s+30% ↻1h30m · 60% ↻5d · 50% ↻29d$/);
-    assert.doesNotMatch(dash, /codemode/);
-  }
-  for (const raw of [footer.render(24, true), footer.render(24, false, false)]) {
-    for (const line of raw) assert.ok(visibleWidth(line) <= 24);
-    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
-    assert.match(dash, /^■ 0\/0\s+60% ↻5d$/);
-    assert.doesNotMatch(dash, /codemode|…/);
+test("single-row rate padding yields to complete quota at the exact boundary", () => {
+  const f = new Footer();
+  f.phase = "stream";
+  f.usage = "37%";
+  f.used = "47.4k";
+  f.size = "128k";
+  f.quota = "60% ↻5d";
+  f.meter.observe("one", 0, 0, true);
+  f.meter.observe("one", 40, 1000);
+  for (const [now, rate] of [
+    [1000, "10t/s"],
+    [2000, "~10t/s"],
+  ] as const) {
+    const expected = ` ■ reply ${rate} · 37% · 47.4k/128k  60% ↻5d `;
+    const width = visibleWidth(expected);
+    const row = (w: number) => stripVTControlCharacters(f.render(w, true, now)[0] ?? "");
+    assert.equal(row(width), expected);
+    assert.doesNotMatch(row(width - 1), /↻/);
   }
 });
 
-test("exact-fit no-wrap quota keeps the full rate stats instead of clipping them", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
-  footer.usage = "7%";
-  footer.size = "128k";
-  footer.phase = "tool";
-  footer.tool = "codemode";
-  footer.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
-  for (const raw of [footer.render(39, true), footer.render(39, false, false)]) {
-    for (const line of raw) assert.ok(visibleWidth(line) <= 39);
-    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
-    assert.match(dash, /^■ 0\/0\s+30% ↻1h30m · 60% ↻5d · 50% ↻29d$/);
-    assert.doesNotMatch(dash, /…/);
-  }
-  for (const raw of [footer.render(15, true), footer.render(15, false, false)]) {
-    for (const line of raw) assert.ok(visibleWidth(line) <= 15);
-    const dash = stripVTControlCharacters(raw[0] ?? "").trim();
-    assert.match(dash, /^■ 0\/0\s+60% ↻5d$/);
-    assert.doesNotMatch(dash, /…/);
-  }
+test("a background compaction does not dim active output samples", () => {
+  const f = new Footer();
+  f.phase = "compact";
+  f.meter.observe("one", 0, 0, true);
+  f.meter.observe("one", 400, 1000);
+  assert.match(stripVTControlCharacters(f.render(40, false, 1000)[0] ?? ""), /compact\s+100t\/s/);
+  assert.match(stripVTControlCharacters(f.render(40, false, 2000)[0] ?? ""), /compact\s+~100t\/s/);
 });
 
-test("compact alert rows keep quota when a complete reading fits", () => {
-  const footer = new Footer();
-  footer.location = "~/Code/wu/ (main)";
-  footer.details = ["opencode-go", "ds4.1f", footerThinkingLabel("high")];
-  footer.phase = "tool";
-  footer.important = ["read-only"];
-  footer.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
-  const wide = footer.render(80, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.equal(wide.length, 2);
-  assert.match(wide[0] ?? "", /^■ read-only\s+30% ↻1h30m · 60% ↻5d · 50% ↻29d$/);
-  const narrow = footer.render(40, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.match(narrow[0] ?? "", /^■ read-only\s+60% ↻5d$/);
-  const tiny = footer.render(12, true).map((line) => stripVTControlCharacters(line).trim());
-  assert.match(tiny[0] ?? "", /^■ read/);
-  assert.doesNotMatch(tiny[0] ?? "", /60%|30%/);
+test("tight panes drop the rate padding and optional percent before the reading", () => {
+  const f = new Footer();
+  f.phase = "stream";
+  f.usage = "43%";
+  f.used = "116.8k";
+  f.size = "272k";
+  f.meter.observe("one", 0, 0, true);
+  f.meter.observe("one", 376, 1000);
+  const render = (width: number) =>
+    stripVTControlCharacters(f.render(width, false, 1000)[0] ?? "").trim();
+  assert.match(render(30), /94t\/s · 116\.8k\/272k$/);
+  assert.match(render(20), /94t\/s$/);
+});
+
+test("OpenCode Go keeps complete quota windows on one row, independently of tool", () => {
+  const f = new Footer();
+  f.phase = "tool";
+  f.tool = { name: "codemode" };
+  f.quota = "30% ↻1h30m · 60% ↻5d · 50% ↻29d";
+  const exact = visibleWidth(f.quota) + 2;
+  assert.deepEqual(plain(f, exact), ["■ codemode", f.quota]);
+  assert.equal(plain(f, exact - 1)[1], "60% ↻5d");
+  assert.equal(plain(f, 9)[1], "60% ↻5d");
+  assert.equal(plain(f, 8)[1], "");
+  f.important = ["read-only"];
+  assert.equal(plain(f, 19)[1], "read-only 60% ↻5d");
+  assert.equal(plain(f, 18)[1], "read-only");
+});
+
+test("C keeps provider examples inside three rows at every cell boundary", () => {
+  const f = new Footer();
+  f.location = "~/Code/工作/wu/ (feature/long-branch)";
+  f.progress = "8/12";
+  f.phase = "stream";
+  f.usage = "37%";
+  f.used = "47.4k";
+  f.size = "128k";
+  f.meter.read = () => ({ speed: 43, average: 39, peak: 81, delay: undefined });
+  for (const [provider, model, quota, label] of [
+    ["openai", "gpt-6.2-sol", "42% ↻1h27m"],
+    ["opencode-go", "deepseek-v4.1-flash:1214", "30% ↻1h30m · 60% ↻5d · 50% ↻29d", "ocgo"],
+    ["opencode", "claude-sonnet-4-5", "", "oc"],
+    ["ollama-cloud", "qwen3-coder:480b", "100% ↻15d"],
+    ["radius", "gpt-6-luna", "Used 40% ↻15d"],
+    ["amazon-bedrock", "eu.anthropic.claude-opus-4-5-20251101-v1:0", ""],
+    ["custom-界", "模型".repeat(50), "unavailable"],
+  ] as const) {
+    f.details = [provider, modelAbbreviation(model), "high"];
+    f.quota = quota;
+    for (let w = 1; w <= 120; w++) {
+      const lines = [...f.renderTop(w), ...f.render(w)];
+      assert.equal(lines.length, 3);
+      for (const line of lines) assert.ok(visibleWidth(line) <= w, `${provider} ${w}: ${line}`);
+      const text = lines.map((l) => stripVTControlCharacters(l).trim());
+      if (w >= 40) assert.match(text[0] ?? "", /wu\//);
+      if (w >= 32) assert.match(text[1] ?? "", /43t\/s/);
+      if (w === 40) assert.match(text[1] ?? "", /43t\/s · 37% · 47\.4k\/128k$/);
+      if (w >= 52) assert.match(text[1] ?? "", /^■ reply\s+43t\/s · 37% · 47\.4k\/128k$/);
+      if (w >= 80 && provider !== "custom-界")
+        assert.ok(
+          text[0]?.endsWith([label ?? provider, modelAbbreviation(model), "high"].join("/")),
+        );
+      if (w >= 44) assert.equal(text[2]?.replace(/ +/g, " "), quota ? `[8/12] ${quota}` : "[8/12]");
+    }
+  }
 });

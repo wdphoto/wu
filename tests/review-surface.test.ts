@@ -918,7 +918,7 @@ native(
         tty.onData((chunk) => {
           data += chunk;
         });
-        await expect("Idle");
+        await expect("idle");
         tty.write("/review Check the count\r");
         await expect("[review ready]");
         if (!data.includes("Reviewing")) await expect("Reviewing");
@@ -1025,7 +1025,7 @@ native(
       join(import.meta.dirname, "interactive.ts"),
       { REVIEW_USAGE_TEST: "1" },
       async (tty, expect) => {
-        await expect("Idle");
+        await expect("idle");
         tty.write("/review Check the first subject\r");
         await expect("Review complete");
         const first = await usageSnapshot(cwd, "first.sqlite");
@@ -1038,7 +1038,7 @@ native(
         await expect(`Session model usage: ${standalone} tokens`);
         tty.write("Please get a new review\r");
         await expect("Parent finished.");
-        await expect("Done");
+        await expect("done");
         const second = await usageSnapshot(cwd, "second.sqlite");
         assert.equal(second.children.length, 2);
         const [prior, tool] = second.children;

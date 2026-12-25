@@ -133,7 +133,7 @@ test("an explicit model wins over WU_MODEL and saved thinking survives -c", asyn
     async (tty, expect) => {
       await expect("gpt-5.4");
       tty.write("/thinking high\r");
-      await expect("Thinking set: high");
+      await expect("thinking set: high");
       tty.write("first\r");
       await expect("Hello");
       tty.write("/quit\r");
@@ -275,7 +275,7 @@ test("queued prompts stay in Durable order across an interrupted turn", async (t
       await expect("Steering: second");
       tty.write("third\r");
       await expect("Steering: third");
-      await expect("1/3");
+      await expect("[1/3]");
       process.kill(tty.pid, "SIGUSR2");
     },
     [],
@@ -303,7 +303,7 @@ test("queued prompts stay in Durable order across an interrupted turn", async (t
   await runTerminal(cwd, script, {}, async (tty, expect) => {
     await expect("Steering: second");
     await expect("Steering: third");
-    await expect("1/3");
+    await expect("[1/3]");
     tty.write("\x1b");
     await expect("aborted");
     tty.write("/quit\r");
@@ -450,7 +450,7 @@ test("a retired saved model can be replaced without quitting", async (t) => {
       tty.write("/thinking\r");
       await expect("high");
       tty.write("/thinking high\r");
-      await expect("Thinking set");
+      await expect("thinking set");
       tty.write("/quit\r");
       await expect(leave);
     },
@@ -497,7 +497,7 @@ test("Alt+Up restored queued text is resent literally instead of running a comma
     // Merging into a nonempty draft must keep the restored text literal too,
     // and Alt+Enter must treat the restored text as a follow-up, not a command.
     tty.write("current draft\x1b[1;3A");
-    await expect("Restored 1 queued prompt to the editor");
+    await expect("restored 1 queued prompt to the editor");
     tty.write("\x1b[13;3u");
     await expect("Follow-up:");
     await expect("/help");
@@ -524,7 +524,7 @@ test("a restored literal draft that starts with ! is sent, not run as a shell co
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\r");
     await expect("[waiting]");
     assert.equal(existsSync(marker), false, "literal ! draft must not run a shell command");
@@ -546,7 +546,7 @@ test("Alt+Up restores Durable queued prompts before the current draft without se
     tty.write("second queued\x1b[13;3u");
     await expect("Follow-up: second queued");
     tty.write("current draft\x1b[1;3A");
-    await expect("Restored 2 queued prompts to the editor");
+    await expect("restored 2 queued prompts to the editor");
     process.kill(tty.pid, "SIGUSR2");
     await expect("First done.");
     tty.write("\r");

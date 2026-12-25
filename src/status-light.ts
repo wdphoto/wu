@@ -20,17 +20,17 @@ export type LightPhase =
 /** Short status-row words for every phase. Keep this exhaustive so a new
  * LightPhase cannot silently fall back to a stale label. */
 export const LIGHT_TERMS: Record<LightPhase, string> = {
-  idle: "Idle",
-  thinking: "Thinking",
-  waiting: "Waiting on provider · auto-check",
-  tool: "Tool",
-  stream: "Reply",
-  retry: "Retry",
-  compact: "Compact",
-  paused: "Paused",
-  finished: "Done",
-  stopped: "Stopped",
-  failed: "Failed",
+  idle: "idle",
+  thinking: "thinking",
+  waiting: "waiting on provider · auto-check",
+  tool: "tool",
+  stream: "reply",
+  retry: "retry",
+  compact: "compact",
+  paused: "paused",
+  finished: "done",
+  stopped: "stopped",
+  failed: "failed",
 };
 
 export function lightTerm(phase: LightPhase) {
@@ -73,6 +73,30 @@ const TERMINAL_CODES: Record<Ink, string> = {
   compact: "35",
   neutral: "2",
 };
+
+const TOOL_INKS = {
+  inspect: { dark: "38;2;130;216;199", light: "38;2;20;103;89", terminal: "36" },
+  edit: { dark: "38;2;244;206;120", light: "38;2;129;85;0", terminal: "33" },
+  write: { dark: "38;2;255;172;116", light: "38;2;150;62;12", terminal: "93" },
+  other: { dark: "38;2;200;173;255", light: "38;2;101;56;162", terminal: "35" },
+};
+
+// Identify the operation, not its safety or outcome. The lamp remains on its
+// own cadence; the label never changes ink with the lamp's animation.
+export function paintTool(label: string, name: string, theme: Theme) {
+  const kind =
+    name === "edit" || name === "write"
+      ? name
+      : name === "read" ||
+          name === "find" ||
+          name === "grep" ||
+          name === "review" ||
+          name === "history_read" ||
+          name === "history_search"
+        ? "inspect"
+        : "other";
+  return "\x1b[" + TOOL_INKS[kind][theme] + "m" + label + "\x1b[0m";
+}
 
 const OFF = "\x1b[2m■\x1b[0m";
 const FRAME_MS = 80;

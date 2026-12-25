@@ -5,13 +5,17 @@ import { homedir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 import { modelAbbreviation, modelRefText } from "./names.js";
 import { Tokometer } from "./tokometer.js";
-import { CompactionEntry, type AgentState, type TranscriptView } from "@earendil-works/pi-durable";
+import {
+  AssistantEntry,
+  CompactionEntry,
+  type AgentState,
+  type TranscriptView,
+} from "@earendil-works/pi-durable";
 import {
   Editor,
   type Component,
   CURSOR_MARKER,
   truncateToWidth,
-  sliceByColumn,
   visibleWidth,
   Markdown,
   ProcessTerminal,
@@ -32,10 +36,16 @@ import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { commandChoices, commandMatches, commandName, type CommandChoice } from "./commands.js";
-import { paintAccent, paintLine, type Theme } from "./theme.js";
-import { StatusLight, lightTerm, reducedMotion, type LightPhase } from "./status-light.js";
+import { paintAccent, paintLine, paintRate, type Theme } from "./theme.js";
+import {
+  StatusLight,
+  lightTerm,
+  paintTool,
+  reducedMotion,
+  type LightPhase,
+} from "./status-light.js";
 import { formatDuration, formatElapsed, WorkTimer } from "./timing.js";
-import { rows, clean } from "./transcript.js";
+import { rows, clean, fileToolTarget } from "./transcript.js";
 
 // /earlier can attach a previously orphaned result to its call. Move the
 // user's choices exactly once, before deciding whether to collapse a run.
@@ -749,15 +759,28 @@ export function contextWindowLabel(tokens: number) {
   return String(tokens);
 }
 
-function truncateLocation(path: string, space: number) {
-  const length = visibleWidth(path);
-  if (length <= space) return path;
-  if (space < 8) return "";
-  return "…" + sliceByColumn(path, length - space + 1, space - 1, true);
+function footerRow(width: number, left: string, right = "") {
+  if (width <= 2) return truncateToWidth(left, width);
+  const space = width - 2;
+  const room = space - visibleWidth(right);
+  const shown = truncateToWidth(left, Math.max(0, room - (right ? 1 : 0)), "…");
+  return " " + shown + " ".repeat(Math.max(0, room - visibleWidth(shown))) + right + " ";
 }
 
-function padLine(content: string, width: number) {
-  return " " + content + " ".repeat(Math.max(0, width - 1 - visibleWidth(content)));
+function locationLabel(path: string, limit: number) {
+  if (visibleWidth(path) <= limit) return path;
+  const directory = path.replace(/\/ \(.*\)$/, "/");
+  const leaf = directory.split("/").at(-2);
+  if (!leaf) return truncateToWidth(path, limit, "…");
+  const short = directory.slice(0, -1 - leaf.length) ? "…/" + leaf + "/" : directory;
+  const branch = path.slice(directory.length);
+  if (visibleWidth(short + branch) <= limit) return short + branch;
+  if (visibleWidth(directory) <= limit) return directory;
+  return truncateToWidth(short, limit, "…");
+}
+
+function usedLabel(tokens: number) {
+  return tokens < 1000 ? String(tokens) : String(Math.round(tokens / 100) / 10) + "k";
 }
 
 /** Choose the most-used complete window when a multi-window quota must shrink. */
@@ -769,30 +792,16 @@ function bestQuotaWindow(quota: string) {
   });
 }
 
-/** Split a multi-window quota only at window boundaries, never inside one. */
-function wrapQuotaLines(quota: string, limit: number) {
-  const lines: string[] = [];
-  let line = "";
-  for (const item of quota.split(" · ")) {
-    const next = line ? `${line} · ${item}` : item;
-    if (!line || visibleWidth(next) <= limit) line = next;
-    else {
-      lines.push(line);
-      line = item;
-    }
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
 type StatusNote = string | { page: string; type: string };
+const RATE_FADE_MS = 250;
 
 export class Footer {
   important: string[] = [];
   details: string[] = [];
+  used = "";
   usage = "";
   size = "";
-  tool = "";
+  tool: { name: string; path?: string } | undefined;
   location = "";
   quota = "";
   progress = "";
@@ -805,28 +814,44 @@ export class Footer {
   constructor(private readonly timing?: WorkTimer) {}
   statusText = "";
   private pageText = "";
+  private rateWasLive = false;
+  private rateQuietAt = -Infinity;
   statusAt = 0;
 
   invalidate() {}
 
   setStatus(note: StatusNote, now = performance.now()) {
-    const text = typeof note === "string" ? note : `${note.page} · ${note.type}`;
+    const text = typeof note === "string" ? note : `${note.page} · ${note.type.toLowerCase()}`;
     const cleaned = clean(text).replace(/\s+/g, " ").trim();
     if (!cleaned) return;
-    this.pageText = typeof note === "string" ? "" : note.page;
+    this.pageText = typeof note === "string" ? "" : clean(note.page);
     this.statusText = cleaned;
     this.statusAt = now;
   }
 
   clearStatus() {
     this.statusText = "";
+    this.pageText = "";
     this.statusAt = 0;
+  }
+
+  private rateFade(now: number, liveRate: boolean) {
+    if (this.rateWasLive && !liveRate) this.rateQuietAt = now;
+    this.rateWasLive = liveRate;
+    if (liveRate || this.still || this.theme === "terminal") return 0;
+    return Math.max(0, this.rateQuietAt + RATE_FADE_MS - now);
   }
 
   nextDelay(now = performance.now()) {
     const meter = this.meter.read(now);
     const lightDelay = this.light.nextDelay(this.phase, now, this.still);
-    const delays = [lightDelay, meter.delay, this.ticking ? 100 : undefined];
+    const fade = this.rateFade(now, meter.speed > 0);
+    const delays = [
+      lightDelay,
+      meter.delay,
+      this.ticking ? 100 : undefined,
+      fade ? Math.min(40, fade) : undefined,
+    ];
     if (this.statusText) {
       const age = now - this.statusAt;
       if (age < STATUS_NOTE_TOTAL_MS) {
@@ -841,225 +866,157 @@ export class Footer {
     return active.length ? Math.min(...active) : undefined;
   }
 
-  /** First footer row: path/branch left, provider · model · thinking right. */
   renderTop(width: number) {
-    const space = Math.max(1, width - 2);
+    const space = Math.max(0, width - 2);
     const path = clean(this.location).replace(/\s+/g, " ");
-    const rightParts = this.details.filter(Boolean).map((part) => clean(part));
-    const rightPlain = rightParts.join(" · ");
-    const rightStyled = rightParts.join(dim(" · "));
-    if (!rightPlain) return [padLine(dim(truncateLocation(path, space)), width)];
-    if (!path)
-      return [
-        padLine(
-          " ".repeat(Math.max(0, space - visibleWidth(rightPlain))) +
-            truncateToWidth(rightStyled, space, "…"),
-          width,
-        ),
-      ];
-    const pathWidth = visibleWidth(path);
-    const rightWidth = visibleWidth(rightPlain);
-    if (pathWidth + rightWidth + 1 <= space)
-      return [padLine(dim(path) + " ".repeat(space - pathWidth - rightWidth) + rightStyled, width)];
-    const leftRoom = space - rightWidth - 1;
-    if (leftRoom >= 4) {
-      const shown = truncateLocation(path, leftRoom);
-      return [
-        padLine(
-          dim(shown) +
-            " ".repeat(Math.max(1, space - visibleWidth(shown) - rightWidth)) +
-            rightStyled,
-          width,
-        ),
-      ];
+    const parts = this.details
+      .map((part, index) => {
+        if (index === 0 && part === "opencode-go") return "ocgo";
+        if (index === 0 && part === "opencode") return "oc";
+        return clean(part);
+      })
+      .filter(Boolean);
+    const identity = parts.join("/");
+    const budget = space - (path ? Math.min(8, Math.floor(space / 3)) + 1 : 0);
+    let right = truncateToWidth(identity, Math.max(0, budget), "…");
+    if (visibleWidth(identity) > budget && parts.length === 3) {
+      const [provider, model, level] = parts;
+      if (provider && model && level) {
+        const room = budget - visibleWidth(level) - 2;
+        if (room >= 6) {
+          const prefix = truncateToWidth(
+            provider,
+            Math.min(room - 3, Math.max(Math.floor(room / 2), room - visibleWidth(model))),
+            "…",
+          );
+          right =
+            prefix + "/" + truncateToWidth(model, room - visibleWidth(prefix), "…") + "/" + level;
+        }
+      }
     }
-    return [padLine(truncateToWidth(rightStyled, space, "…"), width)];
+    const location = locationLabel(
+      path,
+      Math.max(0, space - visibleWidth(right) - (right ? 1 : 0)),
+    );
+    return [footerRow(width, dim(location), right)];
   }
 
-  /** Below the input: the car dash row and the always-reserved status row. */
-  render(width: number, compact = false, allowWrap = true) {
-    const space = Math.max(1, width - 2);
-    const alerts = this.important
-      .map((part) => clean(part))
-      .join(" · ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const now = performance.now();
-    const { speed, peak } = this.meter.read(now);
-    const sampled = this.light.sample(this.phase, speed, now, {
-      theme: this.theme,
-      reduced: this.still,
-    });
-    const light = sampled.text;
-    const numbers = speed + "/" + peak;
-    let dash: string;
-    const extra: string[] = [];
-    if (compact && alerts) {
-      // Compact alert rows show the activity light and alert first, then the
-      // quota only when a complete reading still fits beside them.
-      const alertLine = truncateToWidth(light + " " + alerts, space, "…");
-      const quotaFull = clean(this.quota).replace(/\s+/g, " ").trim();
-      let quota = quotaFull;
-      if (quota) {
-        const fits = (text: string) => visibleWidth(alertLine) + 1 + visibleWidth(text) <= space;
-        if (!fits(quota)) {
-          const short = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
-          quota = fits(short) ? short : quota.includes(" · ") ? bestQuotaWindow(quota) : "";
-          if (quota && !fits(quota)) quota = "";
-        }
-      }
-      if (quota) {
-        const gap = Math.max(1, space - visibleWidth(alertLine) - visibleWidth(quota));
-        dash = padLine(alertLine + " ".repeat(gap) + quota, width);
-      } else {
-        dash = padLine(alertLine, width);
-      }
-    } else {
-      const operation = clean(this.tool).replace(/\s+/g, " ").trim();
-      const contextPlain =
-        this.usage && this.size ? this.usage + " · " + this.size : this.usage || this.size;
-      const contextStyled =
-        this.usage && this.size
-          ? this.usage + dim(" · ") + dim(this.size)
-          : this.usage
-            ? this.usage
-            : dim(this.size);
-      const stats = light + " " + dim(numbers) + (contextPlain ? dim(" · ") + contextStyled : "");
-      const statsWidth =
-        1 + 1 + visibleWidth(numbers) + (contextPlain ? 3 + visibleWidth(contextPlain) : 0);
-      const operationShown = operation
-        ? this.light.paint(operation, this.phase, 1, { theme: this.theme, reduced: this.still })
-        : "";
-      const base = operation ? stats + dim(" · ") + operationShown : stats;
-      const baseWidth = statsWidth + (operation ? 3 + visibleWidth(operation) : 0);
-      const alertWidth = visibleWidth(alerts);
-      const wantedWidth = baseWidth + (alerts ? 3 + alertWidth : 0);
-      const quotaFull = clean(this.quota).replace(/\s+/g, " ").trim();
-      const quotaShort = quotaFull.startsWith("Used ") ? quotaFull.slice(5) : quotaFull;
-      let quota = quotaFull;
-      const fullLeft = alerts ? base + dim(" · ") + alerts : base;
-      const dropToolLeft = alerts ? stats + dim(" · ") + alerts : stats;
-      const dropToolWidth = statsWidth + (alerts ? 3 + alertWidth : 0);
-      const minimumLeft = alerts ? light + " " + alerts : light + " " + dim(numbers);
-      const minimumLeftWidth = alerts
-        ? visibleWidth(light) + 1 + alertWidth
-        : visibleWidth(light) + 1 + visibleWidth(numbers);
-      if (
-        quotaFull &&
-        wantedWidth + 1 + visibleWidth(quotaFull) > space &&
-        quotaShort !== quotaFull
-      )
-        quota = quotaShort;
-      const multiQuota = quota.includes(" · ");
-      const wrapsQuota = !compact && allowWrap && multiQuota;
-      const fitQuota = (q: string) => {
-        const width = visibleWidth(q);
-        return minimumLeftWidth + (width ? width + 1 : 0) <= space;
-      };
-      const pickLeft = (max: number) => {
-        if (alerts) {
-          if (wantedWidth <= max) return fullLeft;
-          if (dropToolWidth <= max) return dropToolLeft;
-          if (minimumLeftWidth <= max) return minimumLeft;
-          return max > 0 ? truncateToWidth(minimumLeft, max, "…") : "";
-        }
-        if (baseWidth <= max) return base;
-        if (statsWidth <= max) return stats;
-        if (minimumLeftWidth <= max) return minimumLeft;
-        return max > 0 ? truncateToWidth(minimumLeft, max, "…") : "";
-      };
-      const wrapQuota = () => {
-        const indent = space >= 4 ? "  " : "";
-        const indentWidth = visibleWidth(indent);
-        return wrapQuotaLines(quota, space).map((line) => {
-          const lineIndent = indent && visibleWidth(line) + indentWidth <= space ? indent : "";
-          const room = Math.max(0, space - visibleWidth(lineIndent));
-          return padLine(lineIndent + truncateToWidth(line, room, "…"), width);
-        });
-      };
-      let left: string;
-      let shownQuota = "";
-      if (wrapsQuota) {
-        const quotaWidth = visibleWidth(quota);
-        if (dropToolWidth + quotaWidth + 1 <= space) {
-          shownQuota = quota;
-          left = pickLeft(Math.max(0, space - quotaWidth - 1));
-        } else if (minimumLeftWidth <= space) {
-          extra.push(...wrapQuota());
-          left = pickLeft(space);
-        } else {
-          left = pickLeft(space);
-        }
-      } else {
-        if (multiQuota && !fitQuota(quota)) {
-          const best = bestQuotaWindow(quota);
-          if (visibleWidth(best) < visibleWidth(quota)) quota = best;
-        }
-        if (fitQuota(quota)) {
-          shownQuota = quota;
-          left = pickLeft(Math.max(0, space - visibleWidth(quota) - 1));
-        } else {
-          left = pickLeft(space);
-        }
-      }
-      if (shownQuota) {
-        const leftWidth = visibleWidth(left);
-        const quotaWidth = visibleWidth(shownQuota);
-        const gap = Math.max(1, space - leftWidth - quotaWidth);
-        dash = padLine(left + " ".repeat(gap) + shownQuota, width);
-      } else {
-        dash = padLine(left, width);
-      }
-    }
-
+  render(width: number, singleRow = false, now = performance.now()) {
+    const space = Math.max(0, width - 2);
+    const { speed, average } = this.meter.read(now);
+    // Background compaction can own the lamp while a generation still emits
+    // output. Only generation samples decide whether the rate is live.
+    const liveRate = speed > 0;
+    const fade = this.rateFade(now, liveRate);
+    const style = { theme: this.theme, reduced: this.still };
+    const light = this.light.sample(this.phase, speed, now, style).text;
+    const alerts = clean(this.important.join(" · ")).replace(/\s+/g, " ").trim();
+    const fits = (left: string, right: string) =>
+      visibleWidth(left) + visibleWidth(right) + (left && right ? 1 : 0) <= space;
+    const quota = clean(this.quota).replace(/\s+/g, " ").trim();
+    const windows = [quota, quota.replace(/^Used /, "")];
+    if (quota.includes(" · ")) windows.push(bestQuotaWindow(quota));
+    const plan = (left: string) => {
+      const reading = windows.find((q) => q && fits(left, q));
+      return reading ? dim(reading) : "";
+    };
+    const lampRow = (text: string, right = "") =>
+      footerRow(width, space <= 1 ? light : text, right);
     const age = now - this.statusAt;
-    const noteVisible = Boolean(this.statusText) && age < STATUS_NOTE_TOTAL_MS;
-    const priorityNote = this.pageText || (this.phase === "waiting" ? this.statusText : "");
-    const reserved = noteVisible && priorityNote ? visibleWidth(priorityNote) + 2 : 0;
-    let term = lightTerm(this.phase);
-    if (this.phase === "waiting" && visibleWidth(term) + reserved > space) {
-      term = visibleWidth("Provider wait") + reserved <= space ? "Provider wait" : "Waiting";
+    const note = age < STATUS_NOTE_TOTAL_MS ? this.statusText : "";
+    const paintNote = (text: string) =>
+      paintAccent(text, statusNoteOpacity(age, this.still), this.theme);
+    const shortNote = (budget: number) =>
+      this.pageText && visibleWidth(note) > budget ? this.pageText : note;
+    const share = (left: string) => note && visibleWidth(left + " · " + note) <= space;
+    const withNote = (left: string) => left + dim(" · ") + paintNote(note);
+    if (singleRow && alerts) {
+      const alert = light + " " + alerts;
+      const left = share(alert) ? withNote(alert) : alert;
+      return [lampRow(left, plan(left))];
     }
-    // Keep the whole phase on narrow panes rather than clipping it for a counter.
-    const prefix =
-      this.progress && visibleWidth(this.progress + " · " + term) + reserved <= space
-        ? this.progress + " · "
-        : "";
-    // The clock yields to progress, the full phase and transient acknowledgements.
-    const elapsed = this.ticking ? this.timing?.runElapsed(now) : undefined;
-    const clock = elapsed ? " · turn " + elapsed : "";
-    const noteWidth = noteVisible ? visibleWidth(this.statusText) + 2 : 0;
-    const suffix = visibleWidth(prefix + term + clock) + noteWidth <= space ? clock : "";
-    const termWidth = visibleWidth(prefix + term + suffix);
-    const termShown =
-      dim(prefix) +
-      this.light.paint(term, this.phase, 1, {
-        theme: this.theme,
-        reduced: this.still,
-      }) +
-      (suffix ? dim(suffix) : "");
-    let status: string;
-    if (noteVisible) {
-      const noteSpace = space - termWidth - 2;
-      // A truncation ellipsis on the tool type could replace the last page digit.
-      const note =
-        this.pageText && visibleWidth(this.statusText) > noteSpace
-          ? this.pageText
-          : this.statusText;
-      status =
-        noteSpace > 0
-          ? termShown +
-            "  " +
-            paintAccent(
-              truncateToWidth(note, noteSpace, "…"),
-              statusNoteOpacity(age, this.still),
-              this.theme,
-            )
-          : truncateToWidth(termShown, space, "…");
-    } else {
-      status = truncateToWidth(termShown, space, "…");
+    const counts = this.used && this.size ? dim(this.used + "/" + this.size) : "";
+    const percent = this.usage ? dim(this.usage) : "";
+    const rateText = liveRate ? `${speed}t/s` : average ? `~${average}t/s` : "";
+    // Reserve the sign's cell across live/held transitions. Counts always
+    // end the stats cluster; the percentage is the first piece to drop.
+    const opacity = liveRate ? 1 : 0.5 + fade / (2 * RATE_FADE_MS);
+    const slimRate = rateText ? paintRate(rateText, opacity, this.theme) : "";
+    // The single row shares its remaining cells with quota. Let footerRow
+    // supply the leading space instead of budgeting it as required content.
+    const rate =
+      singleRow || !rateText ? slimRate : paintRate(rateText.padStart(7), opacity, this.theme);
+    const combine = (...parts: string[]) => parts.filter(Boolean).join(dim(" · "));
+    const stats = [
+      combine(rate, percent, counts),
+      combine(slimRate, percent, counts),
+      combine(rate, counts),
+      combine(slimRate, counts),
+      counts,
+      rate,
+      slimRate,
+      percent,
+    ];
+    const tool = this.phase === "tool" ? this.tool : undefined;
+    const name = tool && clean(tool.name).replace(/\s+/g, " ").trim().toLowerCase();
+    let term = name || lightTerm(this.phase);
+    if (this.phase === "waiting" && !fits(light, term)) term = "provider wait";
+    if (name) {
+      const budget = space - visibleWidth(light) - 1;
+      const room = Math.max(Math.min(8, budget), budget - (counts ? visibleWidth(counts) + 1 : 0));
+      term = truncateToWidth(name, Math.max(0, room), "…");
     }
-    return [dash, ...extra, padLine(status, width)];
+    let activity = term
+      ? light +
+        " " +
+        (tool && name
+          ? paintTool(term, tool.name, this.theme)
+          : this.light.paint(term, this.phase, 1, style))
+      : light;
+    const statsBeside = (left: string, notice = "") =>
+      stats
+        .filter(Boolean)
+        .map((value) => [notice, value].filter(Boolean).join("  "))
+        .find((value) => fits(left, value)) ?? notice;
+    const borrow = note && ((alerts && !share(alerts)) || singleRow);
+    let right = statsBeside(activity);
+    // An alert keeps its own row. A borrowed acknowledgement replaces stats;
+    // in a genuinely single row it can keep whatever stats fit beside it.
+    if (borrow) {
+      if (!fits(activity, note)) activity = light;
+      const budget = Math.max(0, space - visibleWidth(activity) - 1);
+      const shown = truncateToWidth(shortNote(budget), budget, "…");
+      right = shown ? paintNote(shown) : "";
+      if (singleRow && shown === note) right = statsBeside(activity, right);
+    }
+    if (singleRow) {
+      const reading = plan(activity + (right ? " " + right + " " : ""));
+      if (reading) right += (right ? "  " : "") + reading;
+    }
+    if (!borrow && tool?.path) {
+      const leaf = tool.path.split("/").at(-1);
+      const path = [tool.path, leaf].find((value) => value && fits(activity + " " + value, right));
+      if (path) activity += " " + dim(path);
+    }
+    if (singleRow) return [lampRow(activity, right)];
+    const middle = lampRow(activity, right);
+
+    const clock = this.ticking ? (this.timing?.turnClock(now) ?? "") : "";
+    const progress = this.progress ? "[" + this.progress + "]" : "";
+    const time = [[clock, progress].filter(Boolean).join(" "), progress, clock].find(
+      (value) => visibleWidth(value) <= space,
+    );
+    const bottom =
+      alerts && share(alerts)
+        ? withNote(alerts)
+        : alerts
+          ? alerts + (!note && progress && fits(alerts, progress) ? " " + dim(progress) : "")
+          : note
+            ? paintNote(shortNote(space))
+            : time
+              ? dim(time)
+              : "";
+    return [middle, footerRow(width, bottom, plan(bottom))];
   }
 }
 
@@ -1151,24 +1108,30 @@ class BottomDock implements Component {
     this.status.invalidate();
   }
   render(width: number) {
-    const height = Math.max(1, this.terminal.rows);
+    const rows = Math.max(1, this.terminal.rows);
+    // VStack reserves a transcript row above the dock in panes above two
+    // lines. Budget for it here so stack shrinking never crops the bottom.
+    const height = rows > 2 ? rows - 1 : rows;
     this.sync();
     const input = this.editor.render(width);
     const pickerOpen = this.editor.pickerOpen?.() ?? false;
-    const compact = height <= 5 || input.length + 3 > height;
     let top = this.status.renderTop(width);
-    let footer = this.status.render(width, compact);
-    if (footer.length > 2 && (pickerOpen || top.length + input.length + footer.length + 1 > height))
-      footer = this.status.render(width, compact, false);
+    const footer = this.status.render(width, height < 3);
     if (height <= 1) {
       const menu = this.editor.menuLines(width, 1);
       return menu.length ? menu.slice(0, 1) : footer.slice(0, 1);
     }
-    if (top.length + footer.length + 1 > height) top = [];
-    if (footer.length + 1 > height) footer = footer.slice(0, Math.max(0, height - 1));
+    // The input has two border rows. In a short pane, yield optional identity
+    // before a one-line draft would leave a picker with no visible result.
+    const shortDraft = input.length - 2 < height - footer.length;
+    const minimum = pickerOpen && shortDraft ? 4 : 1;
+    if (top.length + footer.length + minimum > height) top = [];
     const budget = Math.max(1, height - top.length - footer.length);
     const cursor = input.findIndex((line) => line.includes(CURSOR_MARKER));
-    const draftBudget = pickerOpen ? Math.max(0, budget - 1) : budget;
+    // Give a short draft enough picker space for an actionable result. A full
+    // draft keeps the compact filter/resize view; Enter cannot select blindly.
+    const pickerBudget = pickerOpen ? (shortDraft && budget >= 4 ? 3 : 1) : 0;
+    const draftBudget = Math.max(0, budget - pickerBudget);
     const start = Math.max(0, cursor - Math.max(1, draftBudget) + 1);
     const draft = draftBudget > 0 ? input.slice(start, start + draftBudget) : [];
     const menu = this.editor.menuLines(width, Math.max(0, budget - draft.length));
@@ -1548,7 +1511,7 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       basis: 0,
       grow: 1,
       minSize: 1,
-      visible: (viewport) => viewport.height > 1,
+      visible: (viewport) => viewport.height > 2,
     },
     { component: dockTheme, basis: "auto", shrink: 1, minSize: 1 },
   ]);
@@ -1945,14 +1908,14 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     const workingTool = [...(state.tools ?? []), ...(state.nestedTools ?? [])].some(
       (slot) => slot.status !== "done",
     );
+    const standaloneReview = tools.some(
+      (row) => row.callId === undefined && row.name === reviewName && row.pending,
+    );
     let phase: LightPhase;
     if (session.recovery) phase = "paused";
     else if (state.generation?.retry) phase = "retry";
     else if (state.compactions?.length) phase = "compact";
-    else if (
-      tools.some((row) => row.callId === undefined && row.name === reviewName && row.pending)
-    )
-      phase = "tool";
+    else if (standaloneReview) phase = "tool";
     else if (state.run) {
       if (workingTool) phase = "tool";
       // Durable owns polling. A quiet stream alone never proves a provider wait.
@@ -2004,15 +1967,16 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
         ? state.runFailure.reason
         : "";
     status.important = [
-      failureReason,
-      hasQueuedWrite(view.docs["pi.inbox"]) && "Summary queued · Esc to discard",
-      session.readOnly && "read-only",
       session.recoveryFooter,
+      hasQueuedWrite(view.docs["pi.inbox"]) && "summary queued · esc to discard",
+      failureReason,
+      session.readOnly && "read-only",
       state.compactionFailure && clean("Compaction failed: " + state.compactionFailure.error),
       !model && (ref ? clean(modelRefText(ref)) : "Model") + " unavailable · choose /model",
       session.warning,
     ].filter((part): part is string => typeof part === "string" && part.length > 0);
     status.quota = usage;
+    status.used = pressure ? usedLabel(tokens) : "";
     status.usage = pressure;
     status.size = pressure && model ? contextWindowLabel(model.contextWindow) : "";
     status.details = [
@@ -2020,27 +1984,49 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
       model && ref ? clean(modelAbbreviation(ref.modelId)) : "",
       footerThinkingLabel(agent.thinkingLevel),
     ];
-    let currentTool = "";
-    for (const slot of activeSlots) {
-      const nested = (state.nestedTools ?? []).filter(
-        (child) =>
-          child.parentTaskId === slot.taskId &&
-          child.status !== "done" &&
-          child.status !== "pending",
-      );
-      const child = nested.at(-1);
-      if (child) {
-        currentTool = clean(child.name).replace(/\s+/g, " ").trim() || "tool";
-        break;
-      }
-      const match = byCallId.get(slot.callId);
-      currentTool =
-        clean(match?.row.name ?? slot.name)
-          .replace(/\s+/g, " ")
-          .trim() || "tool";
-      break;
+    const rootTool = activeSlots.find((slot) => !slot.unoffered);
+    const nested = (state.nestedTools ?? []).filter(
+      (slot) => slot.status !== "done" && slot.status !== "pending",
+    );
+    // Show a running child rather than its wrapper. Match by task ID and use
+    // only the selected call's args; the parent's headings are not evidence.
+    let child = nested.findLast((slot) =>
+      activeSlots.some((root) => root.taskId === slot.parentTaskId),
+    );
+    while (child) {
+      const parent = child.taskId;
+      const next = nested.findLast((slot) => slot.parentTaskId === parent);
+      if (!next) break;
+      child = next;
     }
-    status.tool = currentTool;
+    // IDs need not be unique across rounds or even within a malformed round.
+    // A live slot can borrow arguments only from an unambiguous current call.
+    const tail = view.items.findLast(
+      (item) => item.kind === "gap" || (item.kind === "entry" && AssistantEntry.is(item.entry)),
+    );
+    const round = tail?.kind === "entry" ? tail.entry.id : undefined;
+    const calls =
+      rootTool && round !== undefined
+        ? tools.filter((row) => row.round === round && row.callId === rootTool.callId)
+        : [];
+    const [rootCall] = calls;
+    const rootTarget =
+      calls.length === 1 && rootCall?.pending && rootCall.name === rootTool?.name
+        ? rootCall.fileTarget
+        : undefined;
+    status.tool = standaloneReview
+      ? { name: reviewName }
+      : child
+        ? {
+            name: child.name,
+            path: fileToolTarget(child.name, child.arguments),
+          }
+        : rootTool
+          ? {
+              name: rootTool.name,
+              path: rootTarget,
+            }
+          : undefined;
     ui.requestRender();
     tick();
     return tools.map((row) => ({

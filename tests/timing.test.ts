@@ -86,26 +86,29 @@ test("a same-commit follow-up resets clocks, unlike a tool round or appended inp
   assert.equal(timer.runElapsed(17000), "0.0s");
 });
 
-test("the turn clock survives command changes but yields to paging and waiting", () => {
+test("the turn clock and prompt position yield to paging, but the clock survives waiting", () => {
   const timer = new WorkTimer();
   const footer = new Footer(timer);
   const now = performance.now();
   timer.observe({ run: {}, tools: [{ callId: "first", status: "running" }] }, now - 15000);
   timer.observe({ run: {}, tools: [{ callId: "second", status: "running" }] }, now - 3000);
+  assert.equal(timer.turnClock(now + 44999), "00:59");
+  assert.equal(timer.turnClock(now + 45000), "01:00");
+  assert.equal(timer.turnClock(now + 3585000), "1:00:00");
   assert.equal(timer.toolElapsed("second", now), "3.0s");
   footer.ticking = true;
   footer.progress = "4/4";
   footer.phase = "tool";
   const status = (width: number) => stripVTControlCharacters(footer.render(width)[1] ?? "").trim();
-  assert.equal(status(43), "4/4 · Tool · turn 15s");
+  assert.equal(status(43), "00:15 [4/4]");
   footer.setStatus({ page: "123 · page 12/15", type: "bash" });
-  assert.equal(status(43), "4/4 · Tool  123 · page 12/15 · bash");
+  assert.equal(status(43), "123 · page 12/15 · bash");
   footer.clearStatus();
   footer.phase = "waiting";
-  assert.equal(status(43), "4/4 · Waiting on provider · auto-check");
+  assert.equal(status(43), "00:15 [4/4]");
   timer.observe({}, now);
   footer.phase = "paused";
-  assert.equal(status(43), "4/4 · Paused");
+  assert.equal(status(43), "[4/4]");
 });
 
 test("the live row replaces a pending call and committed rows keep long durations", async (t) => {
@@ -142,7 +145,7 @@ test("the live row replaces a pending call and committed rows keep long duration
       const pending = {
         ...view,
         items: view.items.filter(
-          (item) => item.kind !== "entry" || item.entry.kind !== "pi.tool-result",
+          (item) => item.kind !== "entry" || item.entry.id <= callEntry.entry.id,
         ),
       };
       const liveView = {
@@ -162,11 +165,99 @@ test("the live row replaces a pending call and committed rows keep long duration
       for (const width of [40, 43, 67, 100, 160]) {
         const frame = panel.ui.render(width).join("\n");
         assert.ok(frame.includes("\x1b[34m1  bash echo hi  "), frame);
-        assert.match(stripVTControlCharacters(frame), /1\/1 · Tool · turn \d+\.\ds/);
+        assert.match(stripVTControlCharacters(frame), /■ bash.*\n\s*\d\d:\d\d \[1\/1\]/);
       }
       assert.match(live, /1 {2}bash echo hi {2}\d\.\ds/);
-      assert.match(live, /■ 0\/0[\s\S]* · bash\s*\n\s*1\/1 · Tool · turn \d+\.\ds\s*$/);
+      assert.match(live, /■ bash.*\n\s*\d\d:\d\d \[1\/1\]\s*$/);
       assert.doesNotMatch(live, /↑|t\/s/);
+
+      const ambiguous = {
+        ...liveView,
+        items: liveView.items.map((item) =>
+          item !== callEntry
+            ? item
+            : {
+                ...callEntry,
+                entry: {
+                  ...callEntry.entry,
+                  model: [
+                    {
+                      ...message,
+                      content: [
+                        ...message.content,
+                        { ...toolCall, name: "read", arguments: { path: "Src/Unrun.ts" } },
+                      ],
+                    },
+                  ],
+                },
+              },
+        ),
+      };
+      panel.render(ambiguous, "", new Set(), new Map());
+      const toolFooter = stripVTControlCharacters(panel.ui.render(60).at(-2) ?? "");
+      assert.match(toolFooter, /■ bash/);
+      assert.doesNotMatch(toolFooter, /Unrun/);
+
+      const readCall = { ...toolCall, name: "read", arguments: { path: "Src/Old.ts" } };
+      const readEntry = {
+        ...callEntry,
+        entry: { ...callEntry.entry, model: [{ ...message, content: [readCall] }] },
+      };
+      const readView = {
+        ...liveView,
+        items: liveView.items.map((item) => (item === callEntry ? readEntry : item)),
+        docs: {
+          ...liveView.docs,
+          "pi.live": {
+            ...liveView.docs["pi.live"],
+            tools: [{ callId: toolCall.id, name: "read", status: "running", taskId: 2 }],
+          },
+        },
+      };
+      const currentLine = () => stripVTControlCharacters(panel.ui.render(60).at(-2) ?? "");
+      panel.render(readView, "", new Set(), new Map());
+      assert.match(currentLine(), /■ read Src\/Old\.ts/);
+      const duplicate = {
+        ...readEntry,
+        entry: {
+          ...readEntry.entry,
+          model: [
+            {
+              ...message,
+              content: [readCall, { ...readCall, arguments: { path: "Src/Duplicate.ts" } }],
+            },
+          ],
+        },
+      };
+      panel.render(
+        {
+          ...readView,
+          items: readView.items.map((item) => (item === readEntry ? duplicate : item)),
+        },
+        "",
+        new Set(),
+        new Map(),
+      );
+      assert.match(currentLine(), /■ read/);
+      assert.doesNotMatch(currentLine(), /Old|Duplicate/);
+      const hidden = view.items.find(
+        (item) => item.kind === "entry" && item.entry.id > callEntry.entry.id,
+      );
+      assert.ok(hidden?.kind === "entry");
+      panel.render(
+        {
+          ...readView,
+          items: [
+            ...readView.items,
+            { kind: "gap", after: callEntry.entry.id, upTo: hidden.entry.id },
+          ],
+        },
+        "",
+        new Set(),
+        new Map(),
+      );
+      assert.match(currentLine(), /■ read/);
+      assert.doesNotMatch(currentLine(), /Old/);
 
       // An earlier Wu could drop a placed input from the ledger on reopen.
       // The total alone can't identify which prompt is still running.
@@ -185,7 +276,7 @@ test("the live row replaces a pending call and committed rows keep long duration
       );
       assert.match(
         stripVTControlCharacters(panel.ui.render(60).at(-1) ?? "").trim(),
-        /^Tool · turn \d+\.\ds$/,
+        /^\d\d:\d\d$/,
       );
 
       const result = view.items.find(
@@ -199,7 +290,7 @@ test("the live row replaces a pending call and committed rows keep long duration
       const committed = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.match(committed, /1\s+bash echo hi.*1\.6s/);
       assert.equal((committed.match(/bash echo hi/g) ?? []).length, 1);
-      assert.match(committed, /■ 0\/0/);
+      assert.match(committed, /■ done/);
       assert.doesNotMatch(committed, /↑|t\/s| · turn /);
     } finally {
       panel.dispose();
@@ -262,12 +353,12 @@ test("a streamed answer finalizes once and clears the turn clock", async (t) => 
       panel.render(streaming, "", new Set(), new Map(), "terminal");
       const liveText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((liveText.match(/Hello from the stream\./g) ?? []).length, 1);
-      assert.match(liveText, /Reply · turn /);
+      assert.match(liveText, /■ reply.*\n\s*\d\d:\d\d/);
       panel.render(view, "", new Set(), new Map(), "terminal");
       const committedText = stripVTControlCharacters(panel.ui.render(60).join("\n"));
       assert.equal((committedText.match(/Hello from the stream\./g) ?? []).length, 1);
-      assert.match(committedText, /Done/);
-      assert.match(committedText, /■ 0\/0/);
+      assert.match(committedText, /done/);
+      assert.match(committedText, /■ done/);
       assert.doesNotMatch(committedText, /↑|t\/s/);
     } finally {
       panel.dispose();
@@ -290,13 +381,12 @@ test("a running tool shows a live row and footer tool name, then commits once", 
     });
     tty.write("run\r");
     await expect("bash touch started; sleep 15");
-    for (let i = 0; i < 100; i++) {
-      if (/■ 0\/0[^\n]*bash touch started; sleep 15/.test(stripVTControlCharacters(data))) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await expect("[1/1]");
     const live = stripVTControlCharacters(data);
     assert.match(live, /1 {2}bash touch started; sleep 15/);
-    assert.match(live, /■ 0\/0[^\n]*bash touch started; sleep 15/);
+    // Pi writes incremental absolute cursor updates, not newline-delimited frames.
+    assert.match(live, /■ bash/);
+    assert.match(live, /\d\d:\d\d \[1\/1\]/);
     assert.doesNotMatch(live, /↑|t\/s/);
     tty.write("\x1b");
     await expect("check for partial effects");

@@ -514,7 +514,7 @@ test("interactive resume override shows the thinking reset note and /new uses la
   await runTerminal(cwd, cli, offline, async (tty, expect) => {
     await expect("luna");
     tty.write("/thinking high\r");
-    await expect("Thinking set: high");
+    await expect("thinking set: high");
     tty.write("first\r");
     await expect("Hello");
     tty.write("/quit\r");
@@ -627,7 +627,7 @@ test("thinking inspection distinguishes no override from explicit off", async (t
     await expect("Thinking: no override");
     await expect("Thinking options: off");
     tty.write("/thinking off\r");
-    await expect("Thinking set: off");
+    await expect("thinking set: off");
     tty.write("/thinking\r");
     await expect("Thinking: off");
     tty.write("/session\r");
@@ -810,9 +810,9 @@ test("Shift+Tab during an active turn queues thinking for the next turn without 
       tty.write("first prompt\r");
       await expect("[thinking gate]");
       tty.write("\x1b[Z");
-      await expect("Thinking set: medium · next turn");
+      await expect("thinking set: medium · next turn");
       tty.write("/thinking high\r");
-      await expect("Thinking set: high · next turn");
+      await expect("thinking set: high · next turn");
       tty.write("second prompt\x1b[13;3u");
       await expect("Follow-up: second prompt");
       process.kill(tty.pid, "SIGUSR2");

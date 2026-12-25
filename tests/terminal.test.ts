@@ -23,12 +23,12 @@ test("alt-screen sessions show the editor and footer on first paint and resize",
         output += chunk;
       });
       await expect("faux-1");
-      await expect("0/0");
-      await expect("Idle");
-      assert.match(stripVTControlCharacters(output), /─+\s+~\/.*faux-1\s+■ 0\/0\s+Idle/);
+      await expect("■");
+      await expect("idle");
+      assert.match(stripVTControlCharacters(output), /─+\s+~\/.*faux-1\S*\s+■ idle/);
       assert.ok(output.includes("\x1b[?1049h"));
       assert.ok(output.includes("\x1b[?1000h"));
-      assert.match(stripVTControlCharacters(output), /■ 0\/0/);
+      assert.match(stripVTControlCharacters(output), /■ idle/);
       tty.resize(40, 12);
       await expect("\x1b[2J");
       await expect("faux-1");
@@ -97,7 +97,7 @@ test("the footer refreshes the working branch when the queue drains", async (t) 
   );
 });
 
-test("streaming paints a nonzero speed before completion and resets live speed", async (t) => {
+test("streaming shows the current speed and completion keeps a marked average", async (t) => {
   await runTerminal(
     await workspace(t),
     join(import.meta.dirname, "interactive.ts"),
@@ -114,12 +114,13 @@ test("streaming paints a nonzero speed before completion and resets live speed",
       await expect("Streaming.");
       await expect("Finished.");
       for (let i = 0; i < 300; i++) {
-        if (/■ 0\/[1-9]\d*/.test(stripVTControlCharacters(data))) break;
+        if (/■ done/.test(stripVTControlCharacters(data))) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       const plain = stripVTControlCharacters(data);
-      assert.match(plain.split("Finished.")[0] ?? "", /■ [1-9]\d*\/[1-9]\d*/);
-      assert.match(plain, /■ 0\/[1-9]\d*/);
+      assert.match(plain.split("Finished.")[0] ?? "", /(?<![~\d])[1-9]\d*t\/s/);
+      assert.match(plain, /■ done/);
+      assert.match(plain.split("■ done").at(-1) ?? "", /~[1-9]\d*t\/s/);
       assert.ok(!data.includes("\x1b[3J"));
       tty.write("/quit\r");
       await expect(leave);

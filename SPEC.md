@@ -40,8 +40,33 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - Sent prompts use a literal `>` gutter with aligned continuation lines. Assistant
   quotes use a distinct rail.
 - Live tool rows show the displayed command number when known and time for that
-  call. The footer separately shows elapsed time for the observed active turn
-  when space permits. Neither clock reconstructs time before observation.
+  call. Neither they nor the footer reconstruct time before observation.
+- With room for three rows, the footer shows checkout/branch and compact model
+  identity; the activity light and action next to the output rate, context
+  percentage when it fits, and used/capacity at the right edge; then observed
+  active-turn time in whole seconds beside bracketed prompt position and plan
+  quota. Tight panes may abbreviate or omit details. The live `t/s` is a short-
+  window estimate of observed model output, not a count reported by the provider.
+  When output goes quiet, the same slot holds the observed turn average with a
+  leading `~` in quieter ink. That average uses observed generation spans, not
+  time spent running tools, in backoff, or in a deferred provider wait. Keep it
+  until there is new observed output; never reconstruct a rate from saved usage.
+  Truecolor themes fade the slot once toward half-opacity metadata ink when
+  inactive; reduced motion and terminal palettes use a steady dim state. The
+  light keeps its own cadence. A running tool shows its actual name in
+  steady operation ink (not an authority or safety indicator); only read,
+  edit and write file paths from the identified call can accompany it. Omit
+  ambiguous targets. Keep context stats before the
+  path; try the filename before dropping the target. Never use shell commands,
+  reviewer scopes, search queries or generic arguments as footer targets.
+- Acknowledgements and alerts share the bottom row if both fit in full.
+  Otherwise the acknowledgement borrows the activity row's stats space and
+  the alert keeps its row. Recovery actions lead their alert so narrowing the
+  pane clips explanation first. A pane too short for both rows keeps the
+  activity light and prioritizes alerts, sharing their row with a notice only
+  if it fits intact. Keep a complete quota reading beside activity and stats
+  if it fits. Notices, names and phase labels use
+  lowercase display copy without changing paths, targets or identifiers.
 - The footer distinguishes an automatic provider wait from recovery requiring
   user input. Only Durable’s deferred response state signals a provider wait,
   never silence or estimated token speed. The terminal does not start polls.
@@ -304,18 +329,12 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   requires ISO 8601 reset timestamps naming real calendar dates; other
   providers keep their existing looser timestamp parsing. For OpenCode Go,
   read the official Go usage endpoint with the selected model's Pi credential
-  only when its route is on the official origin. For OpenCode Go, the footer
-  shows every unexpired window inline on the dash row in reported order as
-  percent plus reset countdown without window-size labels (for example
-  `8% ↻1h27m · 7% ↻5d · 3% ↻30d`). When inline placement cannot fit with the
-  tool descriptor, the descriptor drops first; if it still cannot fit with the
-  required stats or alerts, quota continuation lines wrap only at window
-  boundaries below the dash and the descriptor may reappear on the dash if it fits.
-  Compact panes and panes without vertical room for continuation lines preserve
-  the activity light and alerts; they keep every window when it fits, otherwise
-  show the most-used complete window when it fits, and omit quota when even
-  that cannot fit beside the required light/alert content rather than cutting a
-  countdown or clipping required stats. `/usage` keeps the full dated windows. Other providers keep the most-used
+  only when its route is on the official origin. The OpenCode Go footer shows
+  unexpired windows in reported order as percent plus reset countdown without
+  window sizes (for example `8% ↻1h27m · 7% ↻5d · 3% ↻30d`). Quota never adds
+  footer rows. When all windows cannot fit beside required content, keep only
+  the most-used complete window or omit quota when even that does not fit.
+  `/usage` keeps the full dated windows. Other providers keep the most-used
   unexpired window in the footer. Invalid or incomplete responses are
   unavailable, not estimated.
 

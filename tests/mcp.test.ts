@@ -704,7 +704,7 @@ test("interactive /mcp reports connected servers and commands", async (t) => {
       await expect("MCP config:");
       await expect("fixture: connected");
       tty.write("/mcp reconnect fixture\r");
-      await expect("Reconnected MCP server");
+      await expect("reconnected MCP server");
       tty.write("/quit\r");
     },
   );

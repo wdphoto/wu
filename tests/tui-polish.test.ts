@@ -79,13 +79,13 @@ test("Ctrl+X and /copy copy the last committed reply", async (t) => {
     await expect("copy me answer");
     await new Promise((resolve) => setTimeout(resolve, 100));
     tty.write("\x18");
-    await expect("Copied last answer");
+    await expect("copied last answer");
     assert.equal(await readFile(out, "utf8"), "copy me answer");
     await rm(out);
     tty.write("/usage\r");
     await expect("Last turn:");
     tty.write("/copy\r");
-    await expect("Copied last answer");
+    await expect("copied last answer");
     assert.equal(await readFile(out, "utf8"), "copy me answer");
     tty.write("/quit\r");
   });
@@ -104,7 +104,7 @@ test("Ctrl+G edits the draft in an external editor without submitting", async (t
     await expect("faux-1");
     tty.write("draft text\x07\r");
     await expect("edited draft");
-    await expect("Draft updated from external editor.");
+    await expect("draft updated from external editor.");
     assert.doesNotMatch(data, /\[provider started\]/);
     tty.write("\x15/quit\r");
   });
@@ -124,7 +124,7 @@ test("Ctrl+G strips controls and C1 from external editor output", async (t) => {
     await expect("faux-1");
     tty.write("draft text\x07\r");
     await expect("abcd");
-    await expect("Draft updated from external editor.");
+    await expect("draft updated from external editor.");
     assert.ok(!data.includes("\u0001"), "external editor C0 reached the terminal");
     assert.ok(!data.includes("\u009d"), "external editor C1 reached the terminal");
     tty.write("\x15/quit\r");
@@ -202,16 +202,16 @@ test("Ctrl+T toggles collapsed thinking blocks", async (t) => {
     await expect("faux-1");
     tty.write("think\r");
     await expect("Visible answer.");
-    await expect("0/0");
+    await expect("■");
     const plain = stripVTControlCharacters(data);
     assert.match(plain, /thinking \(1 line\)/);
     assert.doesNotMatch(plain, /thought line one/);
     data = "";
     tty.write("\x14");
     await expect("thought line one");
-    await expect("Thinking: visible");
+    await expect("thinking: visible");
     tty.write("\x14");
-    await expect("Thinking: collapsed");
+    await expect("thinking: collapsed");
     tty.write("/quit\r");
   });
 });
@@ -342,7 +342,7 @@ test("file completion mid-line does not duplicate the trailing draft", {
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     // Put the cursor before " later" and accept the mention with Tab then Enter.
     for (let i = 0; i < 6; i++) tty.write("\x1b[D");
     tty.write("\t");
@@ -387,7 +387,7 @@ test("Ctrl+X copies the prior committed answer across a pending tool round", asy
     tty.write("second\r");
     await expect("sleep 1");
     tty.write("\x18");
-    await expect("Copied last answer");
+    await expect("copied last answer");
     assert.equal(await readFile(out, "utf8"), "first answer");
     await expect("tool finished");
     tty.write("/quit\r");
@@ -430,7 +430,7 @@ test("completion after a large paste preserves stored paste content", {
     tty.write("\r");
     await expect("@sample.txt");
     tty.write("\x07");
-    await expect("Draft updated from external editor.");
+    await expect("draft updated from external editor.");
     const content = await readFile(captured, "utf8");
     assert.match(content, /line-1\n/);
     assert.match(content, /line-12 @sample\.txt/);
@@ -517,7 +517,7 @@ test("a restored withdrawn prompt is sent literally, not run as a command", asyn
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\r");
     await expect("[waiting]");
     process.kill(tty.pid, "SIGUSR2");
@@ -555,13 +555,13 @@ test("a kept literal draft keeps its marker for the next Enter", async (t) => {
   // Paused tool work gives the session a recovery state for the kept retry.
   await crash(cwd, file, "tool");
   await runTerminal(cwd, script, {}, async (tty, expect) => {
-    await expect("Paused");
+    await expect("paused");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\r");
     await expect("Draft kept. Esc to abort interrupted work.");
     tty.write("\x1b");
-    await expect("Stopped");
+    await expect("stopped");
     tty.write("\r");
     // The retry must still be literal: the text reaches the session as a prompt
     // instead of running the /help command.
@@ -604,7 +604,7 @@ test("a whitespace-only edit drops literal mode", async (t) => {
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     // Adding a trailing space changes the draft, so Enter runs /help.
     tty.write(" \r\r");
     await expect("/new · /continue");
@@ -633,7 +633,7 @@ async function undoLiteralResend(t: TestContext, key: "enter" | "alt+enter") {
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write(key === "enter" ? "\r" : "\x1b[13;3u");
     await expect("[waiting]");
     process.kill(tty.pid, "SIGUSR2");
@@ -690,7 +690,7 @@ async function literalIndentedResend(t: TestContext, key: "enter" | "alt+enter")
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write(key === "enter" ? "\r" : "\x1b[13;3u");
     await expect("[waiting]");
     process.kill(tty.pid, "SIGUSR2");
@@ -739,7 +739,7 @@ test("a restored draft ending with a backslash is submitted literally", async (t
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     // Enter must submit the restored text as-is instead of applying the
     // editor's backslash line-continuation rule.
     tty.write("\r");
@@ -766,7 +766,7 @@ test("cursor movement on a restored draft does not complete it into a command", 
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     // Moving the cursor without editing must not open the slash menu and turn
     // "/he" into "/help".
     tty.write("\x1b[D\x1b[C");
@@ -795,7 +795,7 @@ test("editing a restored draft drops literal mode so retyped text dispatches aga
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     // Clearing the restored draft and retyping the same text makes it a new
     // draft: Enter runs the /help command instead of sending it to the model.
     tty.write("\x15/help\r\r");
@@ -819,16 +819,16 @@ test("Alt+Up merging into a restored literal draft drops only the restore escape
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     // Start another run and queue a steering prompt to dequeue ahead of it.
     tty.write("\x15second\r");
     await expect("[second waiting]");
     tty.write("ahead\r");
     await expect("Steering:");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\x1b[1;3A");
-    await expect("Restored 1 queued prompt to the editor");
+    await expect("restored 1 queued prompt to the editor");
     process.kill(tty.pid, "SIGUSR2");
     await expect("Second done.");
     tty.write("\r");
@@ -875,7 +875,7 @@ test("restoring a prompt renders control characters inertly and resends them int
     await expect("/restore 2");
     beforeRestore = raw.length;
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     await new Promise((resolve) => setTimeout(resolve, 100));
     const shown = raw.slice(beforeRestore);
     assert.equal(shown.includes("\u0001"), false, "raw control byte reached the editor frame");
@@ -926,7 +926,7 @@ test("restoring a prompt hides ANSI styling codes from the display and resends t
     await expect("/restore 2");
     beforeRestore = raw.length;
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     await new Promise((resolve) => setTimeout(resolve, 100));
     const shown = raw.slice(beforeRestore);
     assert.match(shown, /abcdefghijk/);
@@ -972,7 +972,7 @@ test("Up across wrapped rows of a restored ANSI draft matches the rendered layou
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     // Up once from the end of "tail" lands on the preceding visual row of the
     // wrapped ANSI line; the typed X records where the cursor landed.
     tty.write("\x1b[AX");
@@ -1017,7 +1017,7 @@ test("Up from a second line lands after the visible characters before an ANSI se
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\x1b[AX");
     tty.write("\r");
     await expect("[waiting]");
@@ -1065,7 +1065,7 @@ test("a CSI sequence hides only itself in restored drafts", async (t) => {
     await expect("/restore 2");
     beforeRestore = raw.length;
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     await new Promise((resolve) => setTimeout(resolve, 100));
     const shown = raw.slice(beforeRestore);
     assert.match(shown, /before visible message/);
@@ -1089,7 +1089,7 @@ test("Backspace in a restored draft deletes the visible character before a hidde
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     // Visible draft is "abcd": Left, Left, Backspace removes "b", not the escape.
     tty.write("\x1b[D\x1b[D\x7f");
     tty.write("\r");
@@ -1132,7 +1132,7 @@ test("a second Up from a restored ANSI draft reaches the first visible row", asy
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\x1b[A\x1b[AX");
     tty.write("\r");
     await expect("[waiting]");
@@ -1183,7 +1183,7 @@ test("an OSC sequence ends at the C1 string terminator", async (t) => {
     await expect("/restore 2");
     beforeRestore = raw.length;
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.match(raw.slice(beforeRestore), /before visible text after/);
     tty.write("\x15/quit\r");
@@ -1206,7 +1206,7 @@ test("a restored controls-only prompt renders blank but still resends", async (t
     await expect("Withdrawn #2");
     await expect("/restore 2");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\r");
     await expect("[waiting]");
     process.kill(tty.pid, "SIGUSR2");
@@ -1246,7 +1246,7 @@ test("Alt+Up restores a controls-only queued prompt it can still resend", async 
     // Restoring the queued prompt removes its recovery record. Its visible draft
     // is empty, but the stored text must remain resendable.
     tty.write("\u001b[1;3A");
-    await expect("Restored 1 queued prompt to the editor");
+    await expect("restored 1 queued prompt to the editor");
     process.kill(tty.pid, "SIGUSR2");
     await expect("Failed");
     tty.write("\r");
@@ -1297,11 +1297,11 @@ test("withdrawn notes compact and /dismiss clears them durably", async (t) => {
     await expect("\x1b[2J");
     await expect("Withdrawn #3 · third · run_failed · /restore 3 · /dismiss 3");
     tty.write("/restore 2\r");
-    await expect("Restored withdrawn prompt #2 to the editor (not sent).");
+    await expect("restored withdrawn prompt #2 to the editor (not sent).");
     tty.write("\x15/dismiss 2\r");
-    await expect("Dismissed withdrawn prompt #2.");
+    await expect("dismissed withdrawn prompt #2.");
     tty.write("/dismiss\r");
-    await expect("Dismissed withdrawn prompts.");
+    await expect("dismissed withdrawn prompts.");
     tty.write("/dismiss\r");
     await expect("No withdrawn prompts to dismiss.");
     tty.write("/quit\r");

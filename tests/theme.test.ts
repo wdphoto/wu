@@ -36,13 +36,13 @@ test("switching theme after a transcript scrolls repaints every row in the new t
     await expect("faux-1");
     tty.write("a".repeat(380) + "\r");
     await expect("Tool done.");
-    await expect("0/0");
+    await expect("■");
     let output = "";
     tty.onData((chunk) => {
       output += chunk;
     });
     tty.write("/theme light\r");
-    await expect("Theme: light");
+    await expect("theme: light");
     // Theme rows repaint with the new paper instead of leaving stale cells.
     assert.ok(output.includes("\x1b[48;2;255;241;171m"));
     assert.ok(!output.includes("\x1b[48;2;21;19;18m"));
@@ -110,10 +110,10 @@ test("theme is opt-in, immediately changes the editor, and survives reopening", 
   await runTerminal(cwd, script, { TOOL_TEST: "normal" }, async (tty, expect) => {
     await expect("faux-1");
     tty.write("/theme\r");
-    await expect("Theme: terminal");
+    await expect("theme: terminal");
     tty.write("/theme dark\r");
     await expect("\x1b[48;2;21;19;18m");
-    await expect("Theme: dark");
+    await expect("theme: dark");
     tty.write("run\r");
     await expect("> ");
     await expect("\x1b[38;2;255;221;51m");
@@ -122,7 +122,7 @@ test("theme is opt-in, immediately changes the editor, and survives reopening", 
     tty.write("/theme light\r");
     await expect("\x1b[48;2;255;241;171m");
     await expect("\x1b[38;2;181;26;0m");
-    await expect("Theme: light");
+    await expect("theme: light");
     tty.write("/theme nope\r");
     await expect("Use /theme");
     tty.write("/quit\r");
@@ -136,7 +136,7 @@ test("theme is opt-in, immediately changes the editor, and survives reopening", 
     await expect("\x1b[2J");
     await expect("\x1b[48;2;255;241;171m");
     tty.write("/theme terminal\r");
-    await expect("Theme: terminal");
+    await expect("theme: terminal");
     tty.write("/quit\r");
     await expect("\x1b[?2004l");
   });
@@ -149,7 +149,7 @@ test("a corrupt theme preference cannot inject terminal text or prevent startup"
   await runTerminal(cwd, script, {}, async (tty, expect) => {
     await expect("faux-1");
     tty.write("/theme\r");
-    await expect("Theme: terminal");
+    await expect("theme: terminal");
     tty.write("/quit\r");
     await expect("\x1b[?2004l");
   });
