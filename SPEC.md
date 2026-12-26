@@ -83,6 +83,17 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   order and labels steers and follow-ups separately. Alt+Enter does not run
   slash or shell commands. A standalone `/review` does not accept prompts or
   manual compaction while it runs.
+- During an ordinary terminal turn, `/reload` queues one local request, never a
+  model input. Repeating it is idempotent. `/reload cancel` clears only that
+  request. Esc still aborts work. Wait for successful completion of all work,
+  including later steers, follow-ups and compaction placement, then use the
+  existing same-session reload. Recheck session and editor state before exit.
+  Drop the request on failure, incomplete output, interruption or shutdown;
+  skip rather than lose a draft or pending shell context. Do not persist it,
+  carry it into standalone review or recovered work, or change idle reload
+  (including paused recovery). Reload controls do not replace a prompt awaiting
+  admission. Preserve its retry draft on rejection unless superseded by user
+  edits. Restored literal inputs remain literal.
 - Alt+Up asks Durable to withdraw queued text inputs, not compaction writes or
   interrupted work awaiting recovery. Only successful withdrawals return to the
   editor, in queue order ahead of the current draft, without sending. Report

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, type Dirent } from "node:fs";
-import { copyFile, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, copyFile, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
@@ -132,16 +132,80 @@ test("reload does not reapply a launch model override", async (t) => {
   );
 });
 
-test("reload refuses an active turn", async (t) => {
+const queued = "Reload queued · /reload cancel";
+
+test("queued reload waits, coalesces and reexecs the exact session once", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(cwd, cli, { ...responsesEnv, RELOAD_GATE: "1" }, async (tty, expect) => {
+    let output = "";
+    tty.onData((chunk) => {
+      output += chunk;
+    });
+    await expect(banner);
+    tty.write("start\r");
+    await expect("[stream held]");
+    tty.write("/reload\r");
+    await expect(queued);
+    tty.write("/reload cancel extra\r");
+    await expect("Unexpected argument");
+    tty.write("/reload\r");
+    await expect("Reload already queued");
+    await writeFile(join(cwd, "AGENTS.md"), "picked up on reload");
+    assert.doesNotMatch(output, /Wu reloaded/);
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("resumed session");
+    await expect("AGENTS.md loaded");
+    await expect("Hello");
+    await expect("Wu reloaded");
+    tty.write("/reload cancel\r");
+    await expect("No reload queued");
+    assert.equal(output.split("\x1b[2J\x1b[H\x1b[3J").length, 2);
+    tty.write("/quit\r");
+  });
+});
+
+for (const mode of ["cancel", "draft"]) {
+  test(`queued reload protects work on ${mode}`, async (t) => {
+    const cwd = await workspace(t);
+    await runTerminal(cwd, cli, { ...responsesEnv, RELOAD_GATE: "1" }, async (tty, expect) => {
+      await expect(banner);
+      tty.write("start\r");
+      await expect("[stream held]");
+      tty.write("/reload\r");
+      await expect(queued);
+      if (mode === "cancel") {
+        tty.write("/reload cancel\r");
+        await expect("Reload canceled");
+      } else {
+        tty.write("unsent draft");
+        await expect("unsent draft");
+      }
+      process.kill(tty.pid, "SIGUSR2");
+      if (mode === "draft") {
+        await expect("Draft kept · run /reload when ready");
+        tty.resize(101, 30);
+        await expect("unsent draft");
+        tty.write("\x15");
+      } else await expect("done");
+      tty.write("/reload cancel\r");
+      await expect("No reload queued");
+      tty.write("/quit\r");
+    });
+  });
+}
+
+test("Escape aborts the turn and drops a queued reload", async (t) => {
   const cwd = await workspace(t);
   await runTerminal(cwd, cli, { ...responsesEnv, HOLD_STREAM: "1" }, async (tty, expect) => {
     await expect(banner);
     tty.write("start\r");
     await expect("\x1b[34m■");
     tty.write("/reload\r");
-    await expect("Esc to stop work first");
+    await expect(queued);
     tty.write("\x1b");
     await expect("\x1b[93m■");
+    tty.write("/reload cancel\r");
+    await expect("No reload queued");
     tty.write("/quit\r");
   });
 });
@@ -487,4 +551,346 @@ test("idle checkpoint fails quickly while a reader holds WAL frames", async (t) 
     reader.exec("COMMIT");
     reader.close();
   }
+});
+
+const interactive = join(import.meta.dirname, "interactive.ts");
+for (const scenario of ["cancel", "type", "submit", "requeue"]) {
+  test(`queued reload: ${scenario} during the final idle check`, async (t) => {
+    await runTerminal(
+      await workspace(t),
+      interactive,
+      { RELOAD_CASE: scenario },
+      async (tty, expect) => {
+        const release = () => process.kill(tty.pid, "SIGUSR2");
+        await expect("faux-1");
+        tty.write("start\r");
+        await expect("[turn waiting]");
+        tty.write("/reload\r");
+        await expect(queued);
+        release();
+        await expect("[snapshot held]");
+        if (scenario === "cancel" || scenario === "requeue") {
+          tty.write("/reload cancel\r");
+          await expect("Reload canceled");
+        }
+        if (scenario === "type") {
+          tty.write("keep me");
+          await expect("keep me");
+        }
+        if (scenario === "submit" || scenario === "requeue") {
+          tty.write("second\r");
+          await expect("[next turn waiting]");
+          if (scenario === "requeue") {
+            tty.write("/reload\r");
+            await expect(queued);
+          }
+          // Release the stale check while the newer turn is still in flight.
+          release();
+          await expect("[snapshot released]");
+          await expect("[next turn still running]");
+          tty.write("/reload\r");
+          await expect("Reload already queued");
+          release();
+          await expect("[exit reload]");
+          return;
+        }
+        release();
+        await expect("[snapshot released]");
+        if (scenario === "type") {
+          await expect("Draft kept");
+          tty.write("\x15");
+        }
+        tty.write("/reload cancel\r");
+        await expect("No reload queued");
+        tty.write("/quit\r");
+        await expect("[exit quit]");
+      },
+    );
+  });
+}
+
+for (const [scenario, notice] of Object.entries({
+  fail: "model_error",
+  length: "output is incomplete",
+  unavailable: "Reload skipped",
+})) {
+  test(`queued reload stays put on ${scenario}`, async (t) => {
+    await runTerminal(
+      await workspace(t),
+      interactive,
+      { RELOAD_CASE: scenario },
+      async (tty, expect) => {
+        await expect("faux-1");
+        tty.write("start\r");
+        await expect("[turn waiting]");
+        tty.write("/reload\r");
+        await expect(queued);
+        if (scenario === "length") {
+          tty.write("next\x1b[13;3u");
+          await expect("Follow-up: next");
+        }
+        process.kill(tty.pid, "SIGUSR2");
+        await expect(notice);
+        if (scenario === "length") await expect("done");
+        tty.write("/reload cancel\r");
+        await expect("No reload queued");
+        tty.write("/quit\r");
+        await expect("[exit quit]");
+      },
+    );
+  });
+}
+
+for (const scenario of ["literal", "hidden"]) {
+  test(`queued reload protects ${scenario} restored prompts`, async (t) => {
+    const cwd = await workspace(t);
+    const prompts = join(cwd, ".wu-test-home", "prompts");
+    await mkdir(prompts, { recursive: true });
+    await writeFile(
+      join(prompts, "slash.md"),
+      scenario === "hidden" ? "\x1b[31m" : "/reload cancel",
+    );
+    await runTerminal(cwd, interactive, { RELOAD_CASE: scenario }, async (tty, expect) => {
+      await expect("faux-1");
+      if (scenario === "hidden") {
+        tty.write("fail\r");
+        await expect("[failing turn]");
+        tty.write("/slash\x1b[13;3u");
+        await expect("Follow-up:");
+        process.kill(tty.pid, "SIGUSR2");
+        await expect("Withdrawn #2");
+      }
+      tty.write("start\r");
+      await expect("[turn waiting]");
+      if (scenario === "literal") {
+        tty.write("/slash\x1b[13;3u");
+        await expect("Follow-up:");
+        tty.write("\x1b[1;3A");
+        await expect("restored 1 queued prompt");
+        tty.write("\x1b[13;3u");
+        await expect("Follow-up:");
+        tty.write("/reload\r");
+        await expect(queued);
+        process.kill(tty.pid, "SIGUSR2");
+        await expect("[exit reload]");
+      } else {
+        tty.write("/reload\r");
+        await expect(queued);
+        tty.write("/restore 2\r");
+        await expect("restored withdrawn prompt #2");
+        process.kill(tty.pid, "SIGUSR2");
+        await expect("Draft kept · run /reload when ready");
+        tty.write("\r");
+        await expect("Next done.");
+        tty.write("/quit\r");
+        await expect("[exit quit]");
+      }
+    });
+  });
+}
+
+test("queued reload waits for compaction placement", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    interactive,
+    { RELOAD_CASE: "compact" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("first\r");
+      await expect("First answer.");
+      tty.write("second\r");
+      await expect("Second answer.");
+      tty.write("third\r");
+      await expect("[turn waiting]");
+      tty.write("/reload\r");
+      await expect(queued);
+      tty.write("/compact\r");
+      await expect("summary queued");
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("[exit reload]");
+    },
+  );
+});
+
+test("deferred reload drains tool rounds, steers and later follow-ups", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    interactive,
+    { NATIVE_QUEUE_TEST: "1", RELOAD_CASE: "tools" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("first\r");
+      await expect("[native queue waiting]");
+      tty.write("/reload\r");
+      await expect(queued);
+      tty.write("later follow-up\x1b[13;3u");
+      await expect("Follow-up: later follow-up");
+      tty.write("steer now\r");
+      await expect("Steering: steer now");
+      process.kill(tty.pid, "SIGUSR2");
+      // The child checks both durable answers; a final paint can be coalesced.
+      await expect("[exit reload]");
+    },
+  );
+});
+
+test("standalone review cannot queue a reload", async (t) => {
+  await runTerminal(await workspace(t), interactive, { REVIEW_TEST: "1" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("/review Check the count\r");
+    await expect("[review ready]");
+    tty.write("/reload\r");
+    await expect("Esc to stop work first");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("Review complete");
+    tty.write("/quit\r");
+  });
+});
+
+test("failed standalone review during a held reload check leaves Wu open", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    interactive,
+    { RELOAD_CASE: "review" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("start\r");
+      await expect("[turn waiting]");
+      tty.write("/reload\r");
+      await expect(queued);
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("[snapshot held]");
+      tty.write("/review Check the count\r");
+      await expect("[review waiting]");
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("Review incomplete: model_error");
+      tty.write("/reload cancel\r");
+      await expect("No reload queued");
+      tty.write("/quit\r");
+      await expect("[exit quit]");
+    },
+  );
+});
+
+test("a prompt in preflight cannot enable reload during standalone review", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    interactive,
+    { RELOAD_CASE: "review-admission" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("/review Check count\r");
+      await expect("[turn waiting]");
+      tty.write("prompt\r");
+      await expect("[authorizing]");
+      tty.write("/reload\r");
+      await expect("Esc to stop work first");
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("Review incomplete: model_error");
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("Next done.");
+      tty.write("/reload cancel\r");
+      await expect("No reload queued");
+      tty.write("/quit\r");
+      await expect("[exit quit]");
+    },
+  );
+});
+
+for (const mode of ["fail", "escape", "newer", "erased"]) {
+  test(`reload during prompt authorization protects the right draft: ${mode}`, async (t) => {
+    await runTerminal(
+      await workspace(t),
+      interactive,
+      { PREFLIGHT_TEST: "1" },
+      async (tty, expect) => {
+        await expect("faux-1");
+        tty.write("untouched prompt\r");
+        await expect("[authorizing]");
+        if (mode === "erased") {
+          tty.write("different draft");
+          await expect("different draft");
+          tty.write("\x15");
+        }
+        tty.write("/reload\r");
+        await expect(queued);
+        if (mode === "newer") {
+          tty.write("newer draft");
+          await expect("newer draft");
+        }
+        if (mode === "escape") tty.write("\x1b");
+        else {
+          process.kill(tty.pid, "SIGUSR2");
+          await expect("login failed");
+        }
+        if (mode === "erased") {
+          tty.write("/reload cancel\r");
+          await expect("No reload queued");
+        } else {
+          if (mode === "newer") tty.resize(97, 29);
+          await expect(mode === "newer" ? "newer draft" : "untouched prompt");
+          tty.write("\r");
+          await expect("Accepted.");
+        }
+        tty.write("/quit\r");
+      },
+    );
+  });
+}
+
+test("rejected literal after /reload is retryable without becoming a command", async (t) => {
+  const cwd = await workspace(t);
+  const prompts = join(cwd, ".wu-test-home", "prompts");
+  await mkdir(prompts, { recursive: true });
+  await writeFile(join(prompts, "slash.md"), "\x1b[31m/reload cancel");
+  await runTerminal(cwd, interactive, { RELOAD_CASE: "retry-literal" }, async (tty, expect) => {
+    await expect("faux-1");
+    tty.write("first\r");
+    await expect("[turn waiting]");
+    tty.write("/slash\x1b[13;3u");
+    await expect("Follow-up:");
+    tty.write("\x1b[1;3A");
+    await expect("restored 1 queued prompt");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("First done.");
+    tty.write("\r");
+    await expect("[authorizing]");
+    tty.write("/reload\r");
+    await expect(queued);
+    tty.write("/reload cancel\r");
+    await expect("Reload canceled");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("login failed");
+    await expect("/reload cancel");
+    tty.write("\r");
+    await expect("Next done.");
+    tty.write("/quit\r");
+    await expect("[exit quit]");
+  });
+});
+
+test("reload controls preserve only the latest of two canceled admissions", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(
+    cwd,
+    interactive,
+    { PREFLIGHT_TEST: "1", SHELL_FIXTURE: "1" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("older prompt\r");
+      await expect("[authorizing]");
+      tty.write("latest prompt\r/reload\r");
+      await expect(queued);
+      tty.write("/reload cancel\r");
+      await expect("Reload canceled");
+      tty.write("\x1b");
+      await expect("latest prompt");
+      tty.write("\r");
+      await expect("Recorded context.json");
+      const messages = await readFile(join(cwd, "context.json"), "utf8");
+      assert.match(messages, /latest prompt/);
+      assert.doesNotMatch(messages, /older prompt|reload/);
+      tty.write("/quit\r");
+    },
+  );
 });

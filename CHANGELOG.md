@@ -8,6 +8,10 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 
 ## [Unreleased]
 
+### Added
+
+- During a turn, `/reload` waits for work to finish. `/reload cancel` cancels the reload without stopping the turn.
+
 ### Changed
 
 - Compaction summaries start folded. Click `Context compacted` or use Ctrl+R and Enter to read the full Markdown summary inline.

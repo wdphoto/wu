@@ -7,6 +7,7 @@ import {
   UserEntry,
   type AgentState,
   type TranscriptView,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import {
   decodeKittyPrintable,
@@ -55,7 +56,7 @@ import { commandName } from "./commands.js";
 import { thinkingLevels } from "./preferences.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload · /compact [instructions] · /review SCOPE · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload [cancel] · /compact [instructions] · /review SCOPE · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
 const hotkeys =
   "Enter steer · Alt+Enter follow-up · Alt+Up edit queued prompts · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -309,6 +310,11 @@ async function edit(
   let colors = loadTheme();
   const expanded = new Set<string>();
   const running = new Set<Promise<void>>();
+  let sends = 0;
+  let resuming = false;
+  let standaloneReviews = 0;
+  let pendingReload: { priorFailure: TaskId | undefined; checking?: boolean } | undefined;
+  let reloading = false;
   const {
     ui,
     editor,
@@ -324,7 +330,7 @@ async function edit(
     inspect,
     inspecting,
     clearStatus,
-  } = screen(session, exit.reject);
+  } = screen(session, exit.reject, () => !!pendingReload);
   function statusNote(text: string) {
     note = "";
     setStatus(text);
@@ -1455,6 +1461,11 @@ async function edit(
         ? [rest, undefined]
         : rest.split(/\s+/, 2);
     const next = exitCommands.get(cmd);
+    if (next === "reload" && rest === "cancel") {
+      note = pendingReload ? "Reload canceled" : "No reload queued";
+      pendingReload = undefined;
+      return;
+    }
     if (
       (extra && cmd !== "/mcp") ||
       (arg &&
@@ -1472,8 +1483,17 @@ async function edit(
         ].includes(cmd))
     )
       throw Error("Unexpected argument. See /help.");
+    if (
+      next === "reload" &&
+      (pendingReload || (sends > 0 && !standaloneReviews && !resuming && !session.recovery))
+    ) {
+      if (pendingReload) note = "Reload already queued";
+      else pendingReload = { priorFailure: live(view).compactionFailure?.taskId };
+      return;
+    }
     if (next) {
       if (running.size > 1 || (!session.recovery && busy())) throw Error("Esc to stop work first");
+      pendingReload = undefined;
       exit.resolve(next);
     } else if (cmd === "/theme") {
       if (arg) {
@@ -1661,21 +1681,84 @@ async function edit(
       }
     } else if (cmd === "/compact") {
       if (session.recovery) throw Error("resolve interrupted work first");
-      const result = await session.compact(arg);
-      note = result === "Compacted" ? "" : result;
+      try {
+        const result = await session.compact(arg);
+        note = result === "Compacted" ? "" : result;
+      } catch (error) {
+        pendingReload = undefined;
+        throw error;
+      }
     } else if (cmd === "/review") {
-      const result = await session.review(rest);
-      if (result) note = result;
-      // Keep a runtime launch warning that arrived while the review ran.
-    } else if (cmd === "/continue") {
-      if (session.recovery) {
-        const result = await session.resume();
+      // A standalone review owns the foreground and returns failures as
+      // notices, not root run failures. Never carry a reload across it.
+      pendingReload = undefined;
+      // A prompt awaiting preflight can overlap review settlement. Count even
+      // rejected concurrent review attempts until their own waiters return.
+      standaloneReviews++;
+      try {
+        const result = await session.review(rest);
         if (result) note = result;
+        // Keep a runtime launch warning that arrived while the review ran.
+      } finally {
+        standaloneReviews--;
+      }
+    } else if (cmd === "/continue") {
+      // A second admission can fail while the original is still settling.
+      // Only the original continuation may release this guard.
+      if (resuming) throw Error("Already continuing interrupted work.");
+      if (session.recovery) {
+        resuming = true;
+        try {
+          const result = await session.resume();
+          if (result) note = result;
+        } finally {
+          resuming = false;
+        }
       } else note = help;
     }
   }
 
+  // Watch delivery and local submission completion can arrive in either order.
+  // A follow-up may start in the same commit that ended the previous run.
+  async function drainReload() {
+    const request = pendingReload;
+    if (stopped || !request || request.checking || running.size || busy()) return;
+    request.checking = true;
+    const revisionAtCheck = revision;
+    let ready = false;
+    try {
+      ready = await session.readyToReload(request.priorFailure);
+    } catch {
+      // An unavailable snapshot is not permission to leave this session.
+    }
+    // Every local action invalidates an outstanding check synchronously, even
+    // if admission hasn't reached Durable yet, or a cancel was followed by a requeue.
+    if (pendingReload !== request || stopped || options.signal?.aborted) return;
+    request.checking = false;
+    if (running.size || busy()) return;
+    pendingReload = undefined;
+    if (revision !== revisionAtCheck || editor.getExpandedText() || literalDraft !== undefined) {
+      note = "Draft kept · run /reload when ready";
+    } else if (
+      !ready ||
+      picker ||
+      editorWork ||
+      shell ||
+      pendingShell ||
+      inspecting() ||
+      session.recovery
+    ) {
+      note = "Reload skipped · run /reload when ready";
+    } else {
+      reloading = true;
+      exit.resolve("reload");
+      return;
+    }
+    render();
+  }
+
   function run(action: () => Promise<void>) {
+    if (pendingReload?.checking) pendingReload = { priorFailure: pendingReload.priorFailure };
     const work = Promise.resolve()
       .then(action)
       .catch((err) => {
@@ -1690,14 +1773,21 @@ async function edit(
       .finally(() => {
         running.delete(work);
         render();
+        void drainReload();
       });
     running.add(work);
     render();
   }
   // A newer draft may have been typed and then deliberately erased.
   let revision = 0;
-  editor.onChange = () => {
+  // A reload control is not a replacement prompt. Pi clears the editor
+  // before submit, so capture the retry owner on Enter and restore it only
+  // for that control. A user clearing a different draft loses the old owner.
+  let retryOwner: symbol | undefined;
+  let ownerBeforeSubmit: symbol | undefined;
+  editor.onChange = (value) => {
     revision++;
+    if (!value) retryOwner = undefined;
     // The literal marker belongs to one restored draft. Any edit that changes
     // the editor text, even only whitespace, drops it, so clearing the editor
     // and retyping the same text is a new draft that dispatches normally.
@@ -1798,14 +1888,19 @@ async function edit(
     literalDraft = undefined;
     literalRaw = undefined;
     literalEditor = undefined;
-    if (pendingModel || shell || attachingShell || dequeuing) {
+    const cmd = literal ? undefined : commandName(text);
+    // These controls neither submit a second prompt nor consume the shell
+    // reservation. Keeping one as a draft would displace a rejected send.
+    const reloadControl =
+      cmd === "/reload" && (text === cmd || text.slice(cmd.length).trim() === "cancel");
+    const controllingSend = reloadControl && (sends > 0 || pendingReload);
+    if (shell || (!controllingSend && (pendingModel || attachingShell || dequeuing))) {
       editor.setText(value);
       restoreLiteral(literalReset, literalRawReset);
       note = "Draft kept. Esc to stop work first.";
       render();
       return;
     }
-    const cmd = literal ? undefined : commandName(text);
     if (session.recovery && !cmd) {
       editor.setText(value);
       restoreLiteral(literalReset, literalRawReset);
@@ -1839,7 +1934,7 @@ async function edit(
     remember(text);
     editor.setText("");
     if (literal) editor.clearUndo();
-    const ticket = revision;
+    if (reloadControl) retryOwner = ownerBeforeSubmit;
     if (cmd === "/model") {
       const input = text.slice(cmd.length);
       const refresh = mayResolveRadius(models, input, session.modelScope)
@@ -1884,6 +1979,9 @@ async function edit(
     // A rejected admission leaves it available for the next attempt.
     const attachment = pendingShell;
     if (attachment) attachingShell = true;
+    const ticket = Symbol();
+    retryOwner = ticket;
+    sends++;
     run(async () => {
       // Only restore rejected input. Once Durable accepts a prompt, putting
       // it back in the editor could replay tools on the next Enter.
@@ -1901,18 +1999,29 @@ async function edit(
             render();
           },
           whenBusy,
-          { literal, attachment },
+          {
+            literal,
+            attachment,
+            onOutcome(outcome) {
+              // Each input's own outcome matters, including a length stop followed
+              // immediately by a successful queued turn.
+              if (outcome.stopReason !== "stop") pendingReload = undefined;
+              if (outcome.incomplete)
+                note = "Reply stopped at the output limit; output is incomplete.";
+            },
+          },
         );
-        if (session.lastOutcome?.incomplete)
-          note = "Reply stopped at the output limit; output is incomplete.";
       } catch (error) {
+        pendingReload = undefined;
         if (attachment && !admitted) attachingShell = false;
-        if (!admitted && ticket === revision && !editor.getText()) {
+        if (!admitted && ticket === retryOwner && !editor.getText() && literalDraft === undefined) {
           editor.setText(value);
           // A rejected admission keeps the restored draft literal for the retry.
           restoreLiteral(literalReset, literalRawReset);
         }
         throw error;
+      } finally {
+        sends--;
       }
     });
   }
@@ -1922,10 +2031,12 @@ async function edit(
   editor.pickerLines = (width, available) =>
     picker ? pickerPanelLines(width, available) : undefined;
   ui.addInputListener((data) => {
+    if (reloading) return { consume: true };
     explicitShell = matchesKey(data, "enter") ? editor.getText().trim() : "";
     if (matchesKey(data, "enter") || matchesKey(data, "alt+enter")) {
       // The editor clears the draft before onSubmit, so the literal check reads
       // the draft while the editor still holds it.
+      ownerBeforeSubmit = retryOwner;
       const draftText = normalizedDraft(editor.getExpandedText());
       const restored = literalDraft !== undefined && draftText === literalDraft;
       pendingLiteral = restored ? literalDraft : undefined;
@@ -2086,6 +2197,7 @@ async function edit(
         run(async () => {
           note = "";
           runtimeNotices = "";
+          pendingReload = undefined;
           await session.abort();
         });
       else if (matchesKey(data, "ctrl+c")) exit.resolve("quit");
@@ -2120,6 +2232,7 @@ async function edit(
         tick();
         view = next;
         render();
+        void drainReload();
       }
     });
     // A thrown listener ends a Chord watch without another callback.

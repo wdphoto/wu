@@ -1309,7 +1309,11 @@ class Screen extends TuiAltScreen {
   }
 }
 
-export function screen(session: CodingSession, fail: (cause: unknown) => void) {
+export function screen(
+  session: CodingSession,
+  fail: (cause: unknown) => void,
+  reloadQueued = () => false,
+) {
   let colors: Theme = "terminal";
   const { models } = session;
   const terminal = new ProcessTerminal();
@@ -2008,7 +2012,10 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
             "Basis: latest assistant usage total divided by the model window. Requires a model match and fresh usage after compaction or a history gap. Excludes later input and tool results.",
             compaction,
           ].join("\n");
-    message.setText(messageText ? dim(clean(messageText)) : "");
+    const notice = [messageText, reloadQueued() && "Reload queued · /reload cancel"]
+      .filter(Boolean)
+      .join("\n");
+    message.setText(notice ? dim(clean(notice)) : "");
     const failureReason =
       !session.recovery && state.runFailure && state.runFailure.reason !== "aborted"
         ? state.runFailure.reason

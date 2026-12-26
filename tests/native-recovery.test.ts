@@ -70,6 +70,29 @@ async function currentView(session: CodingSession) {
   }
 }
 
+test("reload stays unavailable during recovered work and its failure", async (t) => {
+  const { cwd } = await copiedSession(t);
+  await runTerminal(cwd, interactive, { COPIED_RECOVERY_TEST: "reload" }, async (tty, expect) => {
+    await expect("Follow-up: queued before reopen");
+    tty.write("/continue\r");
+    await expect("[authorizing]");
+    tty.write("/continue\r");
+    await expect("Already continuing interrupted work");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("[resumed turn waiting]");
+    tty.write("another follow-up\x1b[13;3u");
+    await expect("Follow-up: another follow-up");
+    tty.write("/reload\r");
+    await expect("Esc to stop work first");
+    process.kill(tty.pid, "SIGUSR2");
+    await expect("model_error");
+    tty.write("/reload cancel\r");
+    await expect("No reload queued");
+    tty.write("/quit\r");
+    await expect("[cooked]");
+  });
+});
+
 test("terminal recovery and print share confirmed work and compacted context on a copied store", {
   timeout: 12000,
 }, async (t) => {

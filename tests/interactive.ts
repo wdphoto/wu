@@ -211,16 +211,21 @@ if (shutdownBoundary === "abort") {
     return harness;
   };
 }
-let first = true;
+let authorizations = 0;
+const scenario = process.env.RELOAD_CASE;
 const session = await open(
-  process.env.PREFLIGHT_TEST
+  process.env.PREFLIGHT_TEST ||
+    process.env.COPIED_RECOVERY_TEST === "reload" ||
+    scenario === "review-admission" ||
+    scenario === "retry-literal"
     ? async () => {
-        if (!first) return;
-        first = false;
+        const target = scenario === "review-admission" ? 2 : scenario === "retry-literal" ? 3 : 1;
+        if (++authorizations !== target) return;
         const release = once(process, "SIGUSR2");
         process.stderr.write("[authorizing]");
         await release;
-        throw Error("login failed");
+        if (scenario === "review-admission") await once(process, "SIGUSR2");
+        if (process.env.PREFLIGHT_TEST || scenario === "retry-literal") throw Error("login failed");
       }
     : undefined,
   false,
@@ -273,6 +278,72 @@ if (shutdownBoundary) {
     releaseDequeue.resolve();
     await finished.promise;
     await close();
+  };
+}
+if (scenario) {
+  async function pause(label: string) {
+    const release = once(process, "SIGUSR2");
+    process.stderr.write(`[${label}]`);
+    await release;
+  }
+  if (scenario !== "tools") {
+    const initial: Parameters<typeof fake.setResponses>[0] =
+      scenario === "compact" ? [reply("First answer."), reply("Second answer.")] : [];
+    if (initial.length) await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
+    if (scenario === "hidden")
+      initial.push(async () => {
+        await pause("failing turn");
+        return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+      });
+    fake.setResponses([
+      ...initial,
+      async () => {
+        await pause("turn waiting");
+        if (scenario === "fail" || scenario === "review-admission")
+          return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+        if (scenario === "length") return reply("partial", { stopReason: "length" });
+        return reply("First done.");
+      },
+      async ({ messages }) => {
+        if (scenario === "compact") return reply("Summary memo");
+        if (scenario === "review") {
+          await pause("review waiting");
+          return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+        }
+        if (scenario === "literal") assert.equal(messages.at(-1)?.content, "/reload cancel");
+        if (scenario === "retry-literal")
+          assert.equal(messages.at(-1)?.content, "\x1b[31m/reload cancel");
+        if (scenario === "submit" || scenario === "requeue") {
+          await pause("next turn waiting");
+          await pause("next turn still running");
+        }
+        return reply("Next done.");
+      },
+    ]);
+  }
+  const ready = session.readyToReload;
+  let checks = 0;
+  session.readyToReload = async (priorFailure) => {
+    const result = await ready(priorFailure);
+    if (scenario === "tools" || scenario === "compact" || scenario === "literal") {
+      const snapshot = await session.root.watch(ctx);
+      try {
+        const history = JSON.stringify(snapshot.value.entries);
+        if (scenario === "tools") {
+          assert.match(history, /Steered answer/);
+          assert.match(history, /Queued answer/);
+        } else if (scenario === "compact") assert.match(history, /Summary memo/);
+        else assert.match(history, /Next done/);
+      } finally {
+        await snapshot.stop();
+      }
+    }
+    if (++checks === 1 && ["cancel", "type", "submit", "requeue", "review"].includes(scenario)) {
+      await pause("snapshot held");
+      process.stderr.write("[snapshot released]");
+    }
+    if (scenario === "unavailable") throw Error("snapshot unavailable");
+    return result;
   };
 }
 if (process.env.COMPACT_INPUT_TEST) {
@@ -420,7 +491,16 @@ if (process.env.GATE_CLOSE) {
   };
 }
 if (session.recovery) {
-  if (process.env.COPIED_RECOVERY_TEST === "complete") {
+  if (process.env.COPIED_RECOVERY_TEST === "reload") {
+    fake.setResponses([
+      async () => {
+        const release = once(process, "SIGUSR2");
+        process.stderr.write("[resumed turn waiting]");
+        await release;
+        return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+      },
+    ]);
+  } else if (process.env.COPIED_RECOVERY_TEST === "complete") {
     fake.setResponses([
       ({ messages }) => {
         assert.equal(messages.filter(({ role }) => role === "toolResult").length, 1);
@@ -443,7 +523,9 @@ try {
           void (await writeFile(process.env.CLIPBOARD_OUT ?? "", text)),
       }
     : {};
-  assert.equal(await interactive(session, undefined, options), "quit");
+  const outcome = await interactive(session, undefined, options);
+  if (process.env.RELOAD_CASE) process.stderr.write(`[exit ${outcome}]`);
+  else assert.equal(outcome, "quit");
 } catch (error) {
   if (!process.env.FAIL_WATCH && !process.env.FAIL_DRAW) throw error;
   process.stderr.write(String(error));

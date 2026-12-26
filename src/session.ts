@@ -1972,6 +1972,25 @@ async function openSessionAttempt(
         get lastOutcome() {
           return lastOutcome;
         },
+        async readyToReload(priorFailure?: TaskId) {
+          // Idle covers owned tasks, not pending inbox writes. Never hold the
+          // admission line while waiting for work (or Escape) to settle.
+          await root.waitForIdle(ctx);
+          return ordered(() =>
+            root.commit(async (tx) => {
+              const state = await tx.doc(LiveDoc, root.id);
+              return (
+                !state.run &&
+                !state.runFailure &&
+                !state.compactions?.length &&
+                // Durable keeps an old failure visible until a summary succeeds.
+                (!state.compactionFailure || state.compactionFailure.taskId === priorFailure) &&
+                !(await tx.doc(InboxDoc, root.id)).items.length &&
+                !(await tx.doc(CommandReviewDoc, root.id)).active
+              );
+            }, ctx),
+          );
+        },
         agent: () => ordered(() => root.agent(ctx)),
         usage: () => harness.usage(ctx),
         id: basename(file, ".sqlite"),
@@ -2369,7 +2388,11 @@ async function openSessionAttempt(
           input: string,
           onAdmitted?: () => void,
           whenBusy: "steer" | "followUp" = "followUp",
-          options: { literal?: boolean; attachment?: string } = {},
+          options: {
+            literal?: boolean;
+            attachment?: string;
+            onOutcome?: (outcome: SendOutcome) => void;
+          } = {},
         ) {
           const attachment = options.attachment ?? "";
           let content = input + attachment;
@@ -2427,6 +2450,7 @@ async function openSessionAttempt(
               ...(stopReason ? { stopReason } : {}),
               ...(stopReason === "length" ? { incomplete: true } : {}),
             };
+            options.onOutcome?.(lastOutcome);
             return text;
           }
           if (result.type === "input" && result.entry === undefined) {
