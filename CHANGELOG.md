@@ -19,7 +19,8 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 - `wu -r` and `/resume` replace the numbered list with a keyboard picker grouped by day. Filter by session ID or the opening and latest request previews. `wu -c` still follows the latest request.
 - OpenAI quota countdowns round to the nearest hour from 3 hours and the nearest day from 24 hours. `/usage` keeps the reset date and time.
 - Native reviews may use up to 24 tool rounds instead of six. They can finish earlier and stop as incomplete if they reach the ceiling without a report.
-- Updated the pinned Pi libraries to 1.11.0. Catalog changes can make a saved model unavailable without rewriting its pin. Radius no longer restores legacy catalogs embedded in credentials; Wu preserves the last eligible catalog after a failed refresh.
+- Updated the pinned Pi libraries to 1.12.0. Durable no longer caps compaction summaries at 80% of the token reserve. Codemode scripts can read up to 1 MiB of Bash output without changing the shorter preview sent directly to the model.
+- Catalog changes can make a saved model unavailable without rewriting its pin. Radius no longer restores legacy catalogs embedded in credentials; Wu preserves the last eligible catalog after a failed refresh.
 
 - Thinking-level changes (`/thinking`, Option+L, Shift+Tab) are accepted while a turn is active and apply on the next root model request prepared after the commit, with a `next turn` status note.
 - Model picker filtering is ranked fuzzy search built on Pi's public `fuzzyFilter`: provider/lab names, model IDs, short aliases, display names and labels match by subsequence and multi-token queries; exact normalized values rank first and model rank breaks near ties.

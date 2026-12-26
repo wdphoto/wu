@@ -717,20 +717,25 @@ test("Bedrock override resolves the ambient profile's nested service endpoint", 
       },
     }),
   );
-  const previousProfile = process.env.AWS_PROFILE;
-  const previousConfig = process.env.AWS_CONFIG_FILE;
-  const previousCredentials = process.env.AWS_SHARED_CREDENTIALS_FILE;
-  process.env.AWS_PROFILE = "ambient";
-  process.env.AWS_CONFIG_FILE = configFile;
-  process.env.AWS_SHARED_CREDENTIALS_FILE = credentialsFile;
+  // The SDK reads ambient overrides before the profile's nested service URL.
+  const aws = {
+    AWS_PROFILE: "ambient",
+    AWS_CONFIG_FILE: configFile,
+    AWS_SHARED_CREDENTIALS_FILE: credentialsFile,
+  };
+  const keys = new Set([
+    ...Object.keys(aws),
+    ...Object.keys(process.env).filter((key) => key.startsWith("AWS_")),
+  ]);
+  const previous = new Map([...keys].map((key) => [key, process.env[key]]));
   t.after(() => {
-    if (previousProfile === undefined) delete process.env.AWS_PROFILE;
-    else process.env.AWS_PROFILE = previousProfile;
-    if (previousConfig === undefined) delete process.env.AWS_CONFIG_FILE;
-    else process.env.AWS_CONFIG_FILE = previousConfig;
-    if (previousCredentials === undefined) delete process.env.AWS_SHARED_CREDENTIALS_FILE;
-    else process.env.AWS_SHARED_CREDENTIALS_FILE = previousCredentials;
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
+  for (const key of keys) delete process.env[key];
+  Object.assign(process.env, aws);
   const runtime = await openProviders({ agentDir: cwd, env });
   const file = join(cwd, "bedrock-pin.sqlite");
   let session = await openSession(file, cwd, runtime.models, {
@@ -747,7 +752,7 @@ test("Bedrock override resolves the ambient profile's nested service endpoint", 
       (model) => runtime.authorize(model),
       undefined,
       {
-        override: { provider: "amazon-bedrock", modelId: "amazon.nova-2-lite-v1:0" },
+        override: { provider: "amazon-bedrock", modelId: "amazon.nova-lite-v1:0" },
       },
     ),
     /Invalid Amazon Bedrock endpoint configuration/,

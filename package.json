@@ -1,6 +1,6 @@
 {
   "name": "wu",
-  "version": "0.0.47",
+  "version": "0.0.48",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -22,13 +22,13 @@
     "pi:drift": "node src/pi-drift.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.11.0",
-    "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-codemode": "1.11.0",
-    "@earendil-works/pi-durable": "1.11.0",
-    "@earendil-works/pi-mcp": "1.11.0",
-    "@earendil-works/pi-schema": "1.11.0",
-    "@earendil-works/pi-tui": "1.11.0",
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-codemode": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-mcp": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0",
+    "@earendil-works/pi-tui": "1.12.0",
     "@smithy/core": "3.42.1",
     "diff": "8.0.4",
     "proper-lockfile": "4.1.2"

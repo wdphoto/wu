@@ -89,6 +89,45 @@ text(list.output);`,
   assert.match(output, /one\ntwo!/);
 });
 
+test("codemode reads a Bash spill while the model gets only the direct call's tail", async (t) => {
+  const { cwd, fake, open } = await fixture(t);
+  // Leave more than a preview on either side of the marker, but stay below 1 MiB.
+  const padding = "x".repeat(60_000);
+  const output = `${padding}middle-marker${padding}end-marker`;
+  await writeFile(join(cwd, "sample.txt"), output);
+  const command = "cat sample.txt";
+  let direct = "";
+  let nested = "";
+  fake.setResponses([
+    reply(call("bash", { command }), { stopReason: "toolUse" }),
+    ({ messages }) => {
+      direct = JSON.stringify(messages.at(-1)?.content);
+      return reply(
+        call("codemode", {
+          code: `const r = await tools.bash({ command: ${JSON.stringify(command)} });
+text([r.output.length, r.output.includes("middle-marker"), r.truncated].join(":"));`,
+        }),
+        { stopReason: "toolUse" },
+      );
+    },
+    ({ messages }) => {
+      nested = JSON.stringify(messages.at(-1)?.content);
+      return reply("Done.");
+    },
+  ]);
+  const session = await open(undefined, false, { defaultTools: withCodemode });
+  try {
+    assert.equal(await session.send("compare output"), "Done.");
+  } finally {
+    await session.close();
+  }
+  assert.ok(direct.includes("end-marker"));
+  assert.ok(!direct.includes("middle-marker"));
+  assert.ok(/truncated/i.test(direct));
+  assert.ok(nested.includes(`${output.length}:true:false`));
+  assert.doesNotMatch(nested, /middle-marker|end-marker/);
+});
+
 test("codemode output truncation names the full output path", async (t) => {
   const dir = await workspace(t);
   const cwd = join(dir, "project");
