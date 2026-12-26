@@ -96,6 +96,17 @@ Connected server tools are named `mcp__<server>__<tool>`. Exposure defaults to `
 
 MCP calls in codemode return an object, not a string. Check `result.isError` before using `result.structuredContent` or `result.content`. To migrate a text script, replace string operations on `result` with operations on `result.content.filter(b => b.type === "text").map(b => b.text).join("\n")`. Scripts receive the full result without top-level `_meta`; nested results can be stored in the session. Execution failures and invalid result envelopes reject the call. Check the shape of `structuredContent` yourself.
 
+**Safari on macOS.** With Safari 27 or later, check that `/usr/bin/safaridriver --help` lists `--mcp`. In Safari’s Developer settings, enable **Allow remote automation and external agents** only if you want agents to control the browser. Then run:
+
+```sh
+wu mcp add safari --safari
+wu mcp reconnect safari --json
+```
+
+`add` writes configuration only and **replaces** any existing `safari` entry, including its access settings. If already configured, use `reconnect` alone to check tool discovery, not permission to operate a page. Use `/reload` in an idle Wu session, then `/mcp`. The default `mcp__safari` codemode namespace can manage tabs, navigate, inspect page content, console and network activity, interact with pages, run JavaScript and take screenshots. The driver runs locally over stdio, but pages can make network requests and results can reach the model and session history. `/mcp disable safari` disconnects this session and disables Safari for future sessions. Reload or close other connected sessions too. Safari’s own automation permission is separate.
+
+For Safari Technology Preview with MCP support, use its own driver instead: `wu mcp add safari-tp -- "/Applications/Safari Technology Preview.app/Contents/MacOS/safaridriver" --mcp`.
+
 Use `/mcp` in the interactive terminal to show configured servers, state, tools and errors; `/mcp login|logout|reconnect|enable|disable <server>` manages the running session. Configuration and connection errors are reported without blocking unrelated work. Use `/mcp login` for loopback-browser sign-in, or run `wu mcp login <server>` in a shell when you need to paste a redirect URL.
 
 Sessions created by Wu 0.0.39 or earlier lack checkout identity tracking. Wu excludes them from `wu -c` and shows them as inspect-only history in `wu -r`; editing, prompting, discarding and `/continue` are refused, and the original session is left untouched. Start a new session to work in that directory.

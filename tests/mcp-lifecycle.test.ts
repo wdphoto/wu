@@ -10,7 +10,8 @@ import {
 } from "@earendil-works/pi-mcp";
 import { type McpConnectionOptions, McpManager, McpServerConnection } from "../dist/mcp.js";
 import { McpOAuthCredentialStore } from "../dist/mcp-oauth.js";
-import { workspace } from "./fixtures.ts";
+import { runMcpCommand } from "../dist/mcp-cli.js";
+import { withHome, workspace } from "./fixtures.ts";
 import { barrier } from "./gates.ts";
 
 // Drive real Pi clients, controlling just the timing of wire responses and close.
@@ -30,6 +31,7 @@ class Wire implements McpTransport {
   }
   async start() {}
   async close() {}
+  protocolVersion = "2025-11-25";
   failure?: Error;
   async snapshot() {
     return "initial";
@@ -44,7 +46,7 @@ class Wire implements McpTransport {
     const result =
       method === "initialize"
         ? {
-            protocolVersion: "2025-11-25",
+            protocolVersion: this.protocolVersion,
             capabilities: { tools: { listChanged: true } },
             serverInfo: { name: "fake", version: "1" },
           }
@@ -54,6 +56,90 @@ class Wire implements McpTransport {
     this.receive?.({ jsonrpc: "2.0", id, result });
   }
 }
+
+test("MCP registration respects exposure for tools named like object properties", async (t) => {
+  const cwd = await workspace(t);
+  const manager = new McpManager({
+    cwd,
+    authPath: join(cwd, "auth.json"),
+    loaded: {
+      errors: [],
+      servers: [
+        { name: "script", scope: "global", source: "fixture", config: { command: "fixture" } },
+        {
+          name: "hidden",
+          scope: "global",
+          source: "fixture",
+          config: { command: "fixture", exposure: "hidden" },
+        },
+        {
+          name: "wild",
+          scope: "global",
+          source: "fixture",
+          config: { command: "fixture", toolExposure: { "con*": "hidden" } },
+        },
+      ],
+    },
+    createTransport: () => {
+      const wire = new Wire();
+      wire.snapshot = async () => "constructor";
+      return wire;
+    },
+  });
+  t.after(() => manager.close());
+  await manager.waitForAll();
+  const { tools } = manager.toolsForRegistrations();
+  assert.deepEqual(
+    tools.map((tool) => tool.server),
+    ["script"],
+  );
+  assert.deepEqual(tools[0]?.registration.callers, ["tools"]);
+});
+
+test("Safari preset registers local script-only tools without launching a browser", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const errors: string[] = [];
+    const result = await runMcpCommand(["add", "safari", "--safari"], {
+      cwd,
+      stdout: () => {},
+      stderr: (line) => errors.push(line),
+    });
+    if (process.platform !== "darwin") {
+      assert.equal(result, 1);
+      assert.match(errors.join("\n"), /macOS/);
+      return;
+    }
+    assert.equal(result, 0, errors.join("\n"));
+    const manager = new McpManager({
+      cwd,
+      createTransport: () => {
+        const wire = new Wire();
+        wire.protocolVersion = "2024-11-05";
+        wire.snapshot = async () => "get_page_content";
+        return wire;
+      },
+    });
+    try {
+      const config = manager.entry("safari")?.config;
+      assert.ok(config && "command" in config);
+      assert.equal(config.command, "/usr/bin/safaridriver");
+      assert.deepEqual(config.args, ["--mcp"]);
+      assert.ok(manager.requiresCodemode());
+      await manager.waitForAll();
+      const { tools, namespaces } = manager.toolsForRegistrations();
+      assert.equal(namespaces[0]?.name, "mcp__safari");
+      assert.match(namespaces[0]?.description ?? "", /Safari.*tabs/);
+      const tool = tools[0]?.registration;
+      assert.equal(tool?.name, "mcp__safari__get_page_content");
+      assert.deepEqual(tool.callers, ["tools"]);
+      assert.equal(tool.replay, "unsafe");
+    } finally {
+      await manager.close();
+    }
+  });
+});
+
 function connection(
   cwd: string,
   createTransport: () => Wire,

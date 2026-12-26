@@ -28,6 +28,7 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 
 ### Added
 
+- On macOS, `wu mcp add safari --safari` configures Safari’s built-in MCP server over local stdio. It uses the normal MCP permissions and defaults to codemode exposure.
 - Native reviewers can list and load eligible shared Wu skills by name and locate eligible project instruction files, without inheriting the parent conversation or getting general home-directory access.
 - Native review validates a bounded report with findings, coverage, and limitations. A complete report with no findings is distinct from incomplete or unstructured output, and committed reports survive restart.
 - Native reviewers can page through confined UTF-8 files up to 256 KiB and see when search skips oversized files. At supported Git roots, `diff` reports staged and working-tree changes separately and flags partial coverage. Ordinary read-only access is unchanged.
@@ -39,6 +40,8 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 ### Fixed
 
 
+- `wu mcp add` rejects empty or repeated `--exposure` options. MCP edits preserve malformed server lists and refuse writes over the 1 MiB read limit.
+- MCP tool exposure and server edits handle names such as `constructor` as ordinary names.
 - Native Ollama search and fetch accept valid bounded JSON when Ollama Cloud mislabels it as `text/html`, while malformed or actual HTML responses still fail safely.
 - Finishing a background model catalog load no longer erases the model picker’s resize notice.
 

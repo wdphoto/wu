@@ -500,9 +500,17 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
   `$WU_HOME/mcp-auth.json` (`$WU_HOME` defaults to `~/.wu`). It does not inherit
   Pi or project MCP configuration. Read-only and inspect-only sessions do not
   connect to servers. Configuration is trusted: it can launch local commands.
+  Treat server and tool names as literal keys, never inherited properties.
+  Configuration edits leave the file intact if `mcpServers` is malformed or
+  the resulting UTF-8 JSON would exceed the 1 MiB read limit.
   An MCP server configured to use OpenAI provider auth is not contacted if
   Wu cannot resolve its bearer token. Wu lets these HTTP sessions expire on
   the server rather than sending a teardown request with a cached bearer.
+- On macOS, the opt-in Safari preset writes a regular user-level stdio entry
+  for `/usr/bin/safaridriver --mcp`. Adding it does not start Safari, change
+  browser permissions or open a network listener. Discovery and calls follow
+  the same exposure, access, output and replay rules as other MCP servers.
+  Local transport does not restrict which sites Safari can visit.
 - Use `pi-mcp` for the client, stdio and Streamable HTTP, shared validation,
   naming, OAuth primitives and model-content conversion. Use Durable's tool
   registry, codemode and tool search. Pi's coding-agent extension requires a
@@ -511,8 +519,9 @@ call: `!` attaches its result to the next prompt; `!!` keeps it local.
   exposure: its tools are callable only from scripts and are never declared to
   the model or offered to `tool_search`. `deferred` supports discovery through
   tool search; `direct` declares tools to the model; `hidden` makes them
-  unreachable. MCP calls are unsafe to
-  replay, including calls nested in scripts.
+  unreachable. Empty, repeated or invalid exposure options must not overwrite
+  a saved server. MCP calls are unsafe to replay, including calls nested in
+  scripts.
 - A broken server must not prevent unrelated work. Refresh tool lists after
   subscription acknowledgement and changes without allowing stale responses to
   replace newer state. Reconnect waits for the previous client to retire.

@@ -88,7 +88,7 @@ function toolPattern(pattern: string): RegExp {
 
 export function getMcpToolExposure(config: McpServerConfig, toolName: string): McpExposure {
   const overrides = config.toolExposure ?? {};
-  const exact = overrides[toolName];
+  const exact = Object.hasOwn(overrides, toolName) ? overrides[toolName] : undefined;
   if (exact !== undefined) return exact;
   for (const [pattern, exposure] of Object.entries(overrides)) {
     if (pattern.includes("*") && toolPattern(pattern).test(toolName)) return exposure;
@@ -405,10 +405,18 @@ function editConfig(
   mutate: (parsed: Record<string, unknown>, servers: Record<string, unknown>) => boolean,
 ): boolean {
   const { parsed } = secureReadForEdit(path);
-  const current = record(parsed.mcpServers) ? { ...parsed.mcpServers } : {};
+  if (parsed.mcpServers !== undefined && !record(parsed.mcpServers))
+    throw Error(`${path}: expected an "mcpServers" object; left unchanged`);
+  // Server names are user data, including names like constructor and __proto__.
+  const current = { __proto__: null, ...parsed.mcpServers };
   if (!mutate(parsed, current)) return false;
   parsed.mcpServers = current;
-  writePrivateFile(path, `${JSON.stringify(parsed, null, 2)}\n`);
+  const content = `${JSON.stringify(parsed, null, 2)}\n`;
+  if (Buffer.byteLength(content) > MAX_CONFIG_BYTES)
+    throw Error(
+      `${path}: MCP configuration is too large (limit ${MAX_CONFIG_BYTES} bytes); left unchanged`,
+    );
+  writePrivateFile(path, content);
   return true;
 }
 

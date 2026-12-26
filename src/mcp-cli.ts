@@ -19,6 +19,7 @@ import { providerBearerToken } from "./pi-auth.js";
 const HELP = `Usage:
   wu mcp add <server> [options] -- <command> [args...]
   wu mcp add <server> [options] --url <url>
+  wu mcp add <server> [options] --safari
   wu mcp remove <server>
   wu mcp list [--json]
   wu mcp login <server> [--timeout <seconds>]
@@ -40,6 +41,8 @@ For dash-leading names put -- before the server name, e.g. remove -- -fixture
 or add -- -fixture -- cmd. Put options before the name in this form.
 
 Options for add (use --option=value for values starting with a dash):
+  --safari                Use Safari's local MCP server (/usr/bin/safaridriver --mcp)
+                          Requires macOS and Safari 27+ with automation permission
   --url <url>             Streamable HTTP server URL (instead of a command)
   --env <KEY=VALUE>       Environment variable for a stdio server (repeatable)
   --cwd <dir>             Working directory for a stdio server
@@ -68,6 +71,7 @@ class CliError extends Error {}
 
 function parseOptions(subcommand: string, args: string[]) {
   let json = false;
+  let safari = false;
   const positional: string[] = [];
   const values: { key: string; value: string }[] = [];
   const lists: { key: string; value: string }[] = [];
@@ -114,6 +118,11 @@ function parseOptions(subcommand: string, args: string[]) {
     }
     if (arg === "-l" || arg === "--local")
       throw new CliError("Project MCP config is not supported; Wu reads only $WU_HOME/mcp.json.");
+    if (arg === "--safari" && subcommand === "add") {
+      if (safari) throw new CliError("Specify --safari only once.");
+      safari = true;
+      continue;
+    }
     if (arg === "--json" && (subcommand === "list" || subcommand === "reconnect")) {
       json = true;
       continue;
@@ -135,7 +144,7 @@ function parseOptions(subcommand: string, args: string[]) {
     }
     positional.push(arg);
   }
-  return { positional, values, lists, command, json };
+  return { positional, values, lists, command, json, safari };
 }
 
 function serverName(positional: string[], usage: string) {
@@ -151,13 +160,20 @@ function assignment(value: string, option: string): [string, string] {
 }
 
 function addServerConfig(args: string[]): string {
-  const { positional, values, lists, command } = parseOptions("add", args);
-  const name = serverName(positional, "add <server> [options] -- <command> [args...]");
+  const { positional, values, lists, command: argv, safari } = parseOptions("add", args);
+  const name = serverName(
+    positional,
+    "add <server> [options] (--safari | --url <url> | -- <command> [args...])",
+  );
   const get = (key: string) => values.find((item) => item.key === key)?.value;
   const url = get("--url");
-  if (url !== undefined && command)
-    throw new CliError("Choose either --url or a command, not both.");
-  if (!url && !command?.length) throw new CliError("Provide --url or a command after --.");
+  if ((safari && argv) || (url !== undefined && (safari || argv)))
+    throw new CliError("Choose only one of --safari, --url or a command.");
+  if (safari && process.platform !== "darwin")
+    throw new CliError("--safari is supported only on macOS.");
+  const command = safari ? ["/usr/bin/safaridriver", "--mcp"] : argv;
+  if (!url && !command?.length)
+    throw new CliError("Provide --safari, --url or a command after --.");
   const env: Record<string, string> = {};
   for (const item of lists)
     if (item.key === "--env") {
@@ -220,9 +236,15 @@ function addServerConfig(args: string[]): string {
     if (cwd) raw.cwd = cwd;
     if (Object.keys(oauth).length) throw new CliError("OAuth options require --url.");
   }
+  if (values.filter(({ key }) => key === "--exposure").length > 1)
+    throw new CliError("Specify --exposure only once.");
   const exposure = get("--exposure");
-  if (exposure) raw.exposure = exposure;
-  const description = get("--description");
+  if (exposure !== undefined) raw.exposure = exposure;
+  const description =
+    get("--description") ??
+    (safari
+      ? "Control local Safari tabs, navigate and inspect pages, interact with the DOM, run JavaScript and capture screenshots."
+      : undefined);
   if (description) raw.description = description;
   const timeoutValue = get("--timeout");
   if (timeoutValue !== undefined) {

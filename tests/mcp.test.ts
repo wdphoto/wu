@@ -98,6 +98,13 @@ test("mcp config validates entries, exposures, auth and Wu-owned path", async (t
   await writeFile(path, "{broken");
   assert.match(loadMcpConfig(path).errors[0] ?? "", /invalid JSON/);
 
+  for (const mcpServers of [[{ command: "existing" }], null, "invalid"]) {
+    const malformed = JSON.stringify({ mcpServers });
+    await writeFile(path, malformed);
+    assert.throws(() => addMcpServerConfig(path, "browser", { command: "fixture" }), /mcpServers/);
+    assert.equal(await readFile(path, "utf8"), malformed);
+  }
+
   // Editing preserves other top-level fields and servers.
   await writeFile(
     path,
@@ -832,6 +839,129 @@ test("MCP rejects mixed transport fields without dropping valid neighbors", asyn
     ["local", "remote"],
   );
   assert.equal(loaded.errors.length, 6);
+});
+
+test("MCP edits treat server names as data, including object property names", async (t) => {
+  const path = await writeConfig(await workspace(t), {});
+  assert.equal(removeMcpServerConfig(path, "constructor"), false);
+  assert.equal(addMcpServerConfig(path, "__proto__", { command: "fixture" }), false);
+  updateMcpServerConfig(path, "__proto__", { enabled: false });
+  const [server] = loadMcpConfig(path).servers;
+  assert.equal(server?.name, "__proto__");
+  assert.equal(server?.config.enabled, false);
+  assert.equal(removeMcpServerConfig(path, "__proto__"), true);
+  assert.deepEqual(loadMcpConfig(path).servers, []);
+});
+
+test("MCP edits keep the original file if the new UTF-8 configuration would be unreadable", async (t) => {
+  const limit = 1024 * 1024;
+  const path = await writeConfig(await workspace(t), {}, { notes: "é".repeat((limit - 256) / 2) });
+  const before = await readFile(path);
+  assert.deepEqual(loadMcpConfig(path).errors, []);
+  assert.throws(
+    () => addMcpServerConfig(path, "browser", { command: "fixture", description: "x".repeat(256) }),
+    /too large/,
+  );
+  assert.deepEqual(await readFile(path), before);
+});
+
+test("Safari preset rejects mixed transports and preserves literal stdio arguments", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const errors: string[] = [];
+    const run = (...args: string[]) =>
+      runMcpCommand(args, { cwd, stdout: () => {}, stderr: (line) => errors.push(line) });
+    const preview = "/Applications/Safari Technology Preview.app/Contents/MacOS/safaridriver";
+    assert.equal(await run("add", "preview", "--", preview, "--mcp"), 0);
+    assert.equal(await run("add", "other", "--", "fixture", "--safari"), 0);
+    const before = await readFile(mcpConfigPath(), "utf8");
+    for (const conflict of [
+      ["--url", "https://example.invalid"],
+      ["--", "cmd"],
+    ]) {
+      assert.equal(await run("add", "preview", "--safari", ...conflict), 1);
+      assert.match(errors.at(-1) ?? "", /Choose only one/);
+    }
+    assert.equal(await run("add", "preview", "--safari", "--safari"), 1);
+    assert.match(errors.at(-1) ?? "", /only once/);
+    assert.equal(await run("remove", "preview", "--safari"), 1);
+    assert.match(errors.at(-1) ?? "", /Unknown option/);
+    assert.equal(await readFile(mcpConfigPath(), "utf8"), before);
+    assert.deepEqual(
+      loadMcpConfig()
+        .servers.slice(0, 2)
+        .map((s) => s.config),
+      [
+        { command: preview, args: ["--mcp"] },
+        { command: "fixture", args: ["--safari"] },
+      ],
+    );
+  });
+});
+
+test("Safari accepts stdio options but not HTTP credentials", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const errors: string[] = [];
+    const run = (...args: string[]) =>
+      runMcpCommand(["add", "browser", "--safari", ...args], {
+        cwd,
+        stdout: () => {},
+        stderr: (line) => errors.push(line),
+      });
+    for (const args of [
+      ["--header", "A=B"],
+      ["--auth-provider", "openai"],
+      ["--oauth-client-id", "fixture"],
+    ]) {
+      assert.equal(await run(...args), 1);
+      assert.match(errors.at(-1) ?? "", /require --url/);
+    }
+    assert.equal(existsSync(mcpConfigPath()), false);
+    assert.equal(await run("--exposure", "deferred", "--description", "Local preview"), 0);
+    assert.deepEqual(loadMcpConfig().servers[0]?.config, {
+      command: "/usr/bin/safaridriver",
+      args: ["--mcp"],
+      exposure: "deferred",
+      description: "Local preview",
+    });
+  });
+});
+
+test("empty or repeated MCP exposure cannot replace a hidden server", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const path = await writeConfig(cwd, { browser: stdio("browser", { exposure: "hidden" }) });
+    const before = await readFile(path, "utf8");
+    const transports = [
+      ["--", "fixture"],
+      ["--url", "https://example.invalid"],
+    ];
+    if (process.platform === "darwin") transports.push(["--safari"]);
+    for (const transport of transports) {
+      const errors: string[] = [];
+      const result = await runMcpCommand(["add", "browser", "--exposure=", ...transport], {
+        cwd,
+        stdout: () => {},
+        stderr: (line) => errors.push(line),
+      });
+      assert.equal(result, 1);
+      assert.match(errors.join("\n"), /exposure must be/);
+      assert.equal(await readFile(path, "utf8"), before);
+    }
+    const repeated = await runMcpCommand(
+      ["add", "browser", "--exposure=direct", "--exposure=hidden", "--", "fixture"],
+      {
+        cwd,
+        stdout: () => {},
+        stderr: () => {},
+      },
+    );
+    assert.equal(repeated, 1);
+    assert.equal(await readFile(path, "utf8"), before);
+  });
 });
 
 test("MCP CLI validates flags before loading config or launching servers", async (t) => {
