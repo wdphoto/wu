@@ -118,13 +118,27 @@ function blendInk(text: string, ink: string, paper: string, level: number) {
   return rgb(mixed.join(";")) + text + "\x1b[0m";
 }
 
-/** Match the surrounding metadata, and dim only the held rate. For a
- * terminal-owned palette, use faint gray rather than guessing its paper. */
-export function paintRate(text: string, opacity: number, name: Theme) {
-  if (opacity >= 1) return "\x1b[2m" + text + "\x1b[0m";
-  if (name === "terminal") return "\x1b[2;90m" + text + "\x1b[0m";
-  const { muted, paper } = palettes[name];
-  return blendInk(text, muted, paper, opacity);
+/** Do not solicit OSC replies on the editor's input stream: Pi 1.11 can
+ * interpret a delayed partial header as keystrokes. Estimate terminal colors
+ * from the same background indices as Pi's COLORFGBG fallback. */
+export function paintRate(
+  text: string,
+  opacity: number,
+  name: Theme,
+  colorFgBg = process.env.COLORFGBG,
+) {
+  if (name !== "terminal") {
+    const { ink, paper } = palettes[name];
+    return blendInk(text, ink, paper, opacity);
+  }
+  if (opacity >= 1) return "\x1b[39m" + text + "\x1b[0m";
+  const background = colorFgBg?.split(";").at(-1)?.trim() ?? "";
+  const light = /^(?:0?[79]|1[0-5])$/.test(background);
+  const darkInk = "20;20;20";
+  const lightInk = "230;230;230";
+  return light
+    ? blendInk(text, darkInk, lightInk, opacity)
+    : blendInk(text, lightInk, darkInk, opacity);
 }
 
 /** Paint transient status output in the accent ink, blended toward paper for

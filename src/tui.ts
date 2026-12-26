@@ -554,6 +554,41 @@ async function edit(
       return;
     void refreshUsage(state);
   }
+  let timelines: Awaited<ReturnType<typeof session.reviewTimelines>> | undefined;
+  let reviewTimer: NodeJS.Timeout | undefined;
+  let loadingReviews: Promise<void> | undefined;
+  let lastReviews = "";
+  // Root watches do not tick on child-only commits. Only poll while a
+  // review is pending; always refresh once more on terminal settlement.
+  function syncReviews() {
+    if (loadingReviews) return;
+    const reviews = tools.filter((tool) => tool.type === "review");
+    const signature = JSON.stringify(reviews.map((r) => [r.key, r.reviewPending]));
+    if (signature === lastReviews) return;
+    lastReviews = signature;
+    clearTimeout(reviewTimer);
+    if (!reviews.length) return;
+    loadingReviews = session
+      .reviewTimelines(reviews.map((r) => r.key))
+      .then(
+        (next) => {
+          timelines = next;
+        },
+        () => {
+          runtimeNotices = "Review timeline unavailable.";
+        },
+      )
+      .finally(() => {
+        loadingReviews = undefined;
+        if (stopped) return;
+        if (reviews.some((r) => r.reviewPending) && !session.recovery)
+          reviewTimer = setTimeout(() => {
+            lastReviews = "";
+            syncReviews();
+          }, 500);
+        render();
+      });
+  }
   function render() {
     if (stopped) return;
     ensureUsage();
@@ -581,7 +616,9 @@ async function edit(
           pageTool(index);
           render();
         },
+        timelines,
       );
+      syncReviews();
     } catch (error) {
       exit.reject(error);
     }
@@ -2260,6 +2297,8 @@ async function edit(
     setKeybindings(previous);
     stopped = true;
     unsubscribeNotice();
+    clearTimeout(reviewTimer);
+    await loadingReviews;
     if (usageTimer) clearInterval(usageTimer);
     if (usage?.phase.kind === "loading") usage.phase.request.abort();
     shell?.abort();

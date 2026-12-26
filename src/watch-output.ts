@@ -11,13 +11,13 @@ import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { WatchFrameView } from "./review-watch.js";
 
 /** Terminal tab stops are eight columns, while Pi's wrapper measures a tab
- * as three cells. Expand live tabs to spaces first so measured and emitted
- * widths match; committed transcript lines keep their original text. */
-function expandLiveTabs(line: string) {
+ * as three cells. Include the left padding of interactive
+ * rows. The plain committed transcript keeps its original text. */
+export function expandTabStops(line: string, padding = 0) {
   if (!line.includes("\t")) return line;
   const parts = line.split("\t");
   const pieces: string[] = [parts[0] ?? ""];
-  let column = visibleWidth(pieces[0] ?? "") % 8;
+  let column = (padding + visibleWidth(pieces[0] ?? "")) % 8;
   for (let index = 1; index < parts.length; index++) {
     const spaces = 8 - column;
     pieces.push(" ".repeat(spaces));
@@ -175,7 +175,7 @@ export class WatchTerminalWriter {
     const width = Number.isFinite(columns) ? Math.max(1, Math.floor(columns)) : 80;
     const rows = this.rows();
     const available = Number.isFinite(rows) ? Math.floor(rows) - 1 : 23;
-    const wrapped = lines.flatMap((line) => wrapTextWithAnsi(expandLiveTabs(line), width));
+    const wrapped = lines.flatMap((line) => wrapTextWithAnsi(expandTabStops(line), width));
     const budget = Math.max(1, Math.min(12, available));
     if (wrapped.length <= budget) return wrapped;
     const keep = Math.max(0, budget - 1);

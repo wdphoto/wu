@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Writable } from "node:stream";
@@ -22,9 +22,9 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/e
 import { createRegistry, Harness, type TaskId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { projectReader } from "../dist/project-read.js";
-import { reviewer, reviewUnavailable, ReviewEntry } from "../dist/review.js";
-import { launchReviewWatch } from "../dist/rex-watch.js";
-import { watchReview } from "../dist/review-watch.js";
+import { reviewer, reviewUnavailable, ReviewEntry, reserveReviewLabel } from "../dist/review.js";
+import { launchReviewWatch, reviewSeat } from "../dist/rex-watch.js";
+import { renderView, watchReview } from "../dist/review-watch.js";
 import { sessionHasPendingWork, snapshotSqlite } from "../dist/storage.js";
 import { WatchTerminalWriter } from "../dist/watch-output.js";
 import { childEnv, cli, fauxSession, runCli, workspace } from "./fixtures.ts";
@@ -47,12 +47,14 @@ function startViewerPty(
   env: NodeJS.ProcessEnv = {},
   cols = 100,
   rows = 30,
+  interactive = false,
 ) {
   const pty = spawnPty(
     process.execPath,
     [
       cli,
       "__review-watch",
+      ...(interactive ? ["--interactive"] : []),
       "--session",
       file,
       "--task",
@@ -1378,8 +1380,11 @@ native(
       const file = join(cwd, `${source}.sqlite`);
       const { fake, open } = fauxSession(cwd, file);
       const seen: number[] = [];
+      let name: string | undefined;
       const session = await open(undefined, false, {
-        watchReview: async (taskId) => {
+        reviewSeat: async () => "a",
+        watchReview: async (taskId, _reopen, label) => {
+          name = label;
           seen.push(taskId);
           return undefined;
         },
@@ -1397,6 +1402,7 @@ native(
         if (source === "command") await session.review(scope);
         else assert.equal(await session.send("Get a review."), "Parent continuation");
         assert.equal(seen.length, 1);
+        assert.ok(name && /^review-a[a-z0-9]{3}$/.test(name));
         const finals: string[] = [];
         const end = await watchReview({
           file,
@@ -1407,6 +1413,7 @@ native(
           },
         });
         assert.equal(end.kind, "terminal");
+        assert.equal(finals[0]?.split("\n")[0], name);
         assert.match(finals[0] ?? "", /Status: Review complete/);
         assert.ok((finals[0] ?? "").includes(finding));
       } finally {
@@ -1601,9 +1608,13 @@ test("Rex launch helper skips without Rex, builds the anchored argv and sanitize
   await mkdir(bin);
   const argsFile = join(cwd, "args.txt");
   const ok = join(bin, "rex-ok");
-  await writeFile(ok, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argsFile)}\n`, {
-    mode: 0o755,
-  });
+  await writeFile(
+    ok,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argsFile)}\necho '{"block_ids":["block:viewer-1"]}'\n`,
+    {
+      mode: 0o755,
+    },
+  );
   const fail = join(bin, "rex-fail");
   await writeFile(
     fail,
@@ -1629,6 +1640,7 @@ test("Rex launch helper skips without Rex, builds the anchored argv and sanitize
     cwd,
     env: { REX_BLOCK: "block-1", REX_SERVER: "server-1" },
     rexCommand: ok,
+    label: "review-ak7m",
     nodeCommand: "/usr/bin/node",
     cliPath: "/opt/wu/dist/cli.js",
     execArgv: ["--x"],
@@ -1642,9 +1654,9 @@ test("Rex launch helper skips without Rex, builds the anchored argv and sanitize
     "-b",
     "block-1",
     "--focus=false",
-    "--keep-open",
+    "--json",
     "--label",
-    "review-watch",
+    "review-ak7m-viewer",
     "--autostart=false",
     "--cwd",
     cwd,
@@ -1653,6 +1665,7 @@ test("Rex launch helper skips without Rex, builds the anchored argv and sanitize
     "--x",
     "/opt/wu/dist/cli.js",
     "__review-watch",
+    "--interactive",
     "--session",
     "/tmp/s.session.sqlite",
     "--task",
@@ -1768,3 +1781,301 @@ native(
     );
   },
 );
+native(
+  "interactive viewer keeps recorded results folded and discloses raw data on request",
+  { timeout: 12000 },
+  async (t) => {
+    const previous = process.cwd();
+    t.after(() => process.chdir(previous));
+    const cwd = await workspace(t);
+    process.chdir(cwd);
+    await writeFile(join(cwd, "subject.txt"), "evidence sentinel");
+    const file = join(cwd, "viewer.sqlite");
+    const { fake, open } = fauxSession(cwd, file);
+    const session = await open();
+    fake.setResponses([
+      reply(call("read", { path: "subject.txt" }), { stopReason: "toolUse" }),
+      reply(finding),
+    ]);
+    await session.review(scope);
+    const id = await completedTask(session);
+    await session.close();
+    const viewer = startViewerPty(cwd, file, id, process.pid, {}, 100, 30, true);
+    try {
+      await until(() => viewer.output.includes("Recorded"), "recorded review");
+      assert.match(viewer.output, /Read subject.txt/);
+      assert.doesNotMatch(viewer.output, /evidence sentinel|"path"/);
+      viewer.pty.write("\x1b[A");
+      await until(() => viewer.output.includes("▶"), "selected call");
+      viewer.pty.write("\r");
+      await until(() => viewer.output.includes("evidence sentinel"), "expanded result");
+      assert.doesNotMatch(viewer.output, /"path"/);
+      viewer.pty.write("r");
+      await until(() => viewer.output.includes('"path"'), "raw data");
+      viewer.pty.write("q");
+      assert.equal((await viewer.exited).exitCode, 0);
+    } finally {
+      if (!viewer.exit) viewer.pty.kill();
+    }
+  },
+);
+
+native("narrow interactive viewer aligns tab stops in prose and disclosed output", async (t) => {
+  const previous = process.cwd();
+  t.after(() => process.chdir(previous));
+  const cwd = await workspace(t);
+  process.chdir(cwd);
+  const { file, fake, open } = fauxSession(cwd);
+  await writeFile("subject.txt", "a\tOUTPUT\nabcde\tOUTPUT\n界\tOUTPUT");
+  const session = await open();
+  fake.setResponses([
+    reply(call("read", { path: "subject.txt" }), { stopReason: "toolUse" }),
+    reply("a\tPROSE\nabcdef\tPROSE\n界\tPROSE"),
+  ]);
+  let id: number;
+  try {
+    await session.review(scope);
+    id = await completedTask(session);
+  } finally {
+    await session.close();
+  }
+  const viewer = startViewerPty(cwd, file, id, process.pid, {}, 36, 50, true);
+  try {
+    await until(() => viewer.output.includes("Recorded"), "recorded review");
+    viewer.pty.write("\x1b[A");
+    await until(() => viewer.output.includes("▶"), "selected read");
+    viewer.pty.write("\r");
+    await until(() => viewer.output.includes("OUTPUT"), "expanded read");
+    const plain = stripVTControlCharacters(viewer.output);
+    for (const line of [
+      "a      PROSE",
+      "abcdef PROSE",
+      "界     PROSE",
+      "a     OUTPUT",
+      "abcde OUTPUT",
+      "界    OUTPUT",
+    ]) {
+      assert.ok(plain.includes(line), `missing ${line} in ${plain.slice(-1400)}`);
+    }
+    viewer.pty.write("q");
+    assert.equal((await viewer.exited).exitCode, 0);
+  } finally {
+    if (!viewer.exit) viewer.pty.kill();
+  }
+});
+
+for (const stopReason of ["aborted", "length"] as const) {
+  native(`viewer and timeline exclude ${stopReason} tool requests`, async (t) => {
+    const previous = process.cwd();
+    t.after(() => process.chdir(previous));
+    const cwd = await workspace(t);
+    process.chdir(cwd);
+    const { file, fake, open } = fauxSession(cwd);
+    const session = await open();
+    try {
+      fake.setResponses([reply(call("read", { path: "never.txt" }), { stopReason })]);
+      await session.review(scope);
+      const taskId = await completedTask(session);
+      const key = `review:${taskId}`;
+      const timeline = (await session.reviewTimelines([key])).get(key);
+      assert.equal(timeline?.count, 0);
+      let visible = "";
+      await watchReview({
+        file,
+        taskId,
+        ownerPid: process.pid,
+        onRows(rows, _status, final) {
+          if (final) visible = rows.map((row) => row.text).join("\n");
+        },
+      });
+      assert.match(visible, /^0 calls\b/m);
+      assert.match(visible, /Read never.txt · not run/);
+    } finally {
+      await session.close();
+    }
+  });
+}
+
+test("live tool output stays folded while the plain transcript retains it", () => {
+  const task = {
+    id: 1,
+    kind: "wu.review",
+    conversationId: 1,
+    input: {},
+    state: { status: "running", outcome: null },
+  };
+  const entry = {
+    id: 2,
+    conversationId: 2,
+    kind: "pi.assistant",
+    model: [
+      {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [
+          { type: "toolCall", id: "read-id", name: "read", arguments: { path: "subject.txt" } },
+        ],
+      },
+    ],
+  };
+  const live = {
+    tools: [
+      {
+        taskId: 4,
+        callId: "read-id",
+        name: "read",
+        status: "running",
+        output: "live sentinel",
+        droppedBytes: 12,
+      },
+    ],
+    nestedTools: [
+      {
+        taskId: 5,
+        callId: "read-id/nested",
+        name: "find",
+        status: "running",
+        output: "nested sentinel",
+      },
+    ],
+  };
+  const view = renderView(task, [entry], undefined, live, undefined);
+  assert.match(view.text, /live sentinel/);
+  assert.match(view.text, /nested sentinel/);
+  const visible = view.rows.map((row) => row.text).join("\n");
+  assert.doesNotMatch(visible, /sentinel/);
+  assert.match(visible, /running/);
+  const calls = view.rows.flatMap((row) => (row.call ? [row.call] : []));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]?.key, "2:0");
+  assert.match(calls[0]?.output ?? "", /live sentinel/);
+  assert.match(calls[0]?.output ?? "", /12 bytes dropped/);
+  assert.match(calls[1]?.output ?? "", /nested sentinel/);
+  const result = {
+    id: 3,
+    conversationId: 2,
+    kind: "pi.tool-result",
+    model: [
+      {
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: "read-id",
+        content: "committed sentinel",
+      },
+    ],
+  };
+  for (const entries of [[entry, result], [result]]) {
+    const recorded = renderView(task, entries, undefined, undefined, undefined);
+    assert.doesNotMatch(recorded.rows.map((row) => row.text).join("\n"), /sentinel/);
+    const call = recorded.rows.find((row) => row.call)?.call;
+    assert.equal(call?.key, entries.length === 2 ? calls[0]?.key : "result:3");
+    assert.match(call?.output ?? "", /committed sentinel/);
+  }
+});
+
+test("review labels probe past a reserved suffix and wrap without overwriting it", () => {
+  const used = new Set(["review-azzz", "review-a000"]);
+  assert.equal(reserveReviewLabel(used, "a", 36 ** 3 - 1), "review-a001");
+  assert.equal(reserveReviewLabel(used, "a", 36 ** 3 - 1), "review-a002");
+  assert.equal(used.size, 4);
+});
+
+test("review seat comes from the Rex parent, not the focused block", async (t) => {
+  const cwd = await workspace(t);
+  const rex = join(cwd, "rex");
+  await writeFile(
+    rex,
+    `#!/bin/sh
+[ "$3" = "parent" ] || exit 1
+printf '{"block":{"label":"%s"}}' "$LEAD"
+`,
+    { mode: 0o755 },
+  );
+  for (const [lead, expected] of Object.entries({
+    Arlo: "a",
+    brandi: "b",
+    coho: "c",
+    Dessa: "d",
+    esco: "e",
+    "review-ak7m": "a",
+    shell: "",
+  })) {
+    assert.equal(
+      await reviewSeat({ REX_SERVER: "local", REX_BLOCK: "parent", LEAD: lead }, rex),
+      expected,
+    );
+  }
+});
+
+test("reopening reveals an existing Rex viewer or restores a closed split, even on double click", async (t) => {
+  const cwd = await workspace(t);
+  const rexCommand = join(cwd, "rex");
+  const log = join(cwd, "calls");
+  await writeFile(
+    rexCommand,
+    `#!/bin/sh
+echo "$@" >> calls
+if [ "$2" = inspect ] && [ ! -f alive ]; then echo "Error: block target \\"$3\\" not found" >&2;exit 1;fi
+if [ "$1" = run ]; then touch alive; echo '{"block_ids":["block:own"]}'; fi
+if [ "$2" = inspect ]; then echo '{"block":{"block_id":"block:own","label":"review-ak7m-viewer"}}'; fi
+`,
+    { mode: 0o755 },
+  );
+  const opts = {
+    file: join(cwd, "session.sqlite"),
+    taskId: 3,
+    cwd,
+    env: { REX_BLOCK: "test", REX_SERVER: "server", PATH: "/usr/bin:/bin" },
+    rexCommand,
+    label: "review-ak7m",
+    reopen: true,
+  };
+  const first = launchReviewWatch(opts);
+  assert.equal(launchReviewWatch(opts), first);
+  assert.deepEqual(await first, { kind: "launched" });
+  assert.deepEqual(await launchReviewWatch(opts), { kind: "launched" });
+  const calls = await readFile(log, "utf8");
+  assert.equal(calls.match(/^run /gm)?.length, 1);
+  assert.match(calls, /block focus block:own/);
+  assert.doesNotMatch(calls, /block (focus|inspect) review-/);
+  // The same display label in another session must not focus our split.
+  assert.deepEqual(await launchReviewWatch({ ...opts, file: join(cwd, "other.sqlite") }), {
+    kind: "launched",
+  });
+  assert.equal((await readFile(log, "utf8")).match(/^run /gm)?.length, 2);
+  await unlink(join(cwd, "alive"));
+  assert.deepEqual(await launchReviewWatch(opts), { kind: "launched" });
+  assert.equal((await readFile(log, "utf8")).match(/^run /gm)?.length, 3);
+});
+
+test("explicit reveal during automatic Rex launch focuses the returned block exactly once", async (t) => {
+  const cwd = await workspace(t);
+  const rexCommand = join(cwd, "rex");
+  await writeFile(
+    rexCommand,
+    `#!/bin/sh
+echo "$@" >> calls
+if [ "$1" = run ]; then echo '{"block_ids":["block:own"]}'; fi
+if [ "$2" = inspect ]; then echo '{"block":{"block_id":"block:own","label":"review-ak7m-viewer"}}'; fi
+`,
+    { mode: 0o755 },
+  );
+  const opts = {
+    cwd,
+    file: join(cwd, "session.sqlite"),
+    taskId: 3,
+    env: { REX_BLOCK: "parent", REX_SERVER: "server" },
+    rexCommand,
+    label: "review-ak7m",
+  };
+  const initial = launchReviewWatch(opts);
+  const reveal = launchReviewWatch({ ...opts, reopen: true });
+  const repeated = launchReviewWatch({ ...opts, reopen: true });
+  for (const result of await Promise.all([initial, reveal, repeated]))
+    assert.deepEqual(result, { kind: "launched" });
+  const log = await readFile(join(cwd, "calls"), "utf8");
+  assert.equal(log.match(/^run /gm)?.length, 1);
+  assert.match(log, /--focus=false/);
+  assert.equal(log.match(/^block inspect block:own /gm)?.length, 1);
+  assert.equal(log.match(/^block focus block:own /gm)?.length, 1);
+});

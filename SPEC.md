@@ -51,9 +51,13 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   leading `~` in quieter ink. That average uses observed generation spans, not
   time spent running tools, in backoff, or in a deferred provider wait. Keep it
   until there is new observed output; never reconstruct a rate from saved usage.
-  Truecolor themes fade the slot once toward half-opacity metadata ink when
-  inactive; reduced motion and terminal palettes use a steady dim state. The
-  light keeps its own cadence. A running tool shows its actual name in
+  The live reading starts at full foreground strength and smooths subsequent
+  changes at 250 ms intervals. At rest the digits switch immediately to the
+  fixed average. Only its ink eases out over 700 ms to 15% of the foreground
+  blended over the background; reduced motion goes straight there. New output
+  restores full strength immediately. Terminal theme estimates contrast from
+  `COLORFGBG` (dark by default) without requesting color replies on stdin.
+  The light keeps its own cadence. A running tool shows its actual name in
   steady operation ink (not an authority or safety indicator); only read,
   edit and write file paths from the identified call can accompany it. Omit
   ambiguous targets. Keep context stats before the
@@ -419,21 +423,37 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   and its rendered text at 240 lines; oversize is rejected, not silently cut.
   Only a valid complete report with no findings yields “No issues found.”
   Freeform answers are preserved as unstructured text, without verified coverage.
-- The terminal shows progress and folds the committed findings into one review
-  row, without a child view in the transcript. In an interactive Wu TUI running
+- The terminal keeps one foldable review row with progress and the committed
+  outcome. Details show scope, a short timeline (last eight recorded tool
+  requests, relative times, result states and an earlier count) and findings.
+  Wu derives this display from Durable task ownership and child entries, not
+  a model summary. It remains available after closing the viewer or resuming
+  the session. Never add the timeline or child transcript to parent context.
+- In an interactive Wu TUI running
   inside Rex (`REX_BLOCK` and `REX_SERVER`), a newly created review also opens a
-  read-only `review-watch` block split below the current Wu block in the same
+  read-only viewer split below the current Wu block in the same
   Rex tab without taking focus; other workflows keep their columns. Print,
   read-only, inspect-only and non-Rex sessions skip it, and recovered or
-  replayed old rounds never open one. The viewer reads committed session records
+  replayed old rounds never open one automatically. Open reviewer on a linked
+  row explicitly reveals the existing split or reopens that live or recorded
+  task below the same parent. This does not submit work or resume a task.
+  A new review keeps a display name on its Durable task: `review-`, the
+  originating seat letter when known, then three random lowercase letters or
+  digits. Check against earlier names in the session, including completed
+  reviews. Reopening keeps the name; the Rex label appends `-viewer`.
+  Labels are not addresses. Only focus a known viewer by its exact Rex block
+  ID for this parent, session and task. Without a known ID, open a new split.
+  The viewer reads committed session records
   from a private temporary copy without opening the source in SQLite — no
   writer lock, migrations, created source files or writes to the source session
   — and makes no credentials, model or tool calls. It streams scope,
   model/thinking, text, thinking, confined tool calls and results, retained
   error reasons, findings and terminal status (including live partials where
   Durable exposes them, expanding terminal tabs and wrapping to the pane
-  width), and reconciles the final transcript at terminal. A terminal viewer process exits
-  and Rex `--keep-open` leaves the full transcript in its block. Closing the
+  width), and reconciles the final transcript at terminal. The interactive Rex
+  viewer folds tool output and hides raw argument and detail JSON by default.
+  At settlement it releases the copy and stays interactive on the recorded
+  transcript until closed. Plain transcript output still exits. Closing the
   block does not stop the review; Esc in Wu still stops it and the viewer shows
   the stopped outcome. A review whose findings were committed before restart
   settlement shows complete findings, not stopped. Owner/writer loss reports

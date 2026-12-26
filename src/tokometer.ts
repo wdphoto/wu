@@ -10,6 +10,12 @@ export class Tokometer {
   private turnChars = 0;
   private turnMs = 0;
   private average = 0;
+  private window = 0;
+
+  // A queued turn or retry can replace a live window without a quiet paint.
+  get windowId() {
+    return this.window;
+  }
 
   observe(key: string | undefined, chars: number, now: number, newTurn = false) {
     if (newTurn) {
@@ -35,6 +41,7 @@ export class Tokometer {
     if (!this.chars) this.peak = 0;
     const growth = chars - this.chars;
     const elapsed = Math.max(0, now - this.last);
+    if (!this.chars || elapsed >= 1000) this.window++;
     const rate = growth / 4 / Math.max(1, elapsed / 1000);
     // Each attempt starts its own measured span. Tools, backoff and deferred
     // waits do not contribute seconds, and time after the final sample does

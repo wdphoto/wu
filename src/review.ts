@@ -1,3 +1,5 @@
+import { randomInt } from "node:crypto";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { boundOutput } from "@earendil-works/chord/output";
 import {
   AssistantEntry,
@@ -10,6 +12,8 @@ import {
   NestedCallDoc,
   ToolResultEntry,
   type ConversationId,
+  type Cursor,
+  type Storage,
   type TaskId,
   type TaskOutcome,
   type ToolDiagnostic,
@@ -43,7 +47,59 @@ Report a defect only when you can show what triggers it, what happens, and why i
 
 Say what you checked and what you could not verify. If essential evidence is missing, mark the review incomplete and explain the gap. When finished, call review_report by itself with your report. Return an empty findings list only if there are no findings to report. Wu assigns the report status.`;
 
-type ReviewInput = { scope: string } & ({ source: "command" } | { source: "tool"; caller: TaskId });
+// This label is display metadata, never a task key or part of either model's prompt.
+export function storedReviewLabel(input: unknown) {
+  return input &&
+    typeof input === "object" &&
+    "label" in input &&
+    typeof input.label === "string" &&
+    /^review-[a-z]?[a-z0-9]{3}$/.test(input.label)
+    ? input.label
+    : undefined;
+}
+
+export function reserveReviewLabel(used: Set<string>, seat: string, start = randomInt(36 ** 3)) {
+  const prefix = /^[a-z]$/.test(seat) ? seat : "";
+  // Probe only on a collision. A full namespace must not stall a review.
+  for (let i = 0; i < 36 ** 3; i++) {
+    const suffix = ((start + i) % 36 ** 3).toString(36).padStart(3, "0");
+    const label = `review-${prefix}${suffix}`;
+    if (!used.has(label)) {
+      used.add(label);
+      return label;
+    }
+  }
+  return undefined;
+}
+
+export function reviewLabels(storage: Storage, seat?: () => Promise<string>) {
+  // One writer per session. Seed once on first use, including settled tasks;
+  // synchronous reservation after the shared scan also covers pending creates.
+  async function load() {
+    const used = new Set<string>();
+    let cursor: Cursor | undefined;
+    do {
+      const page = await storage.scanTasks({ kind: reviewTaskName }, 64, cursor, ctx);
+      for (const task of page.items) {
+        const label = storedReviewLabel(task.input);
+        if (label) used.add(label);
+      }
+      cursor = page.next;
+    } while (cursor);
+    return { used, prefix: (await seat?.()) ?? "" };
+  }
+  let ready: ReturnType<typeof load> | undefined;
+  return async () => {
+    ready ??= load();
+    const { used, prefix } = await ready;
+    return reserveReviewLabel(used, prefix);
+  };
+}
+
+type ReviewInput = { scope: string; label?: string } & (
+  | { source: "command" }
+  | { source: "tool"; caller: TaskId }
+);
 type Findings = { kind: "findings"; text: string; truncated: boolean; report?: ReviewReport };
 type ReviewResult =
   Findings | { kind: "interrupted" } | { kind: "stopped" } | { kind: "failed"; message: string };
@@ -244,7 +300,8 @@ export function reviewer(options: {
   checkoutProblem(): string | undefined;
   isRoot(id: ConversationId): boolean;
   recoveredRound(): TaskId | undefined;
-  watch?(taskId: TaskId): void;
+  nextLabel?(): Promise<string | undefined>;
+  watch?(taskId: TaskId, reopen: boolean, label?: string): void;
 }) {
   const instructionPaths = options.instructionPaths?.filter(reviewPath) ?? [];
   const brief = [
@@ -401,9 +458,14 @@ export function reviewer(options: {
                 const caller = await api.getTask(api.taskId, context);
                 oldRound = caller?.owner === round;
               }
+              // Durable requires identical input to rejoin an existing keyed task.
+              const label =
+                existing?.taskId !== undefined
+                  ? storedReviewLabel((await api.getTask(existing.taskId, context))?.input)
+                  : await options.nextLabel?.();
               const id = await api.createTask(
                 task,
-                { source: "tool", scope, caller: api.taskId },
+                { source: "tool", scope, caller: api.taskId, ...(label ? { label } : {}) },
                 {
                   ownership: { kind: "task", taskId: api.taskId },
                   key: "review",
@@ -411,7 +473,7 @@ export function reviewer(options: {
                 },
                 context,
               );
-              if (fresh && !oldRound) options.watch?.(id);
+              if (fresh && !oldRound) options.watch?.(id, false, label);
               return reviewOutput((await api.waitForTask(id, context)).state.outcome);
             },
           }),

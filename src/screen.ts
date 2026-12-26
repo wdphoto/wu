@@ -32,6 +32,7 @@ import {
   type TuiStopOptions,
 } from "@earendil-works/pi-tui";
 import { type CodingSession, hasQueuedWrite, live } from "./session.js";
+import { elapsed, type ReviewTimeline } from "./review-timeline.js";
 import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
@@ -793,7 +794,8 @@ function bestQuotaWindow(quota: string) {
 }
 
 type StatusNote = string | { page: string; type: string };
-const RATE_FADE_MS = 250;
+const RATE_FADE_MS = 700;
+const RATE_SAMPLE_MS = 250;
 
 export class Footer {
   important: string[] = [];
@@ -814,7 +816,9 @@ export class Footer {
   constructor(private readonly timing?: WorkTimer) {}
   statusText = "";
   private pageText = "";
-  private rateWasLive = false;
+  private displayedRate = 0;
+  private sampledAt = 0;
+  private sampledWindow = 0;
   private rateQuietAt = -Infinity;
   statusAt = 0;
 
@@ -835,20 +839,40 @@ export class Footer {
     this.statusAt = 0;
   }
 
-  private rateFade(now: number, liveRate: boolean) {
-    if (this.rateWasLive && !liveRate) this.rateQuietAt = now;
-    this.rateWasLive = liveRate;
-    if (liveRate || this.still || this.theme === "terminal") return 0;
-    return Math.max(0, this.rateQuietAt + RATE_FADE_MS - now);
+  // Smooth only the digits. The light uses raw samples and the turn average
+  // comes directly from the meter. Both timer and paint can observe a change.
+  private updateRate(now: number, speed: number) {
+    if (!speed) {
+      if (this.displayedRate) this.rateQuietAt = now;
+      this.displayedRate = 0;
+      return;
+    }
+    if (!this.displayedRate || this.sampledWindow !== this.meter.windowId) {
+      this.sampledWindow = this.meter.windowId;
+      this.displayedRate = speed;
+      this.sampledAt = now;
+    } else if (now - this.sampledAt >= RATE_SAMPLE_MS) {
+      const delta = speed - this.displayedRate;
+      this.displayedRate += Math.sign(delta) * Math.ceil(Math.abs(delta) / 2);
+      this.sampledAt = now;
+    }
+  }
+
+  private fadeRemaining(now: number) {
+    return this.displayedRate || this.still
+      ? 0
+      : Math.max(0, this.rateQuietAt + RATE_FADE_MS - now);
   }
 
   nextDelay(now = performance.now()) {
     const meter = this.meter.read(now);
     const lightDelay = this.light.nextDelay(this.phase, now, this.still);
-    const fade = this.rateFade(now, meter.speed > 0);
+    this.updateRate(now, meter.speed);
+    const fade = this.fadeRemaining(now);
     const delays = [
       lightDelay,
       meter.delay,
+      meter.speed !== this.displayedRate ? this.sampledAt + RATE_SAMPLE_MS - now : undefined,
       this.ticking ? 100 : undefined,
       fade ? Math.min(40, fade) : undefined,
     ];
@@ -907,7 +931,8 @@ export class Footer {
     // Background compaction can own the lamp while a generation still emits
     // output. Only generation samples decide whether the rate is live.
     const liveRate = speed > 0;
-    const fade = this.rateFade(now, liveRate);
+    this.updateRate(now, speed);
+    const fade = this.fadeRemaining(now);
     const style = { theme: this.theme, reduced: this.still };
     const light = this.light.sample(this.phase, speed, now, style).text;
     const alerts = clean(this.important.join(" · ")).replace(/\s+/g, " ").trim();
@@ -937,15 +962,15 @@ export class Footer {
     }
     const counts = this.used && this.size ? dim(this.used + "/" + this.size) : "";
     const percent = this.usage ? dim(this.usage) : "";
-    const rateText = liveRate ? `${speed}t/s` : average ? `~${average}t/s` : "";
+    const rateText = liveRate ? `${this.displayedRate}t/s` : average ? `~${average}t/s` : "";
     // Reserve the sign's cell across live/held transitions. The trailing
     // percentage is the first piece to drop.
-    const opacity = liveRate ? 1 : 0.5 + fade / (2 * RATE_FADE_MS);
-    const slimRate = rateText ? paintRate(rateText, opacity, this.theme) : "";
+    const opacity = liveRate ? 1 : 0.15 + 0.85 * (fade / RATE_FADE_MS) ** 2;
+    const paintSpeed = (text: string) => paintRate(text, opacity, this.theme);
+    const slimRate = rateText ? paintSpeed(rateText) : "";
     // The single row shares its remaining cells with quota. Let footerRow
     // supply the leading space instead of budgeting it as required content.
-    const rate =
-      singleRow || !rateText ? slimRate : paintRate(rateText.padStart(7), opacity, this.theme);
+    const rate = singleRow || !rateText ? slimRate : paintSpeed(rateText.padStart(7));
     const combine = (...parts: string[]) => parts.filter(Boolean).join(dim(" · "));
     const stats = [
       combine(rate, counts, percent),
@@ -1549,6 +1574,7 @@ export function screen(
     usage = "",
     onToggle?: (key: string, members?: string[]) => void,
     onPage?: (index: number) => void,
+    timelines?: ReadonlyMap<string, ReviewTimeline>,
   ) {
     colors = selected;
     sessionState ??= session.recovery
@@ -1639,7 +1665,9 @@ export function screen(
       );
     }
     function addTool(row: Tool, index: number) {
-      if (row.pending && row.callId && activeCallIds.has(row.callId)) return;
+      const review = row.name === reviewName;
+      const timeline = review ? timelines?.get(row.key) : undefined;
+      if (!review && row.pending && row.callId && activeCallIds.has(row.callId)) return;
       const count = row.pages?.length ?? 0;
       const open = isOpen(row);
       const page = count - (offsets.get(row.key) ?? 0);
@@ -1652,8 +1680,37 @@ export function screen(
             : row.durationMs >= 1000
               ? formatDuration(row.durationMs)
               : "";
-      const progress = row.pending && row.name === reviewName ? "Reviewing · Esc to stop" : "";
-      const meta = [row.meta, progress, duration, more].filter(Boolean).join("  ");
+      const latest = timeline?.events.at(-1);
+      const progress =
+        row.pending && review
+          ? [
+              session.recovery ? "Review paused" : "Reviewing",
+              latest &&
+                `${latest.action}${latest.state === "failed" ? " (failed)" : latest.state === "requested" ? " (requested)" : ""}`,
+              !session.recovery && "Esc to stop",
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : "";
+      const span =
+        timeline?.start !== undefined && timeline.end !== undefined
+          ? elapsed(
+              (timeline.terminal || session.recovery ? timeline.end : Date.now()) - timeline.start,
+            )
+          : "";
+      const calls = timeline ? `${timeline.count} call${timeline.count === 1 ? "" : "s"}` : "";
+      const outcome =
+        timeline?.report && row.meta === "Review complete" ? timeline.report : row.meta;
+      const reviewTitle = progress || (outcome?.startsWith("Review ") ? outcome : "Review");
+      const meta = [
+        review && reviewTitle === outcome ? "" : outcome,
+        calls,
+        span || duration,
+        more,
+        review ? (open ? "▾ Details" : "▸ Details") : "",
+      ]
+        .filter(Boolean)
+        .join("  ");
       // Live previews stay compact. Disclosed commands need the original, not the capped preview.
       const command =
         row.command && !/[\r\n]/.test(row.command)
@@ -1661,7 +1718,7 @@ export function screen(
           : undefined;
       const heading = new ToolHeading(
         index + "  ",
-        command ? "bash " + command : row.preview,
+        review ? reviewTitle : command ? "bash " + command : row.preview,
         meta,
         row.failed ? red : toolColor,
         command
@@ -1672,6 +1729,33 @@ export function screen(
         () => hoveredKey === row.key,
       );
       body.addChild(interactive(heading, row.key, () => onToggle?.(row.key)));
+      if (open && review) {
+        if (timeline?.label) body.addChild(new Text(accent(timeline.label), 4, 0));
+        body.addChild(new Text(dim(row.reviewScope ?? row.preview), 4, 0));
+        if (timeline) {
+          const earlier = timeline.count - timeline.events.length;
+          if (earlier) body.addChild(new Text(dim(`${earlier} earlier calls`), 4, 0));
+          for (const event of timeline.events) {
+            const stamp = elapsed(event.time - (timeline.start ?? event.time));
+            const mark = event.state === "ok" ? "✓" : event.state === "failed" ? "×" : "·";
+            body.addChild(
+              new Text(
+                dim(
+                  `${stamp}  ${mark} ${event.action}${event.state === "requested" ? " (requested)" : ""}`,
+                ),
+                4,
+                0,
+              ),
+            );
+          }
+          if (session.reopenReview)
+            body.addChild(
+              interactive(new Text(accent("↳ Open reviewer"), 4, 0), "viewer:" + row.key, () =>
+                session.reopenReview?.(timeline.taskId, timeline.label),
+              ),
+            );
+        }
+      }
       if (open && count > 1 && onPage) {
         const label = page > 1 ? "Earlier page" : "Latest page";
         body.addChild(
@@ -1900,7 +1984,7 @@ export function screen(
     const liveEntries: LiveEntry[] = [];
     for (const slot of activeSlots) {
       const match = byCallId.get(slot.callId);
-      if (match && !match.row.pending) continue;
+      if (match && (!match.row.pending || match.row.name === reviewName)) continue;
       const text = match?.row.text ?? slot.name;
       const nested = (state.nestedTools ?? []).filter(
         (child) => child.parentTaskId === slot.taskId,
@@ -2087,6 +2171,7 @@ export function screen(
       key: row.key,
       type: row.name,
       count: row.pages?.length ?? 0,
+      reviewPending: row.name === reviewName && row.pending === true,
       reviewing: row.callId === undefined && row.name === reviewName && row.pending === true,
     }));
   }

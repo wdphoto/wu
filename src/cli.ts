@@ -24,7 +24,7 @@ import { clean } from "./transcript.js";
 import { interactive, type Exit } from "./tui.js";
 import { loadPreferences, preparePreferences } from "./preferences.js";
 import { runMcpCommand } from "./mcp-cli.js";
-import { launchReviewWatch } from "./rex-watch.js";
+import { launchReviewWatch, reviewSeat } from "./rex-watch.js";
 import { watchReview } from "./review-watch.js";
 import { WatchTerminalWriter } from "./watch-output.js";
 
@@ -58,6 +58,7 @@ async function main(
         session: { type: "string" },
         task: { type: "string" },
         "owner-pid": { type: "string" },
+        interactive: { type: "boolean" },
       },
     });
     if (!watchValues.session || !watchValues.task || !/^\d+$/.test(watchValues.task))
@@ -70,6 +71,10 @@ async function main(
       ownerPid = Number(watchValues["owner-pid"]);
       if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0)
         throw Error("Invalid owner process ID.");
+    }
+    if (watchValues.interactive && stdin.isTTY && stdout.isTTY) {
+      const { reviewViewer } = await import("./review-viewer.js");
+      return reviewViewer({ file: watchValues.session, taskId, ownerPid, signal });
     }
     const writer = new WatchTerminalWriter(
       stdout,
@@ -257,8 +262,15 @@ async function main(
     const openOptions: OpenSessionOptions = {
       ...(watchRex
         ? {
-            watchReview: async (taskId: number) => {
-              const launched = await launchReviewWatch({ file: targetFile, taskId, cwd });
+            reviewSeat,
+            watchReview: async (taskId: number, reopen = false, label?: string) => {
+              const launched = await launchReviewWatch({
+                file: targetFile,
+                taskId,
+                cwd,
+                reopen,
+                label,
+              });
               return launched.kind === "failed" ? launched.warning : undefined;
             },
           }

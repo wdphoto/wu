@@ -15,7 +15,8 @@ import { DatabaseSync } from "node:sqlite";
 import { stripVTControlCharacters } from "node:util";
 import { apply, assertValidOp } from "@earendil-works/chord/delta";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { lostReview, reviewTaskName } from "./review.js";
+import { elapsed, isReviewToolTurn, reviewAction } from "./review-timeline.js";
+import { lostReview, reviewTaskName, storedReviewLabel } from "./review.js";
 import { reportLabel, reviewReport } from "./review-report.js";
 
 const schemaVersion = 3;
@@ -627,6 +628,7 @@ function renderContentParts(
   content: unknown,
   streaming: boolean,
   assistantTexts: string[],
+  compact = false,
 ) {
   if (!Array.isArray(content)) return;
   for (const part of content) {
@@ -645,6 +647,10 @@ function renderContentParts(
       }
     } else if (part.type === "toolCall") {
       const name = typeof part.name === "string" ? cleanText(part.name) : "tool";
+      if (compact) {
+        block(lines, reviewAction(name, part.arguments));
+        continue;
+      }
       let args: string | undefined;
       try {
         const value = part.arguments;
@@ -679,8 +685,9 @@ function renderAssistant(
   message: Raw,
   streaming: boolean,
   assistantTexts: string[],
+  compact = false,
 ) {
-  renderContentParts(lines, message.content, streaming, assistantTexts);
+  renderContentParts(lines, message.content, streaming, assistantTexts, compact);
   if (streaming) return;
   if (
     typeof message.stopReason === "string" &&
@@ -701,7 +708,7 @@ function renderAssistant(
   renderDiagnostics(lines, message.diagnostics);
 }
 
-function renderToolResult(lines: string[], entry: ReadEntry) {
+function renderToolResult(lines: string[], entry: ReadEntry, compact = false) {
   const message = messageOf(entry);
   if (message?.role !== "toolResult") return;
   const name = typeof message.toolName === "string" ? cleanText(message.toolName) : "tool";
@@ -733,7 +740,7 @@ function renderToolResult(lines: string[], entry: ReadEntry) {
     }
   }
   if (!printed) block(lines, "(no output)");
-  if (message.details !== undefined) {
+  if (!compact && message.details !== undefined) {
     let details: string | undefined;
     try {
       details = cleanText(JSON.stringify(message.details, null, 2));
@@ -761,7 +768,9 @@ function renderLiveTool(lines: string[], slot: Raw) {
   if (droppedLines) block(lines, `[tool output truncated · ${droppedLines} lines dropped]`);
 }
 
+export type ViewerRow = { text: string; call?: { key: string; output: string; raw: string } };
 export type RenderView = {
+  rows: ViewerRow[];
   transcript: string;
   trailing: string;
   text: string;
@@ -769,14 +778,14 @@ export type RenderView = {
   finding?: TerminalFinding;
 };
 
-function renderView(
+export function renderView(
   task: ReadTask,
   entries: readonly ReadEntry[],
   agent: Raw | undefined,
   live: Raw | undefined,
   statusOverride: string | undefined,
 ): RenderView {
-  const header: string[] = [`Review watch · task ${task.id}`];
+  const header: string[] = [storedReviewLabel(task.input) ?? `Review watch · task ${task.id}`];
   const scope = scopeText(task, entries);
   if (scope) block(header, "Scope:", scope);
   if (agent) {
@@ -792,6 +801,8 @@ function renderView(
       block(header, `Model: ${modelText} · Thinking: ${thinking}`);
     }
   }
+  const rows: ViewerRow[] = [{ text: header.join("\n") }];
+  const calls = new Map<string, ViewerRow>();
   const committed: string[] = [];
   const childKnown = agent !== undefined || entries.length > 0;
   if (childKnown) committed.push(...header);
@@ -799,24 +810,95 @@ function renderView(
   if (!childKnown) liveLines.push(...header);
 
   const assistantTexts: string[] = [];
+  let tokens = 0;
+  let start: number | undefined;
+  let end: number | undefined;
+  let callCount = 0;
   let firstUser = true;
   for (const entry of entries) {
     if (entry.kind === "pi.system") continue;
+    const timestamp = messageOf(entry)?.timestamp;
+    if (typeof timestamp === "number" && Number.isFinite(timestamp)) {
+      start ??= timestamp;
+      end = timestamp;
+    }
     if (entry.kind === "pi.user") {
       const message = messageOf(entry);
       const text = userText(message);
       const isHeaderScope = firstUser && text.trim() === scope;
       firstUser = false;
-      if (!isHeaderScope && text) block(committed, "Prompt:", text);
+      if (!isHeaderScope && text) {
+        block(committed, "Prompt:", text);
+        rows.push({ text: `Prompt: ${text}` });
+      }
       continue;
     }
     if (entry.kind === "pi.assistant") {
       const message = messageOf(entry);
-      if (message) renderAssistant(committed, message, false, assistantTexts);
+      if (message) {
+        if (isRecord(message.usage) && typeof message.usage.totalTokens === "number")
+          tokens += message.usage.totalTokens;
+        renderAssistant(committed, message, false, assistantTexts);
+        const parts = Array.isArray(message.content) ? message.content : [];
+        const prose: string[] = [];
+        renderAssistant(
+          prose,
+          {
+            ...message,
+            content: parts.filter((part) => !isRecord(part) || part.type !== "toolCall"),
+          },
+          false,
+          [],
+        );
+        if (prose.length) rows.push({ text: prose.join("\n") });
+        const requested = isReviewToolTurn(message.stopReason);
+        for (const [index, part] of parts.entries()) {
+          if (!isRecord(part) || part.type !== "toolCall") continue;
+          const name = typeof part.name === "string" ? part.name : "tool";
+          const row: ViewerRow = {
+            text: `${start !== undefined && end !== undefined ? elapsed(end - start) + "  " : ""}${reviewAction(name, part.arguments)}`,
+            call: {
+              key: `${entry.id}:${index}`,
+              output: requested ? "No committed result" : "Not run",
+              raw: cleanText(JSON.stringify(part.arguments ?? {}, null, 2)),
+            },
+          };
+          rows.push(row);
+          if (!requested) {
+            row.text += " · not run";
+            continue;
+          }
+          callCount++;
+          if (typeof part.id === "string") calls.set(part.id, row);
+        }
+      }
       continue;
     }
     if (entry.kind === "pi.tool-result") {
       renderToolResult(committed, entry);
+      const result = messageOf(entry);
+      const id = result?.toolCallId;
+      const row = typeof id === "string" ? calls.get(id) : undefined;
+      const output: string[] = [];
+      renderToolResult(output, entry, true);
+      if (row?.call && result) {
+        row.text += result.isError ? " · failed" : " · ok";
+        if (isRecord(result.details) && result.details.truncated) row.text += " · truncated";
+        row.call.output = output.join("\n");
+        if (result.details !== undefined)
+          row.call.raw += "\n" + cleanText(JSON.stringify(result.details, null, 2));
+        if (typeof id === "string") calls.delete(id);
+      } else if (output.length) {
+        // Even an orphaned result must not bypass the default disclosure.
+        rows.push({
+          text: output[0] ?? "Tool result",
+          call: {
+            key: `result:${entry.id}`,
+            output: output.join("\n"),
+            raw: cleanText(JSON.stringify(result?.details ?? {}, null, 2)),
+          },
+        });
+      }
       continue;
     }
     if (entry.kind === "pi.reset") {
@@ -833,11 +915,44 @@ function renderView(
   const liveRecord = isRecord(live) ? live : undefined;
   const generation = isRecord(liveRecord?.generation) ? liveRecord.generation : undefined;
   const partial = isRecord(generation?.message) ? generation.message : undefined;
-  if (partial) renderAssistant(liveLines, partial, true, assistantTexts);
-  if (Array.isArray(liveRecord?.tools))
-    for (const slot of liveRecord.tools) if (isRecord(slot)) renderLiveTool(liveLines, slot);
-  if (Array.isArray(liveRecord?.nestedTools))
-    for (const slot of liveRecord.nestedTools) if (isRecord(slot)) renderLiveTool(liveLines, slot);
+  if (partial) {
+    renderAssistant(liveLines, partial, true, assistantTexts);
+    const streaming: string[] = [];
+    renderAssistant(streaming, partial, true, [], true);
+    rows.push({ text: streaming.join("\n") });
+  }
+  // The plain transcript streams the full slot. The viewer keeps the same
+  // disclosure key when a model-issued call transitions to a committed result.
+  for (const slots of [liveRecord?.tools, liveRecord?.nestedTools]) {
+    if (!Array.isArray(slots)) continue;
+    for (const slot of slots) {
+      if (!isRecord(slot)) continue;
+      const lines: string[] = [];
+      renderLiveTool(lines, slot);
+      const heading = lines[0];
+      if (!heading) continue;
+      block(liveLines, ...lines);
+      const output = lines.join("\n");
+      const row =
+        slots === liveRecord?.tools && typeof slot.callId === "string"
+          ? calls.get(slot.callId)
+          : undefined;
+      if (row?.call) {
+        row.text += ` · ${typeof slot.status === "string" ? cleanText(slot.status) : "running"}`;
+        row.call.output = output;
+      } else {
+        const key =
+          typeof slot.taskId === "number"
+            ? `live:${slot.taskId}`
+            : `pending:${JSON.stringify([entries.at(-1)?.id, slot.callId])}`;
+        rows.push({
+          text: heading,
+          call: { key, output, raw: cleanText(JSON.stringify(slot.arguments ?? {}, null, 2)) },
+        });
+      }
+    }
+  }
+  const liveStart = liveLines.length;
 
   let status: string;
   let finding: TerminalFinding | undefined;
@@ -862,7 +977,16 @@ function renderView(
   const transcript = committed.join("\n");
   const trailing = liveLines.join("\n");
   const text = [transcript, trailing].filter(Boolean).join("\n\n");
-  return { transcript, trailing, text, status, ...(finding ? { finding } : {}) };
+  rows.push({ text: liveLines.slice(liveStart).join("\n") });
+  const stats = [
+    `${callCount} call${callCount === 1 ? "" : "s"}`,
+    start !== undefined && end !== undefined ? elapsed(end - start) : "",
+    tokens ? `${tokens} tokens` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  rows.push({ text: stats });
+  return { rows, transcript, trailing, text, status, ...(finding ? { finding } : {}) };
 }
 
 export type ReviewWatchEnd =
@@ -886,6 +1010,7 @@ export type WatchReviewOptions = {
   ownerPid?: number;
   pollMs?: number;
   onFrame?: (text: string, final: boolean) => void;
+  onRows?: (rows: ViewerRow[], status: string, final: boolean) => void;
   onFrameView?: (frame: WatchFrameView) => void;
   ownerAlive?: (pid: number) => boolean;
   /** Injectable copy operation for deterministic transition tests. */
@@ -931,6 +1056,7 @@ export async function watchReview(options: WatchReviewOptions): Promise<ReviewWa
     if (!final && lastText === rendered.text) return;
     lastText = rendered.text;
     if (final) lastFinal = true;
+    options.onRows?.(rendered.rows, rendered.status, final);
     options.onFrame?.(rendered.text, final);
     options.onFrameView?.({
       text: rendered.text,

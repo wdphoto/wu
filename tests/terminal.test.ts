@@ -101,18 +101,25 @@ test("streaming shows the current speed and completion keeps a marked average", 
   await runTerminal(
     await workspace(t),
     join(import.meta.dirname, "interactive.ts"),
-    { METER_TEST: "1" },
+    { METER_TEST: "1", WU_REDUCED_MOTION: "0", COLORFGBG: "15;0" },
     async (tty, expect) => {
-      await expect("faux-1");
-      tty.resize(40, 12);
-      await expect("faux-1");
       let data = "";
       tty.onData((chunk) => {
         data += chunk;
       });
+      await expect("faux-1");
+      tty.resize(40, 12);
+      await expect("faux-1");
       tty.write("stream\r");
       await expect("Streaming.");
       await expect("Finished.");
+      await expect("\x1b[38;2;52;52;52m");
+      // The PTY must receive actual color frames, not just the final number.
+      const frames = [
+        ...data.slice(data.lastIndexOf("Finished.")).matchAll(/38;2;(\d+;\d+;\d+)m *~(\d+)t\/s/g),
+      ];
+      assert.ok(new Set(frames.map((match) => match[1])).size >= 3);
+      assert.equal(new Set(frames.map((match) => match[2])).size, 1);
       for (let i = 0; i < 300; i++) {
         if (/■ done/.test(stripVTControlCharacters(data))) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -124,6 +131,7 @@ test("streaming shows the current speed and completion keeps a marked average", 
       assert.ok(!data.includes("\x1b[3J"));
       tty.write("/quit\r");
       await expect(leave);
+      assert.ok(!data.includes("\x1b]10;?") && !data.includes("\x1b]11;?"));
     },
   );
 });

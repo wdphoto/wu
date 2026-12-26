@@ -5,6 +5,7 @@ import { lstatSync } from "node:fs";
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
+import { reviewTimelines } from "./review-timeline.js";
 import { inspectRecovery, preparedModel } from "./recovery.js";
 import {
   checkpointIdle,
@@ -116,6 +117,7 @@ import {
   reconcileCommandReview,
   ReviewEntry,
   reviewName,
+  reviewLabels,
   reviewer,
   reviewerReader,
   reviewScope,
@@ -806,7 +808,12 @@ export interface OpenSessionOptions {
   /** Wu-owned home for AGENTS.md, skills and prompt templates; tests isolate it. */
   wuHome?: string;
   /** Interactive Rex watcher launcher; absent in print, read-only and non-Rex runs. */
-  watchReview?: (taskId: TaskId) => Promise<string | undefined> | string | undefined;
+  reviewSeat?: () => Promise<string>;
+  watchReview?: (
+    taskId: TaskId,
+    reopen?: boolean,
+    label?: string,
+  ) => Promise<string | undefined> | string | undefined;
   /** Official Ollama Cloud web route; not used in confined sessions. */
   ollamaWeb?: OllamaWebOptions;
   /** Wu-owned MCP configuration path; tests pass an isolated path. */
@@ -1024,11 +1031,11 @@ async function openSessionAttempt(
       }
     }
   }
-  function startReviewWatch(taskId: TaskId) {
+  function startReviewWatch(taskId: TaskId, reopen = false, label?: string) {
     if (readOnly || projectState.inspectOnly || !options.watchReview) return;
     let launched: Promise<string | undefined> | string | undefined;
     try {
-      launched = options.watchReview(taskId);
+      launched = options.watchReview(taskId, reopen, label);
     } catch (error) {
       notifyNotice(
         `review-watch block could not open: ${error instanceof Error ? error.message : String(error)}`,
@@ -1046,7 +1053,9 @@ async function openSessionAttempt(
     );
   }
   let recoveredReviewRound: TaskId | undefined;
+  let nextLabel: ReturnType<typeof reviewLabels> | undefined;
   const review = reviewer({
+    nextLabel: async () => nextLabel?.(),
     reader:
       !readOnly && !projectState.inspectOnly && selectedTools.includes("read")
         ? reviewerReader(cwd)
@@ -1424,6 +1433,7 @@ async function openSessionAttempt(
           },
         );
     try {
+      nextLabel = reviewLabels(storage, options.reviewSeat);
       harness = await Harness.open(
         storage,
         {
@@ -2212,6 +2222,11 @@ async function openSessionAttempt(
         cwd,
         root,
         watch,
+        reviewTimelines: reviewTimelines(storage),
+        reopenReview:
+          !readOnly && !inspectOnly && options.watchReview
+            ? (id: TaskId, label?: string) => startReviewWatch(id, true, label)
+            : undefined,
         models,
         modelScope: options.scope ?? [],
         preferencesPath: options.preferencesPath,
@@ -2369,8 +2384,9 @@ async function openSessionAttempt(
         async review(scopeInput: string) {
           const scope = reviewScope(scopeInput);
           if (!review.child) throw Error(reviewUnavailable);
-          const id = await admit(
+          const { id, label } = await admit(
             async (cancel) => {
+              const label = await nextLabel?.();
               const id = await root.commit(async (tx) => {
                 const doc = await tx.doc(CommandReviewDoc, root.id);
                 // The idle check and creation share Wu's admission line. With
@@ -2379,7 +2395,7 @@ async function openSessionAttempt(
                 assertInspectable();
                 const taskId = await tx.createTask(
                   review.task,
-                  { source: "command", scope },
+                  { source: "command", scope, ...(label ? { label } : {}) },
                   {
                     ownership: { kind: "conversation" },
                     abandonOnRestart: true,
@@ -2392,7 +2408,7 @@ async function openSessionAttempt(
                 return taskId;
               }, ctx);
               admittedInput = true;
-              return id;
+              return { id, label };
             },
             false,
             async (cancel) => {
@@ -2401,7 +2417,7 @@ async function openSessionAttempt(
                 throw Error("Review requires an idle session. Finish or stop active work first.");
             },
           );
-          startReviewWatch(id);
+          startReviewWatch(id, false, label);
           // Never hold the keyboard admission line while the reviewer runs.
           const { outcome } = (await harness.waitForTask(id, ctx)).state;
           if (outcome.result?.kind === "findings") return findingsProblem(outcome.result);

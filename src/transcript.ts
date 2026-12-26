@@ -57,6 +57,7 @@ type ToolRow = {
   preview: string;
   meta?: string;
   command?: string;
+  reviewScope?: string;
   code?: string;
   readOffset?: number;
   fileTarget?: string;
@@ -617,7 +618,14 @@ function editPath(path: string, agent: unknown) {
 
 function reviewRow(taskId: number, scope: string): ToolRow {
   const preview = `review ${label(scope)}`;
-  return { kind: "tool", key: `review:${taskId}`, name: reviewName, preview, text: preview };
+  return {
+    kind: "tool",
+    key: `review:${taskId}`,
+    name: reviewName,
+    reviewScope: clean(scope),
+    preview,
+    text: preview,
+  };
 }
 
 export function rows(view: TranscriptView) {
@@ -748,6 +756,9 @@ export function rows(view: TranscriptView) {
             round: item.entry.id,
             preview,
             text: preview,
+            ...(part.name === reviewName && typeof target === "string"
+              ? { reviewScope: clean(target) }
+              : {}),
             ...(command === undefined ? {} : { command }),
             ...(code === undefined ? {} : { code }),
             ...(readOffset === undefined ? {} : { readOffset }),

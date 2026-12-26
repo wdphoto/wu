@@ -40,6 +40,17 @@ fake.setResponses([
 
 if (process.env.METER_TEST)
   fake.setResponses([reply("Streaming. " + "live ".repeat(50) + "Finished.")]);
+if (process.env.REVIEW_TIMELINE_TEST) {
+  fake.setResponses([
+    reply(fauxToolCall("read", { path: "subject.txt" }), { stopReason: "toolUse" }),
+    async () => {
+      const done = once(process, "SIGUSR2");
+      process.stderr.write("[waiting for report]");
+      await done;
+      return reply("Recorded finding.");
+    },
+  ]);
+}
 if (process.env.REVIEW_TEST) {
   fake.setResponses([
     async () => {
@@ -230,20 +241,27 @@ const session = await open(
       }
     : undefined,
   false,
-  process.env.REVIEW_WATCH_FAIL_TEST
+  process.env.REVIEW_TIMELINE_TEST
     ? {
-        watchReview: async (taskId: number) => {
-          const { launchReviewWatch } = await import("../dist/rex-watch.js");
-          const result = await launchReviewWatch({
-            file,
-            taskId,
-            cwd: process.cwd(),
-            ...(process.env.FAKE_REX ? { rexCommand: process.env.FAKE_REX } : {}),
-          });
-          return result.kind === "failed" ? result.warning : undefined;
+        watchReview: (id: number, reopen?: boolean) => {
+          process.stderr.write(`[${reopen ? "reopened" : "opened"} ${id}]`);
+          return undefined;
         },
       }
-    : undefined,
+    : process.env.REVIEW_WATCH_FAIL_TEST
+      ? {
+          watchReview: async (taskId: number) => {
+            const { launchReviewWatch } = await import("../dist/rex-watch.js");
+            const result = await launchReviewWatch({
+              file,
+              taskId,
+              cwd: process.cwd(),
+              ...(process.env.FAKE_REX ? { rexCommand: process.env.FAKE_REX } : {}),
+            });
+            return result.kind === "failed" ? result.warning : undefined;
+          },
+        }
+      : undefined,
 );
 if (shutdownBoundary) {
   const finished = Promise.withResolvers<void>();

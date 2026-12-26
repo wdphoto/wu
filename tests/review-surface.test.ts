@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process";
 import { mkdir, writeFile, readFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
+import { screen } from "../dist/screen.js";
 import test, { type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
@@ -271,6 +273,25 @@ native(
         (row) => row.kind === "tool" && row.name === "review",
       );
       assert.equal(reviews.length, 2);
+      const timelines = await session.reviewTimelines(
+        rows(view)
+          .tools.filter((row) => row.name === "review")
+          .map((row) => row.key),
+      );
+      assert.equal(timelines.size, 2);
+      assert.equal(new Set([...timelines.values()].map((t) => t.taskId)).size, 2);
+      assert.equal(new Set([...timelines.values()].map((t) => t.label)).size, 2);
+      for (const timeline of timelines.values()) {
+        assert.match(timeline.label ?? "", /^review-[a-z0-9]{3}$/);
+        assert.equal(timeline.terminal, true);
+        assert.equal(timeline.count, 10);
+        assert.equal(timeline.events.length, 8);
+        assert.equal(timeline.events.filter((e) => e.state === "failed").length, 7);
+        assert.doesNotMatch(
+          JSON.stringify(timeline),
+          /count = input|echo unexpected|private fixture sentinel/,
+        );
+      }
       assert.ok(reviews.every((row) => row.kind === "tool" && row.pages?.[0]?.startsWith(finding)));
       assert.doesNotMatch(JSON.stringify(view), /count = input/);
     } finally {
@@ -791,6 +812,9 @@ native(
       assert.equal(reviews.length, 2);
       const [old, current] = reviews;
       assert.ok(old?.kind === "tool" && current?.kind === "tool");
+      const history = await session.reviewTimelines([old.key, current.key]);
+      assert.ok(history.has(current.key));
+      assert.notEqual(history.get(current.key)?.taskId, history.get(old.key)?.taskId);
       assert.match(old.meta ?? "", /Review interrupted/);
       assert.deepEqual(current.pages, [`${finding}\n${unstructured}`]);
     } finally {
@@ -1131,3 +1155,137 @@ native("print bounds committed findings and diagnoses truncation on stderr", asy
     await session.close();
   }
 });
+native("expanded review details show the full sanitized scope for both entry points", async (t) => {
+  const { fake, open } = await fixture(t);
+  const session = await open();
+  const longScope =
+    "Check the following behavior carefully. ".repeat(4) + "\n\x1b[31mTAIL_MARKER\x1b[0m";
+  const panel = screen(session, (cause) => {
+    throw cause;
+  });
+  try {
+    panel.ui.requestRender = () => {};
+    Object.defineProperty(panel.ui.terminal, "rows", { value: 80 });
+    fake.setResponses([
+      reply(finding),
+      reply(call("review", { scope: longScope }), { stopReason: "toolUse" }),
+      reply(finding),
+      reply("Done"),
+    ]);
+    await session.review(longScope);
+    await session.send("Review it");
+    const view = await currentView(session);
+    const keys = rows(view)
+      .tools.filter((row) => row.name === "review")
+      .map((row) => row.key);
+    assert.equal(keys.length, 2);
+    panel.render(view, "", new Set(keys), new Map());
+    const expanded = panel.ui.render(100).join("\n");
+    assert.equal(stripVTControlCharacters(expanded).match(/TAIL_MARKER/g)?.length, 2);
+    assert.ok(!expanded.includes("\x1b[31mTAIL_MARKER"));
+    panel.render(view, "", new Set(), new Map());
+    assert.doesNotMatch(panel.ui.render(100).join("\n"), /TAIL_MARKER/);
+  } finally {
+    panel.dispose();
+    await session.close();
+  }
+});
+
+native("live and resumed review details reopen the same task without dispatch", async (t) => {
+  const { open, fake, cwd } = await fixture(t);
+  await writeFile(join(cwd, "subject.txt"), "evidence");
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const launches: [number, boolean, string | undefined][] = [];
+  const options = {
+    reviewSeat: async () => "a",
+    watchReview: (id: number, reopen = false, label?: string) => {
+      launches.push([id, reopen, label]);
+      return undefined;
+    },
+  };
+  fake.setResponses([
+    reply(call("read", { path: "subject.txt" }), { stopReason: "toolUse" }),
+    async () => {
+      started.resolve();
+      await finish.promise;
+      return reportCall(cleanReport);
+    },
+  ]);
+  const session = await open(undefined, false, options);
+  const run = session.review(scope);
+  try {
+    await started.promise;
+    const row = rows(await currentView(session)).tools[0];
+    assert.ok(row);
+    const live = (await session.reviewTimelines([row.key])).get(row.key);
+    assert.ok(live);
+    assert.equal(live.terminal, false);
+    assert.equal(live.events[0]?.action, "Read subject.txt");
+    assert.equal(live.events[0]?.state, "ok");
+    assert.match(live.label ?? "", /^review-a[a-z0-9]{3}$/);
+    session.reopenReview?.(live.taskId, live.label);
+    finish.resolve();
+    await run;
+    const final = (await session.reviewTimelines([row.key])).get(row.key);
+    assert.ok(final?.terminal);
+    assert.equal(final.count, 2);
+    session.reopenReview?.(final.taskId, final.label);
+  } finally {
+    finish.resolve();
+    await session.close();
+  }
+  const resumed = await open(undefined, false, { ...options, reviewSeat: async () => "b" });
+  try {
+    const row = rows(await currentView(resumed)).tools[0];
+    assert.ok(row);
+    const saved = (await resumed.reviewTimelines([row.key])).get(row.key);
+    assert.ok(saved?.terminal);
+    assert.equal(saved.events[0]?.action, "Read subject.txt");
+    assert.match(saved.label ?? "", /^review-a[a-z0-9]{3}$/);
+    resumed.reopenReview?.(saved.taskId, saved.label);
+    assert.deepEqual(
+      launches,
+      [false, true, true, true].map((reopen) => [saved.taskId, reopen, saved.label]),
+    );
+    assert.equal(fake.state.callCount, 2);
+  } finally {
+    await resumed.close();
+  }
+});
+
+native(
+  "parent inspector retains an actionable live timeline while the child waits",
+  { timeout: 15000 },
+  async (t) => {
+    const cwd = await workspace(t);
+    await writeFile(join(cwd, "subject.txt"), "private sentinel");
+    await runTerminal(
+      cwd,
+      join(import.meta.dirname, "interactive.ts"),
+      { REVIEW_TIMELINE_TEST: "1" },
+      async (tty, expect) => {
+        let log = "";
+        tty.onData((chunk) => {
+          log += chunk;
+        });
+        await expect("idle");
+        tty.write("/review Check subject\r");
+        await expect("[waiting for report]");
+        await expect("Read subject.txt");
+        tty.write("\x12\r");
+        await expect("Open reviewer");
+        assert.doesNotMatch(log, /private sentinel/);
+        tty.write("\x1b[B\r");
+        await expect("[reopened ");
+        process.kill(tty.pid, "SIGUSR2");
+        await expect("Recorded finding.");
+        tty.write("\r");
+        await expect("[reopened ");
+        tty.write("\x1b");
+        await expect("Open reviewer");
+        tty.write("/quit\r");
+      },
+    );
+  },
+);
