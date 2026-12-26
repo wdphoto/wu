@@ -331,12 +331,14 @@ function countdown(ms: number) {
 
 function display(snapshot: Snapshot, provider: PlanProvider): UsageDisplay {
   function remaining(ms: number, compact: boolean) {
-    const day = 24 * 60 * MINUTE;
-    if ((provider === "openai" || provider === "openai-codex") && ms >= day) {
+    if (provider !== "openai" && provider !== "openai-codex") return countdown(ms);
+    const hour = 60 * MINUTE;
+    const day = 24 * hour;
+    if (ms >= day) {
       const days = Math.round(ms / day);
       return compact ? `${days}d` : `${days} ${days === 1 ? "day" : "days"}`;
     }
-    return countdown(ms);
+    return ms >= 3 * hour ? `${Math.round(ms / hour)}h` : countdown(ms);
   }
 
   return {

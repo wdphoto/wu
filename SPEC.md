@@ -339,7 +339,8 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   the most-used complete window or omit quota when even that does not fit.
   `/usage` keeps the full dated windows. Other providers keep the most-used
   unexpired window in the footer. For OpenAI and OpenAI Codex, round reset
-  countdowns of 24 hours or more to the nearest day (half days round up).
+  countdowns to the nearest day from 24 hours, and to the nearest hour
+  from 3 to under 24 hours. Round ties up. Below 3 hours keep minutes.
   Show `2d` in the footer and `2 days` alongside the exact reset date and
   time in `/usage`. Invalid or incomplete responses are unavailable, not estimated.
 

@@ -224,7 +224,12 @@ for (const provider of ["openai", "openai-codex"]) {
     assert.equal(usage.footer(weekly - 36 * hour + 1), "72% ↻1d");
     assert.equal(usage.footer(weekly - 24 * hour), "72% ↻1d");
     assert.ok(usage.details(weekly - 24 * hour).includes(`${date.format(weekly)} (1 day)`));
-    assert.equal(usage.footer(weekly - 24 * hour + 60_000), "72% ↻23h59m");
+    assert.equal(usage.footer(weekly - 24 * hour + 60_000), "72% ↻24h");
+    assert.equal(usage.footer(weekly - 6.5 * hour), "72% ↻7h");
+    assert.equal(usage.footer(weekly - 6.5 * hour + 1), "72% ↻6h");
+    assert.ok(usage.details(weekly - 6.5 * hour).includes(`${date.format(weekly)} (7h)`));
+    assert.equal(usage.footer(weekly - 3 * hour), "72% ↻3h");
+    assert.equal(usage.footer(weekly - 3 * hour + 60_000), "72% ↻2h59m");
     assert.equal(usage.footer(weekly - 36 * 60_000), "72% ↻36m");
   });
 }
