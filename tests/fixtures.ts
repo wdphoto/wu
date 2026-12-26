@@ -35,13 +35,18 @@ export function fauxSession(
   tokensPerSecond?: number,
   deferred = false,
   reasoning = false,
+  extraModels: string[] = [],
 ) {
   const models = createModels();
   const fake = fauxProvider({
     api: "faux",
     tokensPerSecond,
     deferred: deferred ? { pollAfterMs: 50 } : undefined,
-    models: [{ id: "faux-1", contextWindow, ...(reasoning ? { reasoning: true } : {}) }],
+    models: ["faux-1", ...extraModels].map((id) => ({
+      id,
+      contextWindow,
+      ...(reasoning ? { reasoning: true } : {}),
+    })),
   });
   if (deferred) {
     const stream = fake.provider.streamSimple.bind(fake.provider);
@@ -113,6 +118,9 @@ export async function crash(
     | "mcp-legacy"
     | "ollama-web"
     | "generation"
+    | "model-poll"
+    | "model-request"
+    | "model-summary"
     | "codemode"
     | "codemode-pending"
     | "tool"

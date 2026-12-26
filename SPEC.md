@@ -306,9 +306,17 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   picker, or Shift+Tab) commits immediately even while a turn is active and
   applies to the next root model request prepared after the commit (a later
   tool round, retry or queued follow-up; an in-flight request keeps its
-  level). The status note says `· next turn`. Model changes still require an
-  idle, inspectable session, and unresolved interrupted work still rejects
-  both. Selecting a new model defaults thinking
+  level). The thinking status note says `· next turn`. Model selection by
+  command or picker follows the same next-prepared-request boundary, not an
+  idle boundary. During active work, authorize and verify the new route before
+  committing model, thinking and route together. Keep prepared requests and
+  deferred polls on their own verified routes. A failed switch leaves the
+  old selection intact. Show `next request`; another choice replaces it.
+  While the switch is pending in this terminal, `/model cancel` restores the
+  previous selection and thinking for future requests, never recalling one
+  already prepared. Do not switch during standalone review or recovered work
+  settlement. Unresolved interrupted work still rejects both settings.
+  Selecting a new model defaults thinking
   to `low` when supported; otherwise a supported current level is kept or the
   model default applies with a note. Exact `/model provider/modelId` remains an
   escape hatch.

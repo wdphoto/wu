@@ -56,7 +56,7 @@ import { commandName } from "./commands.js";
 import { thinkingLevels } from "./preferences.js";
 
 const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId] · /thinking [level] · /theme [dark|light|terminal] · /reload [cancel] · /compact [instructions] · /review SCOPE · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
+  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId|cancel] · /thinking [level] · /theme [dark|light|terminal] · /reload [cancel] · /compact [instructions] · /review SCOPE · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
 const hotkeys =
   "Enter steer · Alt+Enter follow-up · Alt+Up edit queued prompts · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -983,7 +983,9 @@ async function edit(
       ].join("\n");
     }
     return [
-      "Model set: " + modelRefText(result.ref) + " · account access not checked",
+      result.queued
+        ? "Model queued: " + modelRefText(result.ref) + " · next request · /model cancel"
+        : "Model set: " + modelRefText(result.ref) + " · account access not checked",
       "Auth: " +
         auth.route +
         " · " +
@@ -1651,6 +1653,9 @@ async function edit(
     } else if (cmd === "/model") {
       if (!arg) {
         openPicker();
+      } else if (arg === "cancel") {
+        const result = await session.cancelModel();
+        note = "Model change canceled · " + modelRefText(result.ref);
       } else {
         try {
           note = await modelSetNote(resolveModel(models, arg, session.modelScope));
@@ -1937,9 +1942,10 @@ async function edit(
     if (reloadControl) retryOwner = ownerBeforeSubmit;
     if (cmd === "/model") {
       const input = text.slice(cmd.length);
-      const refresh = mayResolveRadius(models, input, session.modelScope)
-        ? options.refreshRadius?.()
-        : undefined;
+      const refresh =
+        input.trim() !== "cancel" && mayResolveRadius(models, input, session.modelScope)
+          ? options.refreshRadius?.()
+          : undefined;
       if (refresh) {
         // Reserve the change before processing another key: until the target
         // resolves, a following prompt must not go to the previous model.

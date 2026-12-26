@@ -10,6 +10,7 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 
 ### Added
 
+- Change models mid-turn with `/model` or the picker. The next request can use the new model without waiting for the whole queue. `/model cancel` restores a pending selection.
 - During a turn, `/reload` waits for work to finish. `/reload cancel` cancels the reload without stopping the turn.
 
 ### Changed
@@ -20,7 +21,7 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 - Native reviews may use up to 24 tool rounds instead of six. They can finish earlier and stop as incomplete if they reach the ceiling without a report.
 - Updated the pinned Pi libraries to 1.11.0. Catalog changes can make a saved model unavailable without rewriting its pin. Radius no longer restores legacy catalogs embedded in credentials; Wu preserves the last eligible catalog after a failed refresh.
 
-- Thinking-level changes (`/thinking`, Option+L, Shift+Tab) are accepted while a turn is active and apply on the next root model request prepared after the commit, with a `next turn` status note; model changes still require an idle, inspectable session with interrupted work resolved.
+- Thinking-level changes (`/thinking`, Option+L, Shift+Tab) are accepted while a turn is active and apply on the next root model request prepared after the commit, with a `next turn` status note.
 - Model picker filtering is ranked fuzzy search built on Pi's public `fuzzyFilter`: provider/lab names, model IDs, short aliases, display names and labels match by subsequence and multi-token queries; exact normalized values rank first and model rank breaks near ties.
 - The terminal footer shows checkout and compact model identity, active tool, current `t/s` or a dimmed `~` average, context used/capacity and an optional trailing percentage, then whole-second turn time, prompt position and plan quota. Notices stay visible beside alerts or temporarily replace the stats. OpenCode Go quota stays on one row, falling back to the busiest complete window or omitting quota; `/usage` keeps the dated breakdown.
 - Provider-scoped model lists (Option+M and the model list opened from Option+P) show model IDs without repeating the provider prefix; Ctrl+L keeps provider-qualified IDs.

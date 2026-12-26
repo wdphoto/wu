@@ -5,7 +5,7 @@ import { lstatSync } from "node:fs";
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
-import { inspectRecovery } from "./recovery.js";
+import { inspectRecovery, preparedModel } from "./recovery.js";
 import {
   checkpointIdle,
   checkpointTruncate,
@@ -45,6 +45,8 @@ import {
   AgentDoc,
   AssistantEntry,
   CompactionEntry,
+  CompactionTask,
+  configure,
   createRegistry,
   defineDoc,
   defineEntry,
@@ -90,7 +92,7 @@ import {
 } from "./resources.js";
 import { entriesRequireCodemode, McpManager } from "./mcp.js";
 import type { ProjectReader } from "./project-read.js";
-import { defaultToolNames, type ToolName } from "./preferences.js";
+import { defaultToolNames, isThinkingLevel, type ToolName } from "./preferences.js";
 import { projectIdentity, projectIdentitySync } from "./project-identity.js";
 import { IdentityEnv } from "./identity-env.js";
 import { defaultModel, modelRefText, modelShortText, refOf, shortName } from "./names.js";
@@ -137,6 +139,7 @@ const ROUTE_UNVERIFIED_ACTIVE =
 const sanitizedErrors = new WeakSet<AssistantMessage>();
 
 type RoutePin = {
+  previous?: { model: { provider: string; modelId: string }; fingerprint: string }[];
   model?: { provider: string; modelId: string };
   fingerprint?: string;
   verified?: boolean;
@@ -994,6 +997,7 @@ async function openSessionAttempt(
     autoCodemode && !baseTools.includes("codemode") ? [...baseTools, "codemode"] : baseTools;
   const extraAllowed = new Set<string>();
   let rootId: ConversationId | undefined;
+  let harness: Harness;
   let rootConversation: Conversation | undefined;
   const contextTools = historyTools({
     root: () => rootConversation,
@@ -1115,6 +1119,17 @@ async function openSessionAttempt(
       ],
       hooks: [
         hook(GenerationTask, {
+          async beforeRequest(_request, api, context) {
+            // Read the committed request, not the possibly newer agent pin.
+            // Reviews, compactions and deferred polls cannot consume undo.
+            if (pendingSwitch && api.conversationId === rootId) {
+              const task = (await harness.inspect(context)).tasks.find(
+                ({ record }) => record.id === api.taskId,
+              )?.record;
+              observeRequest(task?.state.checkpoint);
+            }
+            return undefined;
+          },
           afterResponse(message) {
             sanitizeProviderMessage(message);
           },
@@ -1277,11 +1292,55 @@ async function openSessionAttempt(
   }
   let pinnedRoute: RoutePin | undefined;
   let unverifiedDispatchUsed = false;
+  let pendingSwitch:
+    | {
+        from: ModelRef;
+        fingerprint: string;
+        thinking: ModelThinkingLevel | undefined;
+        to: ModelRef;
+      }
+    | undefined;
+  function observeRequest(checkpoint: unknown) {
+    const change = pendingSwitch;
+    if (
+      !change ||
+      !checkpoint ||
+      typeof checkpoint !== "object" ||
+      !("phase" in checkpoint) ||
+      checkpoint.phase !== "request"
+    )
+      return;
+    const model = preparedModel(checkpoint);
+    if (!model || sameRef(change.from, model)) return;
+    if (sameRef(change.to, model)) {
+      pendingSwitch = undefined;
+      return;
+    }
+    // A replacement can commit after generation reads the intermediate model
+    // but before it publishes the request. Undo must now return to that exact
+    // request's model, thinking and verified route, not the earlier origin.
+    const prior = pinnedRoute?.previous?.find((item) => sameRef(item.model, model));
+    if (prior)
+      pendingSwitch = {
+        from: model,
+        fingerprint: prior.fingerprint,
+        to: change.to,
+        thinking:
+          "thinkingLevel" in checkpoint && isThinkingLevel(checkpoint.thinkingLevel)
+            ? checkpoint.thinkingLevel
+            : undefined,
+      };
+  }
   const sessionModels = guardedModels(models, (model, fingerprint, requirePin) => {
     const pin = pinnedRoute;
     if (!pin) return requirePin ? ROUTE_UNKNOWN_PENDING : undefined;
-    if (!sameRef(pin.model, { provider: model.provider, modelId: model.id }))
-      return ROUTE_CHANGED_ACTIVE;
+    const ref = refOf(model);
+    // Durable may still dispatch a prepared request, a deferred poll or a
+    // review on its original model after the root configuration has changed.
+    if (!sameRef(pin.model, ref)) {
+      const prior = pin.previous?.find((route) => sameRef(route.model, ref));
+      return prior?.fingerprint === fingerprint ? undefined : ROUTE_CHANGED_ACTIVE;
+    }
     if (pin.fingerprint !== fingerprint) return ROUTE_CHANGED_ACTIVE;
     if (pin.verified === false) {
       if (requirePin || unverifiedDispatchUsed) return ROUTE_UNVERIFIED_ACTIVE;
@@ -1364,7 +1423,6 @@ async function openSessionAttempt(
             checkpointDatabase = () => checkpointTruncate(database);
           },
         );
-    let harness: Awaited<ReturnType<typeof Harness.open>>;
     try {
       harness = await Harness.open(
         storage,
@@ -1570,15 +1628,22 @@ async function openSessionAttempt(
           model: { ...pin.model },
           fingerprint: pin.fingerprint,
           verified: pin.verified !== false,
+          previous: pin.previous,
         };
       }
 
-      async function saveRoutePin(pin: RoutePin) {
+      async function saveRoutePin(
+        pin: RoutePin,
+        selection?: { model: ModelRef; thinkingLevel: ModelThinkingLevel | null },
+      ) {
         await root.commit(async (tx) => {
+          if (selection) await configure(tx, root.id, selection);
           const doc = (await tx.doc(RoutePinDoc, root.id)) as unknown as RoutePin;
           if (pin.model) doc.model = { ...pin.model };
           if (pin.fingerprint) doc.fingerprint = pin.fingerprint;
           if (typeof pin.verified === "boolean") doc.verified = pin.verified;
+          if (pin.previous?.length) doc.previous = pin.previous;
+          else delete doc.previous;
         }, ctx);
       }
 
@@ -1786,7 +1851,12 @@ async function openSessionAttempt(
         if (pin && sameRef(pin.model, ref) && pin.fingerprint !== fingerprint)
           throw Error(ROUTE_CHANGED_CONVERSATION);
         const fresh = { model: ref, fingerprint, verified };
-        if (!sameRef(pin?.model, ref) || pin?.fingerprint !== fingerprint) {
+        // The last run drained. Retire any routes retained for its requests.
+        if (
+          pin?.previous?.length ||
+          !sameRef(pin?.model, ref) ||
+          pin?.fingerprint !== fingerprint
+        ) {
           cancel?.check();
           assertInspectable();
           await saveRoutePin(fresh);
@@ -1848,6 +1918,42 @@ async function openSessionAttempt(
         if (pending) {
           const pin = (await raced(readRoutePin(), cancel)) ?? pinnedRoute;
           if (!pin) throw Error(ROUTE_UNKNOWN_PENDING);
+          if (continuing && pin.previous?.length) {
+            // Resume unlocks scheduling. Check surviving requests first, not
+            // every transient model the user selected and then replaced.
+            for (const { record } of inspection.tasks) {
+              if (
+                record.kind !== GenerationTask.definition.name &&
+                record.kind !== CompactionTask.definition.name
+              )
+                continue;
+              // Durable charges an interrupted request and prepares anew. A
+              // poll, however, still needs its original remote response handle.
+              const checkpoint = record.state.checkpoint;
+              if (
+                record.kind === GenerationTask.definition.name &&
+                record.restarts !== undefined &&
+                checkpoint &&
+                typeof checkpoint === "object" &&
+                "phase" in checkpoint &&
+                checkpoint.phase === "request"
+              )
+                continue;
+              const needed = preparedModel(checkpoint);
+              if (!needed || sameRef(pin.model, needed)) continue;
+              const expected = pin.previous.find((item) => sameRef(item.model, needed));
+              const model = models.getModel(needed.provider, needed.modelId);
+              if (!model || !expected) throw Error(ROUTE_CHANGED_PENDING);
+              await runAuthorize(model, cancel);
+              const actual = await raced(
+                currentRouteFingerprint(models, model, true, cancel?.signal),
+                cancel,
+              );
+              if (actual.fingerprint !== expected.fingerprint) throw Error(ROUTE_CHANGED_PENDING);
+              cancel?.check();
+              assertInspectable();
+            }
+          }
           if (selected) {
             let result: { fingerprint: string; verified: boolean };
             try {
@@ -1866,6 +1972,7 @@ async function openSessionAttempt(
             if (!sameRef(pin.model, selectedRef) || pin.fingerprint !== result.fingerprint)
               throw Error(continuing ? ROUTE_CHANGED_PENDING : ROUTE_CHANGED_ACTIVE);
             pinnedRoute = {
+              previous: pin.previous,
               model: selectedRef,
               fingerprint: result.fingerprint,
               verified: result.verified,
@@ -1898,17 +2005,7 @@ async function openSessionAttempt(
         assertInspectable();
       }
 
-      async function assertMutable() {
-        const problem = checkoutProblem();
-        if (problem) throw Error(problem);
-        const inspection = await harness.inspect(ctx);
-        if (inspection.tasks.length > 0 || inspection.submissions.length > 0)
-          throw Error(
-            "Cannot change model or thinking while work is active, queued or interrupted. Finish or abort it first.",
-          );
-      }
-
-      function assertThinkingMutable() {
+      function assertSelectionMutable() {
         const problem = checkoutProblem();
         if (problem) throw Error(problem);
         if (recovery.message)
@@ -1917,17 +2014,13 @@ async function openSessionAttempt(
           );
       }
 
-      function admit<T>(
-        action: (cancel: AdmissionCancel) => Promise<T>,
-        continuing = false,
-        before?: (cancel: AdmissionCancel) => Promise<void>,
-      ) {
+      function admissionCancel(): AdmissionCancel {
         const ticket = generation;
         const cancelled = cancelGate.promise.then((): never => {
           throw new Cancelled();
         });
         cancelled.catch(() => {});
-        const cancel: AdmissionCancel = {
+        return {
           signal: admissionAbort.signal,
           check() {
             if (closing || ticket !== generation) throw new Cancelled();
@@ -1936,6 +2029,14 @@ async function openSessionAttempt(
             return Promise.race([promise, cancelled]);
           },
         };
+      }
+
+      function admit<T>(
+        action: (cancel: AdmissionCancel) => Promise<T>,
+        continuing = false,
+        before?: (cancel: AdmissionCancel) => Promise<void>,
+      ) {
+        const cancel = admissionCancel();
         return ordered(async () => {
           cancel.check();
           assertInspectable();
@@ -1947,6 +2048,112 @@ async function openSessionAttempt(
           assertInspectable();
           cancel.check();
           return action(cancel);
+        });
+      }
+
+      function changeModel(requested: ModelRef | undefined) {
+        const cancel = admissionCancel();
+        return ordered(async () => {
+          cancel.check();
+          assertSelectionMutable();
+          if (settlingRecoveredRun)
+            throw Error("Wait for recovered work to settle before changing models.");
+          const state = await rawAgentState();
+          const current = state.model;
+          const inspection = await harness.inspect(ctx);
+          // A request may be checkpointed just before its beforeRequest hook.
+          if (pendingSwitch) {
+            for (const { record } of inspection.tasks) {
+              if (
+                record.conversationId === root.id &&
+                record.kind === GenerationTask.definition.name
+              )
+                observeRequest(record.state.checkpoint);
+            }
+          }
+          const undo =
+            !requested || sameRef(pendingSwitch?.from, requested) ? pendingSwitch : undefined;
+          const ref = requested ?? undo?.from;
+          if (!ref) throw Error("No model change queued.");
+          const selected = models.getModel(ref.provider, ref.modelId);
+          if (!selected) throw Error(`Model unavailable: ${modelRefText(ref)}. Use /model.`);
+          const levels = supportedThinkingLevels(selected);
+          if (sameRef(current, ref))
+            return {
+              ref,
+              selected,
+              levels,
+              thinkingLevel: state.thinkingLevel,
+              unchanged: true,
+              preserved: true,
+              queued: false,
+              resetReason: undefined,
+            };
+          const decision = undo
+            ? { thinkingLevel: undo.thinking ?? null, preserved: false, resetReason: undefined }
+            : switchThinking(selected, state.thinkingLevel);
+          const selection = { model: refOf(selected), thinkingLevel: decision.thinkingLevel };
+          // A switch stays replaceable until the root uses it, even if the
+          // previous response was final and there was no follow-up.
+          const queued =
+            pendingSwitch !== undefined ||
+            inspection.tasks.length > 0 ||
+            inspection.submissions.length > 0;
+          if (queued) {
+            if ((await harness.snapshot(CommandReviewDoc, root.id, ctx))?.active)
+              throw Error("Wait for review or recovered work to finish before changing models.");
+            if (warning) throw Error(warning);
+            const pin = pinnedRoute;
+            if (!current || !pin?.model || !pin.fingerprint || !sameRef(pin.model, current))
+              throw Error(ROUTE_UNKNOWN_PENDING);
+            if (pin.verified === false) throw Error(ROUTE_UNVERIFIED_ACTIVE);
+            cancel.check();
+            await runAuthorize(selected, cancel);
+            const route = await raced(
+              currentRouteFingerprint(models, selected, true, cancel.signal),
+              cancel,
+            );
+            const prior = pin.previous ?? [];
+            const existing = prior.find((item) => sameRef(item.model, ref));
+            // Idle compaction retires old dispatch pins, but undo still has
+            // to restore the original account and endpoint, not just its ID.
+            const expected = undo?.fingerprint ?? existing?.fingerprint;
+            if (expected !== undefined && expected !== route.fingerprint)
+              throw Error(ROUTE_CHANGED_ACTIVE);
+            await ensureCompaction(selected, cancel);
+            cancel.check();
+            assertSelectionMutable();
+            if (undo && pendingSwitch !== undo) throw Error("No model change queued.");
+            const previous = prior.filter((item) => !sameRef(item.model, ref));
+            previous.push({ model: current, fingerprint: pin.fingerprint });
+            const next = { model: selection.model, ...route, previous };
+            // Publish the guard before Durable can wake a request from the
+            // commit. Both old and new routes remain fingerprint checked.
+            const before = pendingSwitch;
+            pendingSwitch = undo
+              ? undefined
+              : {
+                  from: before?.from ?? current,
+                  fingerprint: before?.fingerprint ?? pin.fingerprint,
+                  thinking: before ? before.thinking : state.thinkingLevel,
+                  to: selection.model,
+                };
+            pinnedRoute = next;
+            try {
+              await saveRoutePin(next, selection);
+            } catch (error) {
+              pinnedRoute = pin;
+              pendingSwitch = before;
+              throw error;
+            }
+          } else {
+            cancel.check();
+            assertSelectionMutable();
+            await root.configure(selection, ctx);
+            pendingSwitch = undefined;
+          }
+          meaningfulConfig = true;
+          return { ref, selected, levels, ...decision, unchanged: false, queued: queued && !undo };
         });
       }
 
@@ -2285,47 +2492,8 @@ async function openSessionAttempt(
             };
           });
         },
-        setModel(ref: ModelRef) {
-          if (projectState.inspectOnly === "legacy") return Promise.reject(Error(LEGACY_INSPECT));
-          if (projectState.inspectOnly === "checkout-changed")
-            return Promise.reject(Error(CHANGED_INSPECT));
-          const selected = models.getModel(ref.provider, ref.modelId);
-          if (!selected)
-            return Promise.reject(Error(`Model unavailable: ${modelRefText(ref)}. Use /model.`));
-          return ordered(async () => {
-            const state = await rawAgentState();
-            const current = state.model;
-            const levels = supportedThinkingLevels(selected);
-            if (current && current.provider === ref.provider && current.modelId === ref.modelId)
-              return {
-                ref: current,
-                selected,
-                levels,
-                thinkingLevel: state.thinkingLevel,
-                unchanged: true,
-                preserved: true,
-              };
-            await assertMutable();
-            const decision = switchThinking(selected, state.thinkingLevel);
-            await root.configure(
-              {
-                model: { provider: ref.provider, modelId: ref.modelId },
-                thinkingLevel: decision.thinkingLevel,
-              },
-              ctx,
-            );
-            meaningfulConfig = true;
-            return {
-              ref,
-              selected,
-              levels,
-              thinkingLevel: decision.thinkingLevel,
-              unchanged: false,
-              preserved: decision.preserved,
-              resetReason: decision.resetReason,
-            };
-          });
-        },
+        setModel: (ref: ModelRef) => changeModel(ref),
+        cancelModel: () => changeModel(undefined),
         thinking(arg?: string) {
           return ordered(async () => {
             const state = await rawAgentState();
@@ -2344,7 +2512,7 @@ async function openSessionAttempt(
             if (projectState.inspectOnly === "checkout-changed") throw Error(CHANGED_INSPECT);
             const next = levels.find((level) => level === arg);
             if (!next) return { thinkingLevel, levels, unsupported: arg };
-            assertThinkingMutable();
+            assertSelectionMutable();
             const inspection = await harness.inspect(ctx);
             const queued = inspection.tasks.length > 0 || inspection.submissions.length > 0;
             await root.configure({ thinkingLevel: next }, ctx);
@@ -2369,7 +2537,7 @@ async function openSessionAttempt(
             const next = levels[(index + 1) % levels.length];
             if (!next)
               return { ref, selected, levels, thinkingLevel: state.thinkingLevel, unchanged: true };
-            assertThinkingMutable();
+            assertSelectionMutable();
             const inspection = await harness.inspect(ctx);
             const queued = inspection.tasks.length > 0 || inspection.submissions.length > 0;
             await root.configure({ thinkingLevel: next }, ctx);

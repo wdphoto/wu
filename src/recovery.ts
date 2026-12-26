@@ -9,10 +9,22 @@ import {
   type HarnessInspection,
   type LiveState,
 } from "@earendil-works/pi-durable";
+import type { ModelRef } from "./providers.js";
 import { reviewName, reviewTaskName } from "./review.js";
 
 function objectValue(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Generation retries normally prepare afresh, except a deferred poll.
+ * A compaction retry also keeps the original summary request. */
+export function preparedModel(checkpoint: unknown): ModelRef | undefined {
+  if (!objectValue(checkpoint)) return;
+  const request =
+    checkpoint.phase === "retry" && objectValue(checkpoint.poll) ? checkpoint.poll : checkpoint;
+  const model = request.model;
+  if (objectValue(model) && typeof model.provider === "string" && typeof model.modelId === "string")
+    return { provider: model.provider, modelId: model.modelId };
 }
 
 function isEntryId(value: unknown): value is EntryId {

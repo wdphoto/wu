@@ -50,7 +50,7 @@ async function copiedSession(
     db.close();
   }
   return {
-    ...fauxSession(cwd, file),
+    ...fauxSession(cwd, file, undefined, undefined, false, false, ["other"]),
     async verifyOriginal() {
       assert.deepEqual(await Promise.all([readFile(source), readFile(source + "-wal")]), original);
       assert.equal(await readFile(join(cwd, "marker"), "utf8"), "once\n");
@@ -325,8 +325,13 @@ test("a copied interrupted store reconciles queued work after resumed generation
     // Starting an idle turn or a new summary now could place the old write.
     await assert.rejects(session.send("racing new prompt"), /Recovered work is still settling/);
     await assert.rejects(session.compact(), /Wait for recovered work to settle/);
+    await assert.rejects(
+      session.setModel({ provider: "faux", modelId: "other" }),
+      /recovered work to settle/,
+    );
     settled.release();
     assert.match((await resume) ?? "", /Discarded an unplaced compaction summary/);
+    await session.setModel({ provider: "faux", modelId: "other" });
     const view = await currentView(session);
     assert.equal(live(view).runFailure?.reason, "model_error");
     assert.deepEqual(

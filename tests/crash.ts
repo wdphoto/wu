@@ -18,7 +18,13 @@ function crash(): never {
 
 const [cwd, file, phase] = process.argv.slice(2);
 if (!cwd || !file) throw Error("Expected a project directory and session file");
-const { fake, open } = fauxSession(cwd, file);
+const { fake, open } =
+  phase === "model-poll" || phase === "model-request" || phase === "model-summary"
+    ? fauxSession(cwd, file, undefined, undefined, phase === "model-poll", false, [
+        "unused",
+        "next",
+      ])
+    : fauxSession(cwd, file);
 if (phase === "mcp-legacy") {
   // Only the crashing child uses the pre-upgrade registration. Durable itself
   // writes the legacy string and reopens it under the new tool definition.
@@ -57,7 +63,23 @@ const session = await open(
         }
       : {},
 );
-if (phase === "ollama-web") {
+if (phase === "model-poll" || phase === "model-request" || phase === "model-summary") {
+  if (phase === "model-summary") {
+    await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
+    fake.setResponses([reply("one"), reply("two")]);
+    await session.send("first");
+    await session.send("second");
+  }
+  fake.setResponses([
+    async () => {
+      await session.setModel({ provider: "faux", modelId: "unused" });
+      await session.setModel({ provider: "faux", modelId: "next" });
+      return crash();
+    },
+  ]);
+  if (phase === "model-summary") await session.compact();
+  else await session.send("interrupted");
+} else if (phase === "ollama-web") {
   fake.setResponses([
     reply(fauxToolCall("web_search", { query: "one request" }), { stopReason: "toolUse" }),
   ]);

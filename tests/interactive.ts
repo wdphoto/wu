@@ -21,7 +21,8 @@ const { fake, open, file } = fauxSession(
   undefined,
   process.env.METER_TEST ? 50 : undefined,
   process.env.DEFERRED_TEST === "1",
-  process.env.THINK_QUEUE_TEST === "1",
+  !!process.env.THINK_QUEUE_TEST,
+  process.env.THINK_QUEUE_TEST === "model" ? ["faux-2"] : [],
 );
 fake.setResponses([
   async (_, options) => {
@@ -452,7 +453,8 @@ if (process.env.THINK_QUEUE_TEST) {
       await release;
       return reply("First done.");
     },
-    (_context, options) => {
+    (_context, options, _state, model) => {
+      process.stderr.write(`[model ${model.id}]`);
       process.stderr.write(`[thinking ${options?.reasoning ?? "none"}]`);
       return reply("Second done.");
     },
@@ -523,7 +525,13 @@ try {
           void (await writeFile(process.env.CLIPBOARD_OUT ?? "", text)),
       }
     : {};
-  const outcome = await interactive(session, undefined, options);
+  const outcome = await interactive(
+    session,
+    process.env.THINK_QUEUE_TEST === "model"
+      ? () => ({ route: "faux", configured: true })
+      : undefined,
+    options,
+  );
   if (process.env.RELOAD_CASE) process.stderr.write(`[exit ${outcome}]`);
   else assert.equal(outcome, "quit");
 } catch (error) {
