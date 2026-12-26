@@ -182,6 +182,53 @@ test("switching providers aborts a pending quota and ignores its late response",
   assert.doesNotMatch(output, /99%/);
 });
 
+for (const provider of ["openai", "openai-codex"]) {
+  test(`${provider} footer switches to rounded days when the busiest window expires`, async (t) => {
+    const cwd = await workspace(t);
+    await setup(cwd);
+    const { models } = await openProviders({ agentDir: cwd, env: {} });
+    const model = models.getModel(provider, "gpt-6-sol");
+    assert.ok(model);
+    const now = Date.parse("2099-01-01T12:00:00Z");
+    const weekly = now + (46 * 60 + 36) * 60_000;
+    const usage = await loadPlanUsage(
+      model,
+      models,
+      new AbortController().signal,
+      async (url) =>
+        String(url).endsWith("/apps")
+          ? Response.json({ items: [{ id: "wu-test-registration" }] })
+          : Response.json({
+              rate_limit: {
+                primary_window: {
+                  limit_window_seconds: 18000,
+                  used_percent: 93,
+                  reset_at: now / 1000,
+                },
+                secondary_window: {
+                  limit_window_seconds: 604800,
+                  used_percent: 72,
+                  reset_at: weekly / 1000,
+                },
+              },
+            }),
+      async () => true,
+    );
+    const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+    assert.equal(usage.footer(now - 36 * 60_000), "93% ↻36m");
+    assert.ok(usage.details(now).includes(`5h: 93% used before reset · reset ${date.format(now)}`));
+    assert.ok(usage.details(now).includes(`7d: 72% used · resets ${date.format(weekly)} (2 days)`));
+    assert.equal(usage.footer(now), "72% ↻2d");
+    const hour = 3_600_000;
+    assert.equal(usage.footer(weekly - 36 * hour), "72% ↻2d");
+    assert.equal(usage.footer(weekly - 36 * hour + 1), "72% ↻1d");
+    assert.equal(usage.footer(weekly - 24 * hour), "72% ↻1d");
+    assert.ok(usage.details(weekly - 24 * hour).includes(`${date.format(weekly)} (1 day)`));
+    assert.equal(usage.footer(weekly - 24 * hour + 60_000), "72% ↻23h59m");
+    assert.equal(usage.footer(weekly - 36 * 60_000), "72% ↻36m");
+  });
+}
+
 test("native OpenAI requires a unique companion registration before reading shared-plan quota", async (t) => {
   const cwd = await workspace(t);
   await setup(cwd);
@@ -451,6 +498,7 @@ test("OpenCode Go reads its own usage windows without forwarding proxy credentia
   const usage = await loadPlanUsage(model, models, signal, read);
   assert.match(usage.footer(Date.parse("2098-12-31T23:00:00Z")), /^30% ↻1h · 100% ↻8d · 50% ↻32d$/);
   assert.equal(usage.footer(Date.parse("2099-01-01T00:00:00Z")), "100% ↻7d · 50% ↻31d");
+  assert.equal(usage.footer(Date.parse("2099-01-06T01:24:00Z")), "100% ↻46h36m · 50% ↻26d");
   assert.equal(usage.footer(Date.parse("2099-01-08T00:00:00Z")), "50% ↻24d");
   assert.equal(usage.footer(Date.parse(monthlyReset)), "expired");
   assert.match(usage.details(Date.now()), /OpenCode Go/);

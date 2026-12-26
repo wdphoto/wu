@@ -12,6 +12,7 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 
 - Compaction summaries start folded. Click `Context compacted` or use Ctrl+R and Enter to read the full Markdown summary inline.
 - `wu -r` and `/resume` replace the numbered list with a keyboard picker grouped by day. Filter by session ID or the opening and latest request previews. `wu -c` still follows the latest request.
+- OpenAI quota countdowns round to the nearest day from 24 hours onward. `/usage` keeps the reset date and time.
 - Native reviews may use up to 24 tool rounds instead of six. They can finish earlier and stop as incomplete if they reach the ceiling without a report.
 - Updated the pinned Pi libraries to 1.11.0. Catalog changes can make a saved model unavailable without rewriting its pin. Radius no longer restores legacy catalogs embedded in credentials; Wu preserves the last eligible catalog after a failed refresh.
 

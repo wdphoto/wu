@@ -329,7 +329,16 @@ function countdown(ms: number) {
   return `${minutes}m`;
 }
 
-function display(snapshot: Snapshot, allWindows = false): UsageDisplay {
+function display(snapshot: Snapshot, provider: PlanProvider): UsageDisplay {
+  function remaining(ms: number, compact: boolean) {
+    const day = 24 * 60 * MINUTE;
+    if ((provider === "openai" || provider === "openai-codex") && ms >= day) {
+      const days = Math.round(ms / day);
+      return compact ? `${days}d` : `${days} ${days === 1 ? "day" : "days"}`;
+    }
+    return countdown(ms);
+  }
+
   return {
     footer(now) {
       // Old windows cannot describe current allowance after their reset.
@@ -338,8 +347,8 @@ function display(snapshot: Snapshot, allWindows = false): UsageDisplay {
       );
       if (!active.length) return "expired";
       const windowText = (window: Window) =>
-        `${Math.round(window.percent)}%${window.resetAt === undefined ? "" : ` ↻${countdown(window.resetAt - now)}`}`;
-      if (allWindows) return active.map(windowText).join(" · ");
+        `${Math.round(window.percent)}%${window.resetAt === undefined ? "" : ` ↻${remaining(window.resetAt - now, true)}`}`;
+      if (provider === "opencode-go") return active.map(windowText).join(" · ");
       // Other providers keep one most-used window; OpenCode Go shows each
       // reported limit in order, percent first with its reset countdown.
       const window = active.reduce((best, item) => (item.percent > best.percent ? item : best));
@@ -353,7 +362,7 @@ function display(snapshot: Snapshot, allWindows = false): UsageDisplay {
         const date = dates.format(resetAt);
         return resetAt <= now
           ? `${use} before reset · reset ${date}`
-          : `${use} · resets ${date} (${countdown(resetAt - now)})`;
+          : `${use} · resets ${date} (${remaining(resetAt - now, false)})`;
       });
       return [snapshot.title, ...windows, snapshot.note].filter(Boolean).join("\n");
     },
@@ -385,7 +394,7 @@ export async function loadPlanUsage(
       const current = await models.getAuth(model, { signal });
       if (!current || bearer(current, OPENCODE) !== key) throw changed();
       signal.throwIfAborted();
-      return display(snapshot, true);
+      return display(snapshot, provider);
     }
     if (provider === "ollama" || provider === "ollama-cloud") {
       const auth = await models.getAuth(model, { signal });
@@ -395,7 +404,7 @@ export async function loadPlanUsage(
       const current = await models.getAuth(model, { signal });
       if (!current || bearer(current, OLLAMA) !== key) throw changed();
       signal.throwIfAborted();
-      return display(snapshot);
+      return display(snapshot, provider);
     }
     const codexAuth = async () =>
       codexCredentials(await models.getAuth("openai-codex", { signal }));
@@ -406,7 +415,7 @@ export async function loadPlanUsage(
       const snapshot = chatgptSnapshot(await readCodex(CODEX_USAGE, initial), false);
       if ((await codexAuth()).key !== initial.key) throw changed();
       signal.throwIfAborted();
-      return display(snapshot);
+      return display(snapshot, provider);
     }
 
     const native = await models.getAuth("openai", { signal });
@@ -439,7 +448,7 @@ export async function loadPlanUsage(
     await matching();
     const snapshot = chatgptSnapshot(await readCodex(CODEX_USAGE, initial), true);
     await matching();
-    return display(snapshot);
+    return display(snapshot, provider);
   } catch (error) {
     if (signal.aborted)
       throw new PlanUsageError(

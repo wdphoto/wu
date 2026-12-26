@@ -338,8 +338,10 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   footer rows. When all windows cannot fit beside required content, keep only
   the most-used complete window or omit quota when even that does not fit.
   `/usage` keeps the full dated windows. Other providers keep the most-used
-  unexpired window in the footer. Invalid or incomplete responses are
-  unavailable, not estimated.
+  unexpired window in the footer. For OpenAI and OpenAI Codex, round reset
+  countdowns of 24 hours or more to the nearest day (half days round up).
+  Show `2d` in the footer and `2 days` alongside the exact reset date and
+  time in `/usage`. Invalid or incomplete responses are unavailable, not estimated.
 
 ## Tools and integrations
 
