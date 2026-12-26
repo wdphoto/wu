@@ -424,9 +424,13 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   a committed sequential tool round. Recovery never dispatches that review.
   The parent can continue with the restored result or diagnostic and make new
   calls in a later round.
-- The session picker lists the root session under its latest prompt or
-  standalone `/review` request. It never lists the child separately or uses
-  the child's transcript as a preview. If saved timestamps cannot establish
+- The session picker lists each root once, labeled by its opening request and
+  ordered by its latest request (prompt or standalone `/review`). It shows
+  both previews and a distinguishing session ID for the highlighted row.
+  Filter locally on those previews and IDs. Enter requires a visible, painted
+  selection. Revalidate writable opens under the writer lock. For inspection,
+  check the source identity and private copy without taking a writer lock. Never list
+  a child separately or use its transcript as a preview. If saved timestamps cannot establish
   which session is latest, `wu -c` asks for explicit selection with `wu -r`.
 - `/usage` shows committed session model tokens separately from the last root
   turn and provider quota. The session total includes reviewer model usage

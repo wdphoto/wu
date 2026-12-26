@@ -6,6 +6,8 @@ import { mkdir, watch, writeFile } from "node:fs/promises";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { cli, workspace, fauxSession, withHome } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
+import { TuiAltScreen } from "@earendil-works/pi-tui";
+import { pickSession } from "../dist/resume.js";
 import { project } from "../dist/storage.js";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { live, withdrawn } from "../dist/session.js";
@@ -405,22 +407,25 @@ test("an unavailable model rejects a prompt before admission", async (t) => {
   }
 });
 
-test("picker rejects non-decimal session numbers", async (t) => {
+test("resume filters typed text; Enter cannot open an invisible or unpainted match", async (t) => {
   const cwd = await workspace(t);
   await retired(cwd);
-  for (const choice of ["1e0", "01", "+1", "0x1", "1.0", "1junk"])
-    await runTerminal(
-      cwd,
-      cli,
-      env,
-      async (tty, expect) => {
-        await expect("Session (Enter to exit)");
-        tty.write(choice + "\r");
-        await expect("No such session");
-      },
-      ["-r"],
-      1,
-    );
+  await runTerminal(
+    cwd,
+    cli,
+    env,
+    async (tty, expect) => {
+      await expect("enter open");
+      tty.write("1junk\r");
+      await expect("no matches");
+      tty.write("\r\x1b");
+      await expect("enter open");
+      tty.resize(40, 5);
+      await expect("enlarge to pick");
+      tty.write("\r\x1b");
+    },
+    ["-r"],
+  );
 });
 
 test("a retired saved model can be replaced without quitting", async (t) => {
@@ -637,3 +642,24 @@ for (const [mode, command] of [
     });
   });
 }
+
+test("resume ignores Enter between a resize and repaint", async (t) => {
+  const rows = [
+    { file: "one.sqlite", preview: "first" },
+    { file: "two.sqlite", preview: "second" },
+  ];
+  t.mock.method(TuiAltScreen.prototype, "start", function (this: TuiAltScreen) {
+    const picker = this.children[0];
+    assert.ok(picker?.handleInput);
+    let width = 55;
+    Object.defineProperties(this.terminal, { columns: { get: () => width }, rows: { value: 12 } });
+    picker.render(width);
+    width = 40;
+    picker.handleInput("\r");
+    picker.handleInput("\x1b[B");
+    picker.render(width);
+    picker.handleInput("\r");
+  });
+  t.mock.method(TuiAltScreen.prototype, "stop", () => {});
+  assert.equal(await pickSession(rows, "/demo", AbortSignal.timeout(1000)), rows[1]);
+});

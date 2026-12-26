@@ -146,11 +146,13 @@ for (const boundary of ["checkpointed", "wal"] as const) {
         env,
         async (tty, expect) => {
           await expect(preview);
-          await expect("Session (Enter to exit):");
-          tty.write(`/producer ${boundary === "wal" ? "wal" : "first"}\r`);
+          await expect("enter open");
+          tty.write("missing-preview");
+          await expect("no matches");
+          tty.write("\x1b");
           await expect(preview);
-          await expect("Session (Enter to exit):");
-          tty.write("\r");
+          await expect("enter open");
+          tty.write("\x1b");
         },
         ["-r"],
       );
@@ -257,7 +259,12 @@ test("a real v2 layout is not migrated by discovery, selection or direct Wu open
       async (tty, expect) => {
         await expect("Supported neighbor");
         await expect("[unavailable]");
-        tty.write(`${index + 1}\r`);
+        await expect("enter open");
+        if (index) {
+          tty.write("\x1b[B");
+          await expect("2/2");
+        }
+        tty.write("\r");
         await expect("Session unavailable or changed");
       },
       ["-r"],

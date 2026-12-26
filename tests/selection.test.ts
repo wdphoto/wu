@@ -780,8 +780,8 @@ test("launch --model does not rewrite a session chosen through interactive /resu
       await expect("luna");
       tty.write("/resume\r");
       await expect("saved turn");
-      await expect("Session (Enter to exit)");
-      tty.write("1\r");
+      await expect("enter open");
+      tty.write("\r");
       await expect("saved turn");
       tty.write("/session\r");
       await expect("Model: openai/gpt-4.1");

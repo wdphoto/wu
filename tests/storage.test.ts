@@ -57,28 +57,21 @@ test("filter keeps duplicate session identities and cannot open a hidden row", a
     await conversation(cwd, second, "same [Title]");
     await conversation(cwd, other, "unrelated");
     const sessions = (await project(cwd)).sessions;
-    const index = (file: string) => String(sessions.findIndex((s) => s.file === file) + 1);
-    const prompt = "Session (Enter to exit)";
     const id = (file: string) => basename(file, ".sqlite");
     await runTerminal(
       cwd,
       cli,
       env,
       async (tty, expect) => {
-        await expect(prompt);
-        tty.write("/xyz\r");
-        await expect("No matches");
-        await expect(prompt);
-        tty.write("/\r");
-        await expect("unrelated");
-        await expect(prompt);
-        tty.write("/[TITLE]\r");
-        for (const session of sessions)
-          if (session.file !== other)
-            await expect(index(session.file) + " " + id(session.file).slice(0, 8));
-        await expect(prompt);
-        tty.write(index(first) + "\r");
-        await expect("same [Title]");
+        await expect("enter open");
+        tty.write("[TITLE]\r");
+        await expect("1/2");
+        if (sessions.filter((s) => s.file !== other)[0]?.file !== first) {
+          tty.write("\x1b[B");
+          await expect("2/2");
+        }
+        tty.write("\r");
+        await expect("resumed session");
         tty.write("/session\r");
         await expect(id(first));
         tty.write("/quit\r");
@@ -90,14 +83,14 @@ test("filter keeps duplicate session identities and cannot open a hidden row", a
       cli,
       env,
       async (tty, expect) => {
-        await expect(prompt);
-        tty.write("/same\r");
-        await expect(prompt);
-        tty.write(index(other) + "\r");
-        await expect("No such session");
+        await expect("enter open");
+        tty.write("same " + id(other));
+        await expect("no matches");
+        tty.write("\r\x1b");
+        await expect("enter open");
+        tty.write("\x1b");
       },
       ["-r"],
-      1,
     );
     const writer = await fauxSession(cwd, second).open();
     try {
@@ -106,10 +99,10 @@ test("filter keeps duplicate session identities and cannot open a hidden row", a
         cli,
         env,
         async (tty, expect) => {
-          await expect(prompt);
-          tty.write("/same\r");
-          await expect(prompt);
-          tty.write(index(second) + "\r");
+          await expect("enter open");
+          tty.write(id(second));
+          await expect("1/1");
+          tty.write("\r");
           await expect("Session in use");
         },
         ["-r"],
@@ -118,6 +111,39 @@ test("filter keeps duplicate session identities and cannot open a hidden row", a
     } finally {
       await writer.close();
     }
+  });
+});
+
+test("resume shows opening and latest together and filters across both in a narrow pane", async (t) => {
+  const cwd = await workspace(t);
+  await withHome(cwd, async () => {
+    const history = await project(cwd);
+    const first = history.fresh();
+    await conversation(cwd, history.fresh(), "another session");
+    await conversation(cwd, first, "review viewer");
+    await conversation(cwd, first, "make it so");
+    await runTerminal(
+      cwd,
+      cli,
+      env,
+      async (tty, expect) => {
+        await expect("today");
+        await expect("\x1b[48;2;37;71;63m");
+        await expect("review viewer");
+        await expect("start  review viewer");
+        await expect("last   make it so");
+        await expect("enter open");
+        tty.write("VIEWER make");
+        await expect("1/1");
+        tty.write("\r");
+        await expect("make it so");
+        await expect("done");
+        tty.write("/quit\r");
+      },
+      ["-r"],
+      0,
+      { cols: 40, rows: 12 },
+    );
   });
 });
 
@@ -146,6 +172,7 @@ test("a prompt committed during selection invalidates the picker snapshot", asyn
     await conversation(cwd, file, "second");
     await assert.rejects(openSession(selected, cwd, createModels()), /changed.*wu -r/);
     assert.equal(history.sessions[0]?.preview, "second");
+    assert.equal(history.inspectable[0]?.opening, "first");
     await conversation(cwd, file, "still usable");
   });
 });
@@ -240,7 +267,10 @@ for (const mismatch of [-1, 1] as const) {
         env,
         async (tty, expect) => {
           await expect("[unavailable]");
-          tty.write(`${position}\r`);
+          await expect("enter open");
+          tty.write("[unavailable]");
+          await expect("1/1");
+          tty.write("\r");
           await expect("Session unavailable or changed");
         },
         ["-r"],
@@ -304,9 +334,11 @@ test("tied prompt times need an explicit choice, never a filename tiebreak", asy
       tty.write("/resume\r");
       await expect(first.preview);
       await expect(second.preview);
-      await expect("Session (Enter to exit)");
-      tty.write("2\r");
-      await expect(second.preview);
+      await expect("enter open");
+      tty.write("\x1b[B");
+      await expect("2/2");
+      tty.write("\r");
+      await expect("resumed session");
       tty.write("/quit\r");
     });
   });

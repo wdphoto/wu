@@ -621,3 +621,84 @@ test("writing an existing FIFO does not block the session", { timeout: 3000 }, a
     }
   });
 });
+
+for (const change of ["source", "copy"])
+  test(`an inspect-only selection rejects a changed ${change} during snapshot`, async (t) => {
+    const { home, cwd, moved } = await checkout(t);
+    await withHome(home, async () => {
+      const file = (await project(cwd)).fresh();
+      const { fake, open } = fauxSession(cwd, file);
+      fake.setResponses([reply("original")]);
+      const session = await open();
+      try {
+        await session.send("selected prompt");
+      } finally {
+        await session.close();
+      }
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      const selected = (await project(cwd)).inspectable[0];
+      assert.ok(selected?.inspectOnly);
+      const exec = DatabaseSync.prototype.exec;
+      let changed = false;
+      t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+        exec.call(this, sql);
+        const destination = /^VACUUM INTO '(.*)'$/.exec(sql)?.[1];
+        if (!destination || changed) return;
+        changed = true;
+        if (change === "source") {
+          fsSync.renameSync(file, file + ".old");
+          fsSync.copyFileSync(file + ".old", file);
+        } else {
+          const copy = new DatabaseSync(destination.replaceAll("''", "'"));
+          try {
+            copy.prepare("UPDATE durable_metadata SET next_seq=next_seq+1").run();
+          } finally {
+            copy.close();
+          }
+        }
+      });
+      await assert.rejects(async () => {
+        const opened = await openSession(selected, cwd, createModels());
+        await opened.close();
+      }, /Session unavailable or changed/);
+      assert.ok(changed);
+    });
+  });
+
+test("a writable picker selection never retries by pathname after a checkout swap", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  await withHome(home, async () => {
+    const history = await project(cwd);
+    const file = history.fresh();
+    await crash(cwd, file, "tool");
+    const selected = history.inspectable[0];
+    assert.ok(selected && !selected.inspectOnly);
+    const other = history.fresh();
+    const { fake, open } = fauxSession(cwd, other);
+    fake.setResponses([reply("unrelated answer")]);
+    const unrelated = await open();
+    try {
+      await unrelated.send("not selected");
+    } finally {
+      await unrelated.close();
+    }
+    const realOpen = Harness.open;
+    let probes = 0;
+    t.mock.method(Harness, "open", async (...args: Parameters<typeof Harness.open>) => {
+      if (++probes === 1) {
+        await rename(cwd, moved);
+        await mkdir(cwd);
+        for (const suffix of ["", "-wal", "-shm"])
+          if (existsSync(file + suffix)) await rename(file + suffix, file + ".original" + suffix);
+        await rename(other, file);
+      }
+      return realOpen(...args);
+    });
+    await assert.rejects(async () => {
+      const opened = await openSession(selected, cwd, createModels());
+      await opened.close();
+    }, /Session unavailable or changed/);
+    assert.equal(probes, 1);
+  });
+});

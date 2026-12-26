@@ -14,6 +14,7 @@ import {
   openGuardedSqliteStorage,
   sessionHasPendingWork,
   sessionReadOnly,
+  snapshotInspection,
   snapshotSqlite,
   type SessionSummary,
   verifySelection,
@@ -889,6 +890,9 @@ export async function openSession(
       );
     } catch (err) {
       if (!(err instanceof RestartInspectOnly) || restarted) throw err;
+      // A selected snapshot must never become a bare path after we drop its lock.
+      if (typeof target !== "string")
+        throw Error("Session unavailable or changed. Choose again with wu -r.");
       restarted = true;
       nextTarget = err.file;
       nextModel = undefined;
@@ -1249,7 +1253,8 @@ async function openSessionAttempt(
     inspectionDir = await mkdtemp(join(tmpdir(), "wu-inspect-"));
     storageFile = join(inspectionDir, basename(file));
     try {
-      snapshotSqlite(file, storageFile);
+      if (typeof target === "string") snapshotSqlite(file, storageFile);
+      else snapshotInspection(target, storageFile);
     } catch (err) {
       await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
       throw err;

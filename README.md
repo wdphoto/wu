@@ -19,6 +19,8 @@ wu mcp ...         # Configure, inspect and sign in to Wu-owned MCP servers
 wu -v              # Show the version
 ```
 
+`wu -r` and `/resume` list this directory’s sessions by most recent request. Each row starts with the opening prompt or review. Type to filter by opening and latest previews or session ID. Use ↑/↓ to move, Enter to open, and Esc to clear the filter or leave the picker.
+
 In the idle editor, `!command` runs `/bin/sh` in the launch directory and attaches the command and output to your next prompt. `!!command` runs locally without attaching either. Use `\!` to start a normal prompt with a literal `!`. Both shell forms use the same limited environment as the Bash tool. Esc stops a running command. Ctrl+O expands long results; output is capped at 16 KiB per command. Pending results are discarded when you leave the session. Shell shortcuts are unavailable in read-only mode and are not interpreted by `wu -p`.
 
 Ctrl+P and Ctrl+N browse recent prompts in this conversation. Move past the newest prompt to restore your draft and cursor.

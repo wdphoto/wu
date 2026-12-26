@@ -975,6 +975,10 @@ native("the picker lists a standalone review once, under the root request", asyn
       ]);
       modelReview.fake.setResponses([reply(finding)]);
       assert.equal(await parent.review("A later root request"), undefined);
+      assert.deepEqual(history.inspectable.map(({ opening }) => opening).sort(), [
+        `/review ${scope}`,
+        "Parent visible prompt",
+      ]);
       assert.deepEqual(history.inspectable.map(({ preview }) => preview).sort(), [
         "/review A later root request",
         `/review ${scope}`,

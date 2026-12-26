@@ -47,6 +47,8 @@ export function lockSession(file: string) {
 export type SessionSummary = {
   file: string;
   preview: string;
+  opening?: string;
+  savedReadOnly?: boolean;
   time?: number;
   identity?: string;
   revision?: number;
@@ -364,6 +366,7 @@ function inspect(
   file: string,
   checkoutIdentity: string | undefined,
   projectCwd?: string,
+  includeOpening = false,
 ): SessionSummary | undefined {
   try {
     const key = identity(file);
@@ -381,7 +384,8 @@ function inspect(
       if (metadata?.version !== 3 || typeof metadata.next_seq !== "number") {
         throw Error("Unsupported Durable schema");
       }
-      const preview = db.prepare(`
+      function request(order: "ASC" | "DESC") {
+        const preview = db.prepare(`
         SELECT
           CASE WHEN json_extract(e.record, '$.kind') = ?1
             THEN json_extract(e.record, '$.model[0].content')
@@ -407,24 +411,24 @@ function inspect(
           AND (json_extract(e.record, '$.kind') = ?1
             OR (json_extract(e.record, '$.kind') = ?3
               AND json_extract(e.record, '$.data.phase') = 'active'))
-        ORDER BY e.id DESC LIMIT 1
+        ORDER BY e.id ${order} LIMIT 1
       `);
-      // Keep an oversized SQLite integer from throwing before we can still
-      // offer the preview for manual selection. Date rejects out-of-range times.
-      preview.setReadBigInts(true);
-      const row = preview.get(
-        UserEntry.kind,
-        ROOT_CONVERSATION_ID,
-        ReviewEntry.kind,
-        reviewTaskName,
-      );
+        // Keep an oversized SQLite integer from throwing before we can still
+        // offer the preview for manual selection. Date rejects out-of-range times.
+        preview.setReadBigInts(true);
+        return preview.get(UserEntry.kind, ROOT_CONVERSATION_ID, ReviewEntry.kind, reviewTaskName);
+      }
+      const row = request("DESC");
       if (!row) return; // Blank terminals and orphaned legacy .title files.
+      // Only the browser needs a second index seek. Keep -c on the latest request.
+      const first = includeOpening ? request("ASC")?.prompt : undefined;
       const { prompt } = row;
       if (typeof prompt !== "string") throw Error("Invalid prompt");
       const time = typeof row.time === "bigint" ? Number(row.time) : undefined;
       const project = db
         .prepare(`
-        SELECT json_extract(r.content, '$.identity') AS identity
+        SELECT json_extract(r.content, '$.identity') AS identity,
+          json_extract(r.content, '$.readOnly') AS readOnly
         FROM documents d
         JOIN document_revisions r ON r.document_id = d.id AND r.kind = 'base'
         WHERE d.kind = 'wu.project' AND d.scope_kind = 'conversation'
@@ -441,9 +445,11 @@ function inspect(
         file,
         identity: key,
         revision: metadata.next_seq,
+        opening: typeof first === "string" ? first.replace(/\s+/g, " ").slice(0, 80) : undefined,
         preview: prompt.replace(/\s+/g, " ").slice(0, 80),
         time: time !== undefined && Number.isFinite(new Date(time).getTime()) ? time : undefined,
         projectIdentity: recorded,
+        savedReadOnly: project?.readOnly === 1 ? true : project?.readOnly === 0 ? false : undefined,
         checkoutIdentity,
         projectCwd,
         inspectOnly,
@@ -482,11 +488,16 @@ export function sessionReadOnly(file: string): boolean | undefined {
   }
 }
 
-function list(dir: string, checkoutIdentity: string | undefined, projectCwd?: string) {
+function list(
+  dir: string,
+  checkoutIdentity: string | undefined,
+  projectCwd?: string,
+  includeOpening = false,
+) {
   const sessions: SessionSummary[] = [];
   for (const name of readdirSync(dir)) {
     if (!/^[a-f0-9-]{36}\.sqlite$/.test(name)) continue;
-    const summary = inspect(join(dir, name), checkoutIdentity, projectCwd);
+    const summary = inspect(join(dir, name), checkoutIdentity, projectCwd, includeOpening);
     if (summary) sessions.push(summary);
   }
   return sessions.sort((a, b) => (b.time ?? 0) - (a.time ?? 0) || a.file.localeCompare(b.file));
@@ -515,18 +526,44 @@ export async function verifySelection(selected: SessionSummary) {
   // For -c a competing writer may have added a newer prompt elsewhere.
   const current = selected.automatic
     ? latest(list(dirname(selected.file), checkoutIdentity, selected.projectCwd))
-    : inspect(selected.file, checkoutIdentity, selected.projectCwd);
+    : inspect(selected.file, checkoutIdentity, selected.projectCwd, selected.opening !== undefined);
   if (
-    !selected.revision ||
     current?.file !== selected.file ||
     current.identity !== selected.identity ||
-    current.revision !== selected.revision ||
-    current.time !== selected.time ||
-    current.preview !== selected.preview ||
-    current.inspectOnly !== selected.inspectOnly
+    !matchesSelection(selected, current)
   ) {
     throw Error("Session unavailable or changed. Choose again with wu -r.");
   }
+}
+
+function matchesSelection(selected: SessionSummary, current: SessionSummary | undefined) {
+  return (
+    selected.revision !== undefined &&
+    current?.revision === selected.revision &&
+    current.time === selected.time &&
+    current.preview === selected.preview &&
+    current.opening === selected.opening &&
+    current.inspectOnly === selected.inspectOnly &&
+    current.projectIdentity === selected.projectIdentity &&
+    current.savedReadOnly === selected.savedReadOnly
+  );
+}
+
+// Inspect-only opens cannot lock the source. Compare the actual private copy
+// before handing it to Durable, and reject a replaced source even for identical bytes.
+export function snapshotInspection(selected: SessionSummary, destination: string) {
+  const unchanged = () =>
+    selected.identity !== undefined && identity(selected.file) === selected.identity;
+  if (!unchanged()) throw Error("Session unavailable or changed. Choose again with wu -r.");
+  snapshotSqlite(selected.file, destination);
+  const copy = inspect(
+    destination,
+    selected.checkoutIdentity,
+    selected.projectCwd,
+    selected.opening !== undefined,
+  );
+  if (!unchanged() || !matchesSelection(selected, copy))
+    throw Error("Session unavailable or changed. Choose again with wu -r.");
 }
 
 export async function project(cwd: string, readOnly = false) {
@@ -547,7 +584,7 @@ export async function project(cwd: string, readOnly = false) {
     },
     // The picker may show old history for inspection without granting writes.
     get inspectable() {
-      return scan();
+      return list(dir, checkoutIdentity, cwd, true);
     },
   };
 }

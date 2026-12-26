@@ -162,8 +162,8 @@ test("reload reopens the exact session chosen with -r without reopening picker",
       tty.onData((chunk) => {
         data += chunk;
       });
-      await expect("Session (Enter to exit):");
-      tty.write("1\r");
+      await expect("enter open");
+      tty.write("\r");
       await expect("resumed session");
       tty.write("/session\r");
       await expect("Session: ");
@@ -175,7 +175,7 @@ test("reload reopens the exact session chosen with -r without reopening picker",
       await expect(banner);
       await expect("resumed session");
       await new Promise((resolve) => setTimeout(resolve, 150));
-      assert.doesNotMatch(data.slice(beforeReload), /Session \(Enter to exit\):/);
+      assert.doesNotMatch(data.slice(beforeReload), /enter open/);
       tty.write("/session\r");
       await expect("Session: ");
       await new Promise((resolve) => setTimeout(resolve, 100));

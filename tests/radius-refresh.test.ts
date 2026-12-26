@@ -55,9 +55,9 @@ test("local history can be listed and dismissed without Radius discovery", async
         output += chunk;
       });
       await expect("Saved preview");
-      await expect("Session (Enter to exit):");
+      await expect("enter open");
       assert.ok(!output.includes(requested), "local history waited for Radius discovery");
-      tty.write("\r");
+      tty.write("\x1b");
     },
     ["-r"],
   );
@@ -95,8 +95,8 @@ test("a selected saved Radius pin waits for account discovery after history is v
     held,
     async (tty, expect) => {
       await expect("Saved preview");
-      await expect("Session (Enter to exit):");
-      tty.write("1\r");
+      await expect("enter open");
+      tty.write("\r");
       await expect(requested);
       process.kill(tty.pid, "SIGUSR2");
       await expect("Recorded offline answer");

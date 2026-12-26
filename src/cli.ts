@@ -2,10 +2,9 @@
 /** Start here. Select a project and session, give it to one frontend, then
  * release its database before switching sessions or returning to the shell. */
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { pickSession } from "./resume.js";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import manifest from "../package.json" with { type: "json" };
 import { openProviders, type ModelRef, type ProviderRuntime } from "./providers.js";
@@ -22,7 +21,7 @@ import { defaultModel, openSession, type OpenSessionOptions } from "./session.js
 import { projectReader } from "./project-read.js";
 import { print, PrintInterrupted } from "./print.js";
 import { clean } from "./transcript.js";
-import { interactive, positiveIndex, type Exit } from "./tui.js";
+import { interactive, type Exit } from "./tui.js";
 import { loadPreferences, preparePreferences } from "./preferences.js";
 import { runMcpCommand } from "./mcp-cli.js";
 import { launchReviewWatch } from "./rex-watch.js";
@@ -204,53 +203,12 @@ async function main(
     } else {
       const sessions = history.inspectable;
       if (!sessions.length) throw Error("No sessions here yet. Start with wu.");
-      // Keep the original row numbers even when a filter hides earlier rows.
-      // Never rescan here: the selected snapshot is revalidated under lock.
-      const all = sessions.map((session, index) => ({
-        number: index + 1,
-        session,
-        preview: clean(session.preview),
-        marker: session.inspectOnly
-          ? session.inspectOnly === "legacy"
-            ? " [inspect only: older session]"
-            : session.inspectOnly === "checkout-unavailable"
-              ? " [inspect only: checkout unavailable]"
-              : " [inspect only: checkout changed]"
-          : "",
-      }));
-      let visible = all;
-      const picker = createInterface({ input: stdin, output: stdout });
-      try {
-        console.log("/text filters previews · / shows all");
-        while (true) {
-          for (const { number, session, preview, marker } of visible) {
-            console.log(
-              String(number),
-              basename(session.file).slice(0, 8),
-              session.time === undefined ? "unknown time" : new Date(session.time).toLocaleString(),
-              preview + marker,
-            );
-          }
-          if (!visible.length) console.log("No matches. Try /text or / to reset.");
-          const choice = (await picker.question("Session (Enter to exit): ", { signal })).trim();
-          if (!choice) return;
-          if (choice.startsWith("/")) {
-            const query = choice.slice(1).trim().toLowerCase();
-            visible = all.filter((item) => item.preview.toLowerCase().includes(query));
-            continue;
-          }
-          const number = positiveIndex(choice);
-          const selected = visible.find((item) => item.number === number);
-          if (!selected) throw Error("No such session");
-          target = selected.session;
-          targetFile = selected.session.file;
-          allowHiddenTarget = false;
-          reloadFresh = false;
-          break;
-        }
-      } finally {
-        picker.close();
-      }
+      const selected = await pickSession(sessions, cwd, signal);
+      if (!selected) return;
+      target = selected;
+      targetFile = target.file;
+      allowHiddenTarget = false;
+      reloadFresh = false;
     }
     // Validate any Radius-dependent preferences after local session selection.
     if (
