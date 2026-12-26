@@ -31,7 +31,19 @@ export function fileToolTarget(name: string, args: unknown) {
   return clean(args.path).replace(/[\t\n]/g, " ") || undefined;
 }
 
+// Durable 1.11 embeds its summary in a model-facing user message. Only
+// unwrap a complete known envelope on an actual compaction entry.
+function summaryBody(text: string) {
+  const prefix =
+    "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+  const suffix = "\n</summary>";
+  return text.startsWith(prefix) && text.endsWith(suffix)
+    ? text.slice(prefix.length, -suffix.length)
+    : text;
+}
+
 export type Row =
+  | { kind: "compaction"; key: string; text: string }
   | { kind: "user" | "answer" | "note" | "thinking"; text: string }
   | { kind: "withdrawn"; text: string; preview: string; reason: string; actions: string }
   | ToolRow;
@@ -108,6 +120,7 @@ function combineCommands(blocks: Block[], waiting: ReadonlySet<ToolRow>) {
       block.kind === "answer" ||
       block.kind === "user" ||
       block.kind === "note" ||
+      block.kind === "compaction" ||
       block.kind === "withdrawn"
     ) {
       flush(i);
@@ -679,7 +692,7 @@ export function rows(view: TranscriptView) {
         const text = clean(textOf(msg.content));
         output.push(
           CompactionEntry.is(item.entry)
-            ? { kind: "note", text: "Summary: " + text }
+            ? { kind: "compaction", key: `compaction:${item.entry.id}`, text: summaryBody(text) }
             : { kind: "user", text },
         );
       } else if (msg.role === "assistant") {

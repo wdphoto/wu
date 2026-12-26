@@ -1230,8 +1230,9 @@ class TranscriptScroll extends ScrollView {
   reveal = false;
   lastWidth = 0;
   private disclosure: { key: string; top: number } | undefined;
-  pinDisclosure(key: string) {
-    if (!this.isFollowingEnd) return;
+  summaryTop: number | undefined;
+  pinDisclosure(key: string, wasFollowing = this.isFollowingEnd) {
+    if (!wasFollowing) return;
     this.disclosure = { key, top: this.scrollTop };
     this.scrollTo(this.scrollTop, { disableFollow: true });
   }
@@ -1262,6 +1263,14 @@ class TranscriptScroll extends ScrollView {
       const top = this.restoreTop;
       this.restoreTop = undefined;
       this.scrollTo(top, { disableFollow: true });
+    }
+    // The expanded body did not exist at click time. Reveal its beginning
+    // after layout, keeping the heading visible even for a multi-page summary.
+    if (this.summaryTop !== undefined) {
+      const top = this.summaryTop;
+      this.summaryTop = undefined;
+      if (top + Math.min(6, viewport) > this.scrollTop + viewport)
+        this.scrollTo(top, { disableFollow: true });
     }
     // Layout can move a pinned view without any input from the reader.
     if (pinned) pinned.top = this.scrollTop;
@@ -1581,7 +1590,8 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
     reconcileFolds(tools, offsets, expanded);
     if (
       hoveredKey &&
-      !tools.some((row) => row.key === hoveredKey || "group:" + row.key === hoveredKey)
+      !tools.some((row) => row.key === hoveredKey || "group:" + row.key === hoveredKey) &&
+      !blocks.some((row) => row.kind === "compaction" && row.key === hoveredKey)
     )
       hoveredKey = undefined;
     const byCallId = new Map<string, { row: (typeof tools)[number]; index: number }>();
@@ -1790,6 +1800,43 @@ export function screen(session: CodingSession, fail: (cause: unknown) => void) {
           toolEnds.set(last.key, body.children.length);
           index += row.members.length;
         }
+      } else if (row.kind === "compaction") {
+        const open = expanded.has(row.key);
+        if (!open) releaseDisclosure(row.key);
+        const label = `${open ? "▾" : "▸"} Context compacted`;
+        body.addChild(
+          interactive(
+            {
+              invalidate() {},
+              render(width) {
+                const pad = width > 2 ? " " : "";
+                const text = toolColor(
+                  truncateToWidth(label, width - pad.length, width < 4 ? "" : "…"),
+                );
+                return [pad + (hoveredKey === row.key ? style(4)(text) : text)];
+              },
+            },
+            row.key,
+            () => {
+              if (!open) {
+                // Inspection pauses follow-end. Transfer that pause to the
+                // disclosure so Escape leaves the reader at the summary.
+                scroll.pinDisclosure(
+                  row.key,
+                  (selection !== undefined && follow) || scroll.isFollowingEnd,
+                );
+                follow = false;
+                scroll.summaryTop = positions()[targets.findIndex((t) => t.key === row.key)];
+              }
+              preservePosition();
+              onToggle?.(row.key);
+            },
+          ),
+        );
+        if (open)
+          body.addChild(
+            new Markdown(row.text, 3, 1, { ...theme, heading: (s) => accent(bold(s)) }),
+          );
       } else if (row.kind === "withdrawn") {
         body.addChild({
           invalidate() {},

@@ -96,7 +96,10 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
 - `/compact [instructions]` uses Durable's manual compaction task. Pass trimmed
   instructions when supplied; otherwise use the default summary prompt. Wait
   for a resumed run to settle before starting another manual compaction.
-- Ctrl+R inspects tool groups, calls and page controls in the transcript.
+  Live and restored compaction entries start folded as `Context compacted`.
+  Click or inspect the heading to toggle the Markdown summary. Only the view
+  omits Durable’s model-facing wrapper; stored context stays intact.
+- Ctrl+R inspects compaction summaries, tool groups, calls and page controls.
   Up and Down move the pointer, Enter activates it and Esc returns to the
   unchanged draft. Open paged results also offer a clickable page control.
 - Paging a tool result confirms the selected page without jumping to the tool.

@@ -278,7 +278,7 @@ if (shutdownBoundary) {
 if (process.env.COMPACT_INPUT_TEST) {
   await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
   fake.setResponses([
-    reply("First answer."),
+    reply("Earlier line.\n".repeat(35) + "First answer."),
     reply("Second answer."),
     ({ messages }) => {
       const content = messages.at(-1)?.content;
@@ -287,7 +287,7 @@ if (process.env.COMPACT_INPUT_TEST) {
       if (process.env.COMPACT_INPUT_TEST === "default")
         assert.doesNotMatch(text, /Additional focus:/);
       else assert.ok(text.endsWith("\n\nAdditional focus: Keep the failing test and its cause."));
-      return reply("Compacted details.");
+      return reply("## Compacted details.\n\n" + "More detail.\n".repeat(28) + "Later paragraph.");
     },
   ]);
 }

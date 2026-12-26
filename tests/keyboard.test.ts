@@ -635,8 +635,35 @@ for (const [mode, command] of [
       await expect("First answer.");
       tty.write("second\r");
       await expect("Second answer.");
+      let beforeToggle = "";
+      const capture = tty.onData((data) => {
+        beforeToggle += data;
+      });
       tty.write(`${command}\r`);
-      await expect("Compacted");
+      await expect("▸ Context compacted");
+      if (mode === "custom") {
+        tty.write("\x12");
+        await expect("▶");
+      }
+      capture.dispose();
+      assert.doesNotMatch(beforeToggle, /Compacted details|<summary>|history before this point/);
+      // The folded summary fills the last transcript row above the six-row dock.
+      if (mode === "custom") tty.write("\r");
+      else tty.write("\x1b[<0;6;24M\x1b[<0;6;24m");
+      await expect("Compacted details.");
+      if (mode === "custom") {
+        tty.write("\x1b[6~");
+        await expect("Later paragraph.");
+        tty.write("\x1b[5~");
+        await expect("Compacted details.");
+      } else {
+        tty.write("\x12");
+        await expect("▶");
+      }
+      tty.write("\r");
+      await expect("▸ Context compacted");
+      tty.write("\x1b");
+      await expect("▸ Context compacted");
       tty.write("/quit\r");
       await expect(leave);
     });

@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { live, hasQueuedWrite } from "../dist/session.js";
 import { barrier } from "./gates.ts";
 import { fixture, crash, fauxSession, workspace } from "./fixtures.ts";
+import { stripVTControlCharacters } from "node:util";
+import { screen } from "../dist/screen.js";
 import { rows } from "../dist/transcript.js";
 import type { CodingSession } from "../dist/session.js";
 
@@ -181,7 +183,8 @@ async function checkSummary(session: CodingSession) {
     session.root.entries(query, limit, undefined, context),
   );
   const watch = await session.root.watch(ctx);
-  const { output, usage, compaction } = rows(transcript.merge(watch.value));
+  const view = transcript.merge(watch.value);
+  const { output, usage, compaction } = rows(view);
   assert.equal(usage, undefined);
   assert.match(compaction, /Latest loaded compaction summary: \d{4}-\d\d-\d\dT/);
   await watch.stop();
@@ -189,15 +192,41 @@ async function checkSummary(session: CodingSession) {
     output.filter((r) => r.kind === "user").map((r) => r.text),
     ["first", "second"],
   );
-  assert.ok(
-    output.some((r) => r.kind === "note" && /Summary.*memo/s.test(r.text)),
-    JSON.stringify(output),
-  );
+  const panel = screen(session, (cause) => {
+    throw cause;
+  });
+  try {
+    panel.ui.requestRender = () => {};
+    Object.defineProperty(panel.ui.terminal, "rows", { value: 40 });
+    const row = output.find((item) => item.kind === "compaction");
+    assert.ok(row);
+    assert.equal(row.text, "## Goal\n**memo**");
+    const expanded = new Set<string>();
+    function paint() {
+      panel.render(view, "", expanded, new Map());
+      return stripVTControlCharacters(panel.ui.render(48).join("\n"));
+    }
+    const closed = paint();
+    assert.match(closed, /▸ Context compacted/);
+    assert.doesNotMatch(closed, /memo|<summary>|history before/);
+    expanded.add(row.key);
+    const opened = paint();
+    assert.match(opened, /▾ Context compacted/);
+    assert.match(opened, /^ {3}Goal *$/m);
+    assert.match(opened, /^ {3}memo *$/m);
+    const heading = panel.ui.render(48).find((line) => line.includes("Goal"));
+    assert.ok(heading?.includes("\x1b[36m"), "summary headings use the terminal accent");
+    assert.doesNotMatch(opened, /<\/?summary>|history before|## Goal|\*\*memo/);
+    expanded.clear();
+    assert.doesNotMatch(paint(), /memo/);
+  } finally {
+    panel.dispose();
+  }
 }
 
 test("manual compaction waits for placement and labels live and restored summaries", async (t) => {
   const { fake, open } = await fixture(t);
-  fake.setResponses([reply("one"), reply("two"), reply("memo")]);
+  fake.setResponses([reply("one"), reply("two"), reply("## Goal\n**memo**")]);
   const session = await open();
   try {
     await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);

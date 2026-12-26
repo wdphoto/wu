@@ -1661,7 +1661,8 @@ async function edit(
       }
     } else if (cmd === "/compact") {
       if (session.recovery) throw Error("resolve interrupted work first");
-      note = await session.compact(arg);
+      const result = await session.compact(arg);
+      note = result === "Compacted" ? "" : result;
     } else if (cmd === "/review") {
       const result = await session.review(rest);
       if (result) note = result;
@@ -1958,11 +1959,12 @@ async function edit(
       else if (matchesKey(data, "enter")) inspect("enter");
       else if (matchesKey(data, "up")) inspect("up");
       else if (matchesKey(data, "down")) inspect("down");
+      else if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown")) return;
       else if (data.startsWith("\x1b[<")) return;
       return { consume: true };
     }
     if (!shell && !picker && matchesKey(data, "ctrl+r")) {
-      if (!inspect("start")) statusNote("no tool rows to inspect");
+      if (!inspect("start")) statusNote("no rows to inspect");
       return { consume: true };
     }
     if (shell && (matchesKey(data, "escape") || matchesKey(data, "ctrl+c"))) {
@@ -2073,8 +2075,9 @@ async function edit(
     if (matchesKey(data, "escape") && editor.menu) return;
     if (matchesKey(data, "ctrl+o")) {
       preservePosition();
-      if (tools.every((tool) => expanded.has(tool.key))) expanded.clear();
-      else for (const tool of tools) expanded.add(tool.key);
+      if (tools.every((tool) => expanded.has(tool.key))) {
+        for (const key of expanded) if (!key.startsWith("compaction:")) expanded.delete(key);
+      } else for (const tool of tools) expanded.add(tool.key);
       render();
     } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       if (session.recovery && matchesKey(data, "ctrl+c")) {
