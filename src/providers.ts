@@ -30,6 +30,8 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createModels, createProvider, isModelType } from "@earendil-works/pi-ai/models";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { ChatTemplateKwargValueSchema } from "@earendil-works/pi-ai/providers/compat-schema";
+import { compile, map } from "@earendil-works/pi-schema";
 import { piLogin, token, type MatchPlanLogins } from "./pi-auth.js";
 
 export interface ModelRef {
@@ -862,6 +864,9 @@ function checkCompatKeys(
       throw Error(`Unsupported field "${key}" in Pi models.json ${description}.`);
 }
 
+const templateFields = ["chatTemplateKwargs", "chatTemplateArgs"] as const;
+const validTemplate = compile(map(ChatTemplateKwargValueSchema)).check;
+
 function parseCompletionsCompat(
   raw: Record<string, unknown>,
   description: string,
@@ -911,7 +916,11 @@ function parseCompletionsCompat(
     sessionAffinityFormat: ["openai", "openai-nosession", "openrouter"],
     promptCacheKeyMode: ["auto", "disabled", "enabled"],
   } as const;
-  checkCompatKeys(raw, [...booleans, ...Object.keys(enums), "vllmPriority"], description);
+  checkCompatKeys(
+    raw,
+    [...booleans, ...Object.keys(enums), "vllmPriority", ...templateFields],
+    description,
+  );
   for (const key of booleans) if (key in raw) out[key] = booleanField(raw, key, description);
   if ("maxTokensField" in raw)
     out.maxTokensField = enumField(raw, "maxTokensField", enums.maxTokensField, description);
@@ -993,9 +1002,33 @@ function parseResponsesCompat(
   return out;
 }
 
-function parseCompat(api: StaticApi, raw: unknown, description: string): Model<Api>["compat"] {
-  if (!record(raw)) throw Error(`Pi models.json ${description} must be an object.`);
-  if (api === "openai-completions") return parseCompletionsCompat(raw, description);
+function parseCompat(
+  api: StaticApi,
+  provider: unknown,
+  model: unknown,
+  description: string,
+): Model<Api>["compat"] {
+  if (provider === undefined && model === undefined) return undefined;
+  if ((provider !== undefined && !record(provider)) || (model !== undefined && !record(model)))
+    throw Error(`Pi models.json ${description} must be an object.`);
+  const raw = { ...provider, ...model };
+  if (api === "openai-completions") {
+    const out = parseCompletionsCompat(raw, description);
+    // Pi and Roam overlay these maps by key. Validate each layer first so
+    // a model override can't hide a malformed provider default.
+    for (const layer of [provider, model]) {
+      if (!layer) continue;
+      for (const field of templateFields) {
+        if (!(field in layer)) continue;
+        const values = layer[field];
+        // Pi writes resolved keys onto a plain object, so this key cannot reach the wire.
+        if (!validTemplate(values) || Object.hasOwn(values, "__proto__"))
+          throw Error(`Pi models.json ${description}.${field} is invalid.`);
+        out[field] = { ...out[field], ...values };
+      }
+    }
+    return out;
+  }
   if (api === "openai-responses") return parseResponsesCompat(raw, description);
   if (api === "google-generative-ai") {
     checkCompatKeys(raw, ["supportsStrictMode"], description);
@@ -1139,22 +1172,7 @@ function parseModel(
     raw.headers === undefined
       ? undefined
       : parseHeaders(raw.headers, lookup, `${description} headers`);
-  const mergedCompat =
-    record(provider.compat) || record(raw.compat)
-      ? {
-          ...(record(provider.compat) ? provider.compat : {}),
-          ...(record(raw.compat) ? raw.compat : {}),
-        }
-      : undefined;
-  if (
-    (provider.compat !== undefined && !record(provider.compat)) ||
-    (raw.compat !== undefined && !record(raw.compat))
-  )
-    throw Error(`Pi models.json ${description} compat must be an object.`);
-  const compat =
-    mergedCompat === undefined
-      ? undefined
-      : parseCompat(api, mergedCompat, `${description} compat`);
+  const compat = parseCompat(api, provider.compat, raw.compat, `${description} compat`);
   const model: Model<Api> = {
     id,
     name,

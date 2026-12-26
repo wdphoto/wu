@@ -330,6 +330,15 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   eligible catalog if discovery fails or times out; Pi no longer restores
   legacy Radius catalogs embedded in credentials. Do not replace saved pins.
   The model picker can show other models while discovery runs.
+- For custom `openai-completions` models in Pi's user-level `models.json`,
+  merge `compat.chatTemplateKwargs` and `compat.chatTemplateArgs` by key,
+  with model values overriding provider defaults. Validate both layers with
+  Pi's template value schema. Reject `__proto__` as a template key because
+  Pi cannot send it. Pi resolves variables and clamps budgets per request.
+  For reasoning models, fixed values alone offer no thinking control. A
+  toggle alone offers only the supported off and first enabled level. An
+  effort control or a budget with room beyond Pi's answer reserve keeps
+  Pi's supported levels, even if some budgets clamp to the same value.
 - For an existing chat model in a built-in provider's catalog, use a positive
   safe-integer `providers.<provider>.modelOverrides.<modelId>.contextWindow`
   from Pi's user-level `models.json` (`~/.pi/agent` or an absolute

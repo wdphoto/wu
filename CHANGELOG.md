@@ -40,7 +40,7 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 
 ### Fixed
 
-
+- Custom OpenAI-compatible models now accept Pi’s chat-template arguments from `models.json`. Model settings override individual provider defaults, and thinking choices distinguish fixed values, toggles and graded controls.
 - `wu mcp add` rejects empty or repeated `--exposure` options. MCP edits preserve malformed server lists and refuse writes over the 1 MiB read limit.
 - MCP tool exposure and server edits handle names such as `constructor` as ordinary names.
 - Native Ollama search and fetch accept valid bounded JSON when Ollama Cloud mislabels it as `text/html`, while malformed or actual HTML responses still fail safely.

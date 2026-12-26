@@ -1230,6 +1230,163 @@ test("Radius catalog model authorization headers are stripped", async (t) => {
   assert.equal(model.headers?.["X-Trace"], "ok");
 });
 
+function captureCompletions(t: TestContext) {
+  const bodies: Record<string, unknown>[] = [];
+  stubFetch(t, async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    const base = {
+      id: "chatcmpl-think",
+      object: "chat.completion.chunk",
+      created: Math.floor(Date.now() / 1000),
+      model: "stringy",
+    };
+    return new Response(
+      `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] })}\n\n` +
+        `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n` +
+        "data: [DONE]\n\n",
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+  });
+  return bodies;
+}
+
+for (const [format, field, wire] of [
+  ["chat-template", "chatTemplateKwargs", "chat_template_kwargs"],
+  ["baseten", "chatTemplateArgs", "chat_template_args"],
+] as const) {
+  test(`${format} inherits provider variables and overrides individual template keys`, async (t) => {
+    const dir = await workspace(t);
+    const local = {
+      baseUrl: "http://127.0.0.1:19991/v1",
+      api: "openai-completions",
+      apiKey: "local-key",
+      compat: {
+        thinkingFormat: format,
+        supportsReasoningEffort: false,
+        [field]: {
+          enabled: { $var: "thinking.enabled", omitWhenOff: format === "baseten" },
+          mode: "base",
+          fixed: true,
+        },
+      },
+      models: [
+        {
+          id: "toggle",
+          reasoning: true,
+          thinkingLevelMap: { minimal: null, low: null },
+          compat: { [field]: { mode: "custom", fixed: null } },
+        },
+      ],
+    };
+    await writeFile(join(dir, "models.json"), JSON.stringify({ providers: { local } }));
+    const runtime = await openProviders({ agentDir: dir, env: {} });
+    const bodies = captureCompletions(t);
+    const session = await openSession(
+      join(dir, "test.sqlite"),
+      dir,
+      runtime.models,
+      { provider: "local", modelId: "toggle" },
+      (model) => runtime.authorize(model),
+    );
+    try {
+      assert.deepEqual((await session.settings()).levels, ["off", "medium"]);
+      const invalid = await session.thinking("high");
+      assert.equal("unsupported" in invalid && invalid.unsupported, "high");
+      for (const level of ["medium", "off"] as const) {
+        await session.thinking(level);
+        assert.equal(await session.send(level), "ok");
+        const body = bodies.at(-1);
+        assert.deepEqual(body?.[wire], {
+          mode: "custom",
+          fixed: null,
+          ...(level === "off" && format === "baseten" ? {} : { enabled: level === "medium" }),
+        });
+        assert.equal(body?.reasoning_effort, undefined);
+        assert.equal(
+          body?.[format === "baseten" ? "chat_template_kwargs" : "chat_template_args"],
+          undefined,
+        );
+      }
+    } finally {
+      await session.close();
+    }
+  });
+}
+
+test("template model switches offer only controls that Pi can send", async (t) => {
+  const dir = await workspace(t);
+  const model = (id: string, value: unknown, maxTokens = 8192) => ({
+    id,
+    reasoning: true,
+    maxTokens,
+    compat: { chatTemplateKwargs: { value } },
+  });
+  const local = {
+    baseUrl: "http://127.0.0.1:19991/v1",
+    api: "openai-completions",
+    apiKey: "local-key",
+    compat: { thinkingFormat: "chat-template" },
+    models: [
+      model("fixed", true),
+      model("tiny", { $var: "thinking.budget" }, 1024),
+      model("budget", { $var: "thinking.budget" }, 2048),
+      { ...model("effort", { $var: "thinking.effort" }), thinkingLevelMap: { high: "strong" } },
+    ],
+  };
+  await writeFile(join(dir, "models.json"), JSON.stringify({ providers: { local } }));
+  const runtime = await openProviders({ agentDir: dir, env: {} });
+  const bodies = captureCompletions(t);
+  const session = await openSession(
+    join(dir, "test.sqlite"),
+    dir,
+    runtime.models,
+    { provider: "local", modelId: "fixed" },
+    (candidate) => runtime.authorize(candidate),
+  );
+  try {
+    assert.deepEqual((await session.settings()).levels, []);
+    assert.equal(await session.send("fixed"), "ok");
+    assert.deepEqual(bodies.at(-1)?.chat_template_kwargs, { value: true });
+    assert.deepEqual((await session.setModel({ provider: "local", modelId: "tiny" })).levels, []);
+    for (const modelId of ["budget", "effort"]) {
+      const selected = await session.setModel({ provider: "local", modelId });
+      assert.equal(selected.thinkingLevel, "low");
+      assert.ok(selected.levels.includes("high"));
+      await session.thinking("high");
+      assert.equal(await session.send(modelId), "ok");
+      assert.deepEqual(bodies.at(-1)?.chat_template_kwargs, {
+        value: modelId === "budget" ? 1024 : "strong",
+      });
+    }
+  } finally {
+    await session.close();
+  }
+});
+
+test("reject invalid template maps before merging even if the model replaces a bad value", async (t) => {
+  const dir = await workspace(t);
+  for (const invalid of [
+    null,
+    [],
+    { value: { $var: "unknown" } },
+    { value: { $var: "thinking.enabled", omitWhenOff: "no" } },
+    { ["__proto__"]: { $var: "thinking.enabled" } },
+  ]) {
+    const local = {
+      baseUrl: "http://127.0.0.1:19991/v1",
+      api: "openai-completions",
+      apiKey: "local-key",
+      compat: { chatTemplateKwargs: invalid },
+      models: [{ id: "model", compat: { chatTemplateKwargs: { value: true } } }],
+    };
+    await writeFile(join(dir, "models.json"), JSON.stringify({ providers: { local } }));
+    await assert.rejects(
+      openProviders({ agentDir: dir, env: {} }),
+      /chatTemplateKwargs is invalid/,
+    );
+  }
+});
+
 test("thinking choices only advertise levels the selected adapter serializes", async (t) => {
   const dir = await workspace(t);
   await writeFile(
@@ -1287,22 +1444,7 @@ test("thinking choices only advertise levels the selected adapter serializes", a
       },
     }),
   );
-  const bodies: Record<string, unknown>[] = [];
-  stubFetch(t, async (_url, init) => {
-    bodies.push(JSON.parse(String(init?.body)));
-    const base = {
-      id: "chatcmpl-think",
-      object: "chat.completion.chunk",
-      created: Math.floor(Date.now() / 1000),
-      model: "stringy",
-    };
-    return new Response(
-      `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] })}\n\n` +
-        `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n` +
-        "data: [DONE]\n\n",
-      { status: 200, headers: { "content-type": "text/event-stream" } },
-    );
-  });
+  const bodies = captureCompletions(t);
   const runtime = await openProviders({ agentDir: dir, env: {} });
   const limited = await openSession(
     join(dir, "limited.sqlite"),

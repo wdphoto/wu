@@ -1,4 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { MIN_ANSWER_TOKENS } from "@earendil-works/pi-ai/api/simple-options";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 
 /** Levels the selected adapter actually knows how to serialize. Pi's metadata
@@ -53,28 +54,34 @@ export function supportedThinkingLevels(model: Model<Api>) {
             : "openai";
   const format =
     compat.thinkingFormat === "ant-ling" ? "deepseek" : (compat.thinkingFormat ?? detectedFormat);
+  const budgetFits = Number.isFinite(model.maxTokens) && model.maxTokens > MIN_ANSWER_TOKENS;
   const hasBudget =
-    (compat.supportsThinkingTokenBudget === true ||
-      compat.thinkingTokenBudgetField !== undefined) &&
-    Number.isFinite(model.maxTokens) &&
-    model.maxTokens > 1024;
-  if (format === "string-thinking" || format === "openrouter") return levels;
-  if (format === "chat-template") {
-    const kwargs = (compat as { chatTemplateKwargs?: Record<string, unknown> }).chatTemplateKwargs;
-    return (kwargs && Object.keys(kwargs).length) || hasBudget ? levels : [];
-  }
-  if (format === "baseten") return supportsReasoningEffort || hasBudget ? levels : [];
-  if (format === "qwen-chat-template") {
-    if (hasBudget) return levels;
+    budgetFits &&
+    (compat.supportsThinkingTokenBudget === true || compat.thinkingTokenBudgetField !== undefined);
+  if (hasBudget || format === "string-thinking" || format === "openrouter") return levels;
+  function toggleLevels() {
+    // A boolean control can only distinguish off from the first permitted on level.
     const off = levels.find((level) => level === "off");
     const on = levels.find((level) => level !== "off");
     return [...(off ? [off] : []), ...(on ? [on] : [])];
   }
-  if (format === "zai" || format === "qwen" || format === "deepseek" || format === "together") {
-    if (supportsReasoningEffort || hasBudget) return levels;
-    const off = levels.find((level) => level === "off");
-    const on = levels.find((level) => level !== "off");
-    return [...(off ? [off] : []), ...(on ? [on] : [])];
+  if (format === "chat-template" || format === "baseten") {
+    if (format === "baseten" && supportsReasoningEffort) return levels;
+    // A template budget is independent of the optional top-level budget field.
+    // Pi clamps the actual token count per request, not the configured levels.
+    const template = format === "baseten" ? compat.chatTemplateArgs : compat.chatTemplateKwargs;
+    let toggle = false;
+    for (const value of Object.values(template ?? {})) {
+      if (value === null || typeof value !== "object") continue;
+      if (value.$var === "thinking.effort" || (value.$var === "thinking.budget" && budgetFits))
+        return levels;
+      if (value.$var === "thinking.enabled") toggle = true;
+    }
+    return toggle ? toggleLevels() : [];
   }
-  return supportsReasoningEffort || hasBudget ? levels : [];
+  if (format === "qwen-chat-template") return toggleLevels();
+  if (supportsReasoningEffort) return levels;
+  if (format === "zai" || format === "qwen" || format === "deepseek" || format === "together")
+    return toggleLevels();
+  return [];
 }
