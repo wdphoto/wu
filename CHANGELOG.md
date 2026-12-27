@@ -4,31 +4,18 @@ All notable changes to Wu are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Study-only releases are marked separately and do not change Wu’s behavior.
-Versions 0.0.41 through 0.0.43 below are development snapshots, not published releases.
+Versions 0.0.41 through 0.0.47 were development snapshots, not published releases.
 
 ## [Unreleased]
+
+## [0.0.48] - 2026-12-26
+
+This is the first public release since [0.0.40]. It also includes the changes recorded under [0.0.41], [0.0.42] and [0.0.43], including codemode, MCP, native review, conversation history tools and prompt steering.
 
 ### Added
 
 - Change models mid-turn with `/model` or the picker. The next request can use the new model without waiting for the whole queue. `/model cancel` restores a pending selection.
 - During a turn, `/reload` waits for work to finish. `/reload cancel` cancels the reload without stopping the turn.
-
-### Changed
-
-- Compaction summaries start folded. Click `Context compacted` or use Ctrl+R and Enter to read the full Markdown summary inline.
-- `wu -r` and `/resume` replace the numbered list with a keyboard picker grouped by day. Filter by session ID or the opening and latest request previews. `wu -c` still follows the latest request.
-- OpenAI quota countdowns round to the nearest hour from 3 hours and the nearest day from 24 hours. `/usage` keeps the reset date and time.
-- Native reviews may use up to 24 tool rounds instead of six. They can finish earlier and stop as incomplete if they reach the ceiling without a report.
-- Updated the pinned Pi libraries to 1.12.0. Durable no longer caps compaction summaries at 80% of the token reserve. Codemode scripts can read up to 1 MiB of Bash output without changing the shorter preview sent directly to the model.
-- Catalog changes can make a saved model unavailable without rewriting its pin. Radius no longer restores legacy catalogs embedded in credentials; Wu preserves the last eligible catalog after a failed refresh.
-
-- Thinking-level changes (`/thinking`, Option+L, Shift+Tab) are accepted while a turn is active and apply on the next root model request prepared after the commit, with a `next turn` status note.
-- Model picker filtering is ranked fuzzy search built on Pi's public `fuzzyFilter`: provider/lab names, model IDs, short aliases, display names and labels match by subsequence and multi-token queries; exact normalized values rank first and model rank breaks near ties.
-- The terminal footer shows checkout and compact model identity, active tool, smoothed live `t/s` or a static `~` average that fades to 15% strength in all themes, context used/capacity and an optional trailing percentage, then whole-second turn time, prompt position and plan quota. Notices stay visible beside alerts or temporarily replace the stats. OpenCode Go quota stays on one row, falling back to the busiest complete window or omitting quota; `/usage` keeps the dated breakdown.
-- Provider-scoped model lists (Option+M and the model list opened from Option+P) show model IDs without repeating the provider prefix; Ctrl+L keeps provider-qualified IDs.
-
-### Added
-
 - Review rows retain a short timeline and a name shared with the viewer, including the originating seat when known. In Rex, reopen the same live or recorded reviewer from Details, inspect individual results and reveal raw JSON on demand.
 - On macOS, `wu mcp add safari --safari` configures Safari’s built-in MCP server over local stdio. It uses the normal MCP permissions and defaults to codemode exposure.
 - Native reviewers can list and load eligible shared Wu skills by name and locate eligible project instruction files, without inheriting the parent conversation or getting general home-directory access.
@@ -38,6 +25,19 @@ Versions 0.0.41 through 0.0.43 below are development snapshots, not published re
 - In interactive Wu inside Rex, newly created `/review` and model `review` tasks open a read-only viewer split below the current Wu block in the same tab without taking focus or the session writer lock. The viewer reads committed session records from a private temporary file copy (no source-side SQLite open, writer lock, migrations, created sidecars or source writes), streams scope, model and thinking level, thinking, text, confined tool calls/results, retained error reasons, findings and terminal status, updates committed output once with a replaceable live region, catches up beyond Durable's watch window, reconciles terminal output, and reports owner loss without changing the task. Recovered/replayed old rounds open nothing automatically; findings saved on restart settlement remain complete; closing the block does not stop the review, and launch failures show a bounded sanitized TUI notice. Print, read-only, inspect-only and non-Rex sessions skip it.
 - Model picker shortcuts: Option+P lists configured providers then their models, Option+M lists models of the current provider only, and Option+L opens the full thinking-level list with unsupported levels marked; Ctrl+L keeps the combined list of every configured model in the saved model scope and Shift+Tab still cycles supported levels. Picker lists hide models whose credentials are not configured, while a current pin stays visible even when unavailable, unconfigured or outside the saved scope (without adding other out-of-scope choices or provider counts), and exact `/model provider/modelId` remains an escape hatch.
 - Selecting a new model defaults thinking to `low` when the model supports it; otherwise a supported level is kept or the model default applies with a note.
+
+### Changed
+
+- Compaction summaries start folded. Click `Context compacted` or use Ctrl+R and Enter to read the full Markdown summary inline.
+- `wu -r` and `/resume` replace the numbered list with a keyboard picker grouped by day. Filter by session ID or the opening and latest request previews. `wu -c` still follows the latest request.
+- OpenAI quota countdowns round to the nearest hour from 3 hours and the nearest day from 24 hours. `/usage` keeps the reset date and time.
+- Native reviews may use up to 24 tool rounds instead of six. They can finish earlier and stop as incomplete if they reach the ceiling without a report.
+- Updated the pinned Pi libraries to 1.12.0. Durable no longer caps compaction summaries at 80% of the token reserve. Codemode scripts can read up to 1 MiB of Bash output without changing the shorter preview sent directly to the model.
+- Catalog changes can make a saved model unavailable without rewriting its pin. Radius no longer restores legacy catalogs embedded in credentials; Wu preserves the last eligible catalog after a failed refresh.
+- Thinking-level changes (`/thinking`, Option+L, Shift+Tab) are accepted while a turn is active and apply on the next root model request prepared after the commit, with a `next turn` status note.
+- Model picker filtering is ranked fuzzy search built on Pi's public `fuzzyFilter`: provider/lab names, model IDs, short aliases, display names and labels match by subsequence and multi-token queries; exact normalized values rank first and model rank breaks near ties.
+- The terminal footer shows checkout and compact model identity, active tool, smoothed live `t/s` or a static `~` average that fades to 15% strength in all themes, context used/capacity and an optional trailing percentage, then whole-second turn time, prompt position and plan quota. Notices stay visible beside alerts or temporarily replace the stats. OpenCode Go quota stays on one row, falling back to the busiest complete window or omitting quota; `/usage` keeps the dated breakdown.
+- Provider-scoped model lists (Option+M and the model list opened from Option+P) show model IDs without repeating the provider prefix; Ctrl+L keeps provider-qualified IDs.
 
 ### Fixed
 
@@ -400,7 +400,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/299317a275f60e2f8d2f0b9b22cca81e9149139b...stage
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.48...stage
+[0.0.48]: https://github.com/wdphoto/wu/compare/v0.0.40...v0.0.48
 [0.0.43]: https://github.com/wdphoto/wu/compare/1b91225f3a9b58eef1f47567ac7fe057f1619d60...299317a275f60e2f8d2f0b9b22cca81e9149139b
 [0.0.42]: https://github.com/wdphoto/wu/compare/444e09d10cdc181327615c934f33a01d294adcbb...1b91225f3a9b58eef1f47567ac7fe057f1619d60
 [0.0.41]: https://github.com/wdphoto/wu/compare/v0.0.40...444e09d10cdc181327615c934f33a01d294adcbb
