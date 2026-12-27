@@ -1,0 +1,76 @@
+# Terminal and print views
+
+[Contract index](../SPEC.md) · [Architecture](README.md)
+
+Interactive and print mode use the same session rules. Switching views changes
+neither permissions nor recovery. A streamed answer appears once in history.
+Failed, interrupted and incomplete turns are distinct from success. Print mode
+writes answers and review findings to stdout, diagnostics to stderr, and exits
+nonzero for incomplete output.
+
+For example, `wu -p '/review Check the rounding rule'` runs an explicit
+[review](review.md). Other interactive commands aren’t print commands.
+See [commands and shortcuts](../docs/quickstart.md#commands-and-shortcuts).
+
+## Transcript
+
+Prompts use a `>` gutter with aligned continuation lines. Assistant quotes
+use a different rail. Live calls show their number when known and elapsed
+time since observation began. Wu doesn’t invent earlier timing.
+
+Ctrl+R inspects summaries, groups, calls and page controls. Up and Down move,
+Enter activates and Esc returns to the untouched draft. Clicks also toggle
+summaries and tool rows or advance pages.
+
+- Expand a group of successful reads or shell calls to see numbered calls
+  before output. Each call owns its expansion and page. Paging confirms the
+  selection without jumping to the call or breaking its group.
+- Wrap long single-line shell commands before status and page hints. Expand
+  tabs for display only.
+- Repeated confirmed shell commands share a count across thinking and visible
+  exceptions. End the group at a prompt, assistant prose, a history gap or a
+  context or recovery marker. Don’t count results past an unsettled sibling.
+- Failures, edits, writes, uncertain outcomes and diagnostics stay visible.
+  Opening the count restores the original order around them. Hidden thinking
+  leaves no placeholder under a count. Ctrl+T reveals it in order.
+
+## Footer
+
+With room for three rows, show:
+
+1. Checkout, branch and compact model identity.
+2. Activity light, action, output rate and context used/capacity. Add a
+   trailing percentage if it fits.
+3. Observed active time in whole seconds, bracketed prompt position and quota.
+
+**Activity.** Show a provider wait only when Durable reports a deferred
+response, never on silence or low token speed. The terminal doesn’t start
+provider polls. Distinguish automatic waits from recovery needing user input.
+
+Show the running tool’s name in a steady color. It doesn’t signal safety.
+Only an unambiguous `read`, `edit` or `write` path may accompany the call.
+Keep context stats ahead of the path. Try the filename before dropping it.
+Never show shell commands, queries, review scopes or other arguments there.
+Lowercase display labels, not paths or identifiers.
+
+**Output rate.** Live `t/s` estimates recent observed output, not provider
+usage. Match the dim context stats and smooth changes every 250 ms. When
+output stops, immediately show the turn average prefixed by `~`. Count generation
+spans only, excluding tools, backoff and deferred waits. Keep the average
+until new output. Never reconstruct it from saved usage.
+
+Only the color fades, over 700 ms to 35% footer grey over the background.
+Reduced motion skips the transition. New output restores the dim style.
+The light runs independently. Terminal theme uses `COLORFGBG` or defaults to
+dark without asking for color replies on stdin.
+
+**Limited space.** Shorten or omit details. Lead recovery alerts with the
+action. An alert and acknowledgement share the bottom row if both fit.
+Otherwise the acknowledgement uses the stats area. With one row, keep the
+light, prioritize alerts and add only complete notices or quota readings.
+
+---
+
+**Source:** [tui](../src/tui.ts) · [screen](../src/screen.ts) · [print](../src/print.ts) · [transcript](../src/transcript.ts)
+
+**Tests:** [print](../tests/print.test.ts) · [folds](../tests/folds.test.ts) · [footer](../tests/footer.test.ts) · [timing](../tests/timing.test.ts) · [terminal](../tests/terminal.test.ts)

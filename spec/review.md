@@ -1,0 +1,76 @@
+# Review
+
+[Contract index](../SPEC.md) · [Architecture](README.md)
+
+`/review SCOPE` runs in an idle coding session. It accepts no prompts or
+manual compaction while active. The model can also call `review` during a
+turn and wait for the result. Both require `read`, confined project access
+and no unresolved interruption. Nested tools can’t start reviews.
+
+## What the reviewer sees
+
+Durable runs one child conversation in the same harness. It inherits model,
+thinking and guarded route, not the parent transcript. It gets reviewer
+instructions and the supplied scope. Wu identifies eligible project
+instruction files by launch-relative path without injecting their contents
+or user instructions.
+
+Scope is an assignment, not a file allowlist. Wu supplies no automatic diff,
+authorship guess or session snapshot. The reviewer checks callers, tests and
+contracts, looks for contrary evidence and explains impact and gaps. It
+reports findings, not approval.
+
+- Confined `read`, `find` and `grep` allow files up to 256 KiB for review
+  only. `read` accepts a one-based offset and positive line limit. Pages stop
+  at 2,000 lines or 50 KiB and give a continuation offset. Report oversized
+  lines and partial searches rather than silently skipping them.
+- The child can list and load validated, model-visible Wu skills by name.
+  This grants no access to referenced files or arbitrary home files. No shell,
+  edits, MCP, codemode or delegation.
+- `diff()` lists local changes at a Git root. `diff({path})` separates HEAD
+  to index from index to working text. Include eligible deletions, exact
+  renames and untracked additions. Identify an unborn HEAD explicitly.
+- Only fixed, sandboxed Apple Git commands supply status, index metadata and
+  blobs. Verify the root from the status process, filter both paths and read
+  working text through the confined reader. The model can’t choose revisions
+  or commands.
+- Conflicts, submodules, unsupported paths and inventory limits mean partial
+  coverage. Missing sandbox or tools, external worktree metadata and non-Git
+  directories mean comparison errors, never a clean diff.
+
+## Results and interruptions
+
+A review can use **up to 24 tool rounds**. This limits rounds, not individual
+calls, provider attempts or spending. The last batch can submit a report.
+At the limit, a missing report means incomplete review. Wu sends no extra
+request and doesn’t start another review.
+
+`review_report` must run alone. Only a successful committed result from the
+answered round counts. Arguments and earlier calls don’t.
+
+| Report field | Rule |
+| --- | --- |
+| Coverage | State what was checked and whether the review is complete |
+| Findings | Up to 16 defects or suggestions with explanations and optional locations or fixes |
+| Limitations | Up to 10, at least one if incomplete |
+| Size | Reject rather than truncate above 12 KiB or 240 rendered lines |
+
+Only a complete, valid report without findings earns “No issues found.”
+Keep freeform answers as unstructured text without verified coverage.
+An explicit print review exits nonzero if it can’t complete. A failed review
+tool alone doesn’t fail the parent turn.
+
+Esc stops live work or discards paused work. On continuation, use a committed
+report or legacy final text. Otherwise report “Review interrupted,” even for
+reviews still waiting in a committed batch. Recovery never starts them. The
+parent may make new calls in a later round.
+
+**Example:** `/review Check rounding in the ledger and its tests` gives the
+child that assignment, not the parent’s account of the fix. Inspect the
+[review timeline](review-viewer.md) to see what it actually read.
+
+---
+
+**Source:** [review](../src/review.ts) · [review-report](../src/review-report.ts) · [review-diff](../src/review-diff.ts)
+
+**Tests:** [review-agent](../tests/review-agent.test.ts) · [review-diff](../tests/review-diff.test.ts) · [review-surface](../tests/review-surface.test.ts) · [native-recovery](../tests/native-recovery.test.ts)

@@ -1,0 +1,60 @@
+# MCP servers
+
+[Contract index](../SPEC.md) · [Architecture](README.md)
+
+Wu uses `pi-mcp` for clients, stdio, Streamable HTTP, validation, naming,
+OAuth primitives and content conversion. Durable supplies the tool registry,
+codemode and tool search. Don’t import Pi’s private coding-agent runtime.
+
+**Hiding a tool doesn’t disable its server.** [Connection settings](mcp-setup.md)
+control startup. Tool exposure controls which callers can use a tool.
+
+## Tool exposure
+
+Register tools as `mcp__<server>__<tool>`.
+
+| Exposure | How the model reaches the tool |
+| --- | --- |
+| `codemode` (default) | Scripts only. No direct declaration or `tool_search` result. |
+| `deferred` | Discover through tool search. |
+| `direct` | Declared to the model. |
+| `hidden` | Unreachable. |
+
+An exact `toolExposure` entry wins, then the first matching `*` pattern,
+then the server default. An override can expose a tool on a server whose
+default is `hidden`. Direct and nested calls must pass Wu’s [tool name and
+checkout checks](tools.md#calls-and-permissions).
+
+At open, enabled servers with configured `codemode` exposure (including
+the default or an override) enable Codemode unless `autoEnableCodemode` is
+false. If a direct tool later turns out to have a schema the model API can’t
+declare, Wu registers it for scripts only. That fallback doesn’t turn on
+Codemode. If it’s off, add `codemode` to a replacement list or use
+`+codemode` when [modifying defaults](tools.md#selecting-tools). Don’t mix
+the two forms. Reload after changing the list.
+
+## Authentication and results
+
+If a server uses OpenAI provider auth, don’t contact it without a resolved
+bearer token. Let HTTP sessions expire rather than send a cached token for
+teardown.
+
+- **Direct calls** show converted text and images. Server errors are tool
+  errors. Above 20 KiB, Pi MCP previews the start and end of the text and
+  tries to save it privately. Durable may trim lines without saving a file.
+- **Scripts** receive full `content`, any `structuredContent` and `isError`,
+  but no top-level `_meta`. A valid server error resolves: check `isError`.
+  Execution failures and invalid Durable envelopes reject the call. Treat
+  structured content as arbitrary JSON. Wu doesn’t compile output schemas.
+- **Recovery** reuses committed results as stored, including legacy strings.
+  Durable can store full nested values and images. Never replay an uncertain
+  MCP call, even inside a script.
+
+MCP resource and template tools, project trust, extension-provided servers
+and interactive exposure editing are outside this contract.
+
+---
+
+**Source:** [mcp](../src/mcp.ts) · [mcp-connection](../src/mcp-connection.ts) · [mcp-tool](../src/mcp-tool.ts) · [mcp-oauth](../src/mcp-oauth.ts)
+
+**Tests:** [mcp](../tests/mcp.test.ts) · [mcp-lifecycle](../tests/mcp-lifecycle.test.ts) · [codemode](../tests/codemode.test.ts)

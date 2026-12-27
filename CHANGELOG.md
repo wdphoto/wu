@@ -8,6 +8,10 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ## [Unreleased]
 
+### Changed
+
+- The [quickstart](docs/quickstart.md) collects setup instructions, commands and shortcuts. The [contract index](SPEC.md) links to shorter guides on sessions, recovery, tools and other features.
+
 ### Fixed
 
 - The live token rate now matches the other footer stats. The average fades toward the theme background without flashing bright on resume.

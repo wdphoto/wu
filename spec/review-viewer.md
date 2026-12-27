@@ -1,0 +1,47 @@
+# Review timeline and Rex viewer
+
+[Contract index](../SPEC.md) · [Architecture](README.md)
+
+The [review task](review.md) belongs to the running session. Its transcript
+row and optional viewer are two views of that task. Neither starts another
+review.
+
+## Transcript
+
+One foldable row shows progress and outcome. Details include scope, findings
+and the last eight recorded tool requests with relative times, states and a
+count of earlier requests. Use Durable task ownership and child entries.
+Keep the row after resume. Never add the timeline or child transcript to
+parent context.
+
+## Rex split
+
+In interactive Rex sessions with `REX_BLOCK` and `REX_SERVER`, new reviews
+open a read-only split below the parent in the same tab without taking focus
+or disturbing other columns. Print and recovered or replayed rounds never
+auto-open a viewer. Launch failures produce a short sanitized notice without
+blocking review.
+
+- **Identity.** Use `review-`, the seat letter if known and three random
+  lowercase letters or digits. Keep the name on reopen. Don’t reuse names
+  from completed reviews. Append `-viewer` to the Rex label. Reveal a viewer
+  only by a known block ID for this parent, session and task, never by label.
+  Otherwise reopen a split from the linked row without resuming work.
+- **Isolation.** Read a private temporary copy. Never open the source in
+  SQLite, migrate it, take the writer lock or create source files. The viewer
+  needs no credentials, model requests or tool calls. Reject absent or
+  unrelated task IDs. On owner loss, report interruption or unavailability
+  without modifying the task.
+- **Display.** Stream scope, model, thinking, text, calls, results, retained
+  errors, findings and status, including available live partials. Expand tabs
+  and wrap to width. Fold tool output and hide raw JSON by default.
+- **Completion.** Reconcile the final transcript and release the copy. Keep
+  the interactive viewer open. Plain output exits. Closing the viewer doesn’t
+  stop review. Show a stopped review as stopped, but keep findings committed
+  before restart.
+
+---
+
+**Source:** [review-timeline](../src/review-timeline.ts) · [rex-watch](../src/rex-watch.ts) · [review-watch](../src/review-watch.ts)
+
+**Tests:** [review-watch](../tests/review-watch.test.ts) · [review-surface](../tests/review-surface.test.ts)
