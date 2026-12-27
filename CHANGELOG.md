@@ -8,6 +8,10 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ## [Unreleased]
 
+### Fixed
+
+- The live token rate now matches the other footer stats. The average fades toward the theme background without flashing bright on resume.
+
 ## [0.0.48] - 2026-12-26
 
 This is the first public release since [0.0.40]. It also includes the changes recorded under [0.0.41], [0.0.42] and [0.0.43], including codemode, MCP, native review, conversation history tools and prompt steering.

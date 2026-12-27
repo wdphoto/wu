@@ -51,11 +51,11 @@ agent loop, queue or session journal to reproduce a coding-agent feature.
   leading `~` in quieter ink. That average uses observed generation spans, not
   time spent running tools, in backoff, or in a deferred provider wait. Keep it
   until there is new observed output; never reconstruct a rate from saved usage.
-  The live reading starts at full foreground strength and smooths subsequent
+  The live reading uses the same dim style as context stats and smooths
   changes at 250 ms intervals. At rest the digits switch immediately to the
-  fixed average. Only its ink eases out over 700 ms to 15% of the foreground
+  fixed average. Only its ink eases out over 700 ms to 35% footer grey
   blended over the background; reduced motion goes straight there. New output
-  restores full strength immediately. Terminal theme estimates contrast from
+  restores the dim style immediately. Terminal theme estimates colors from
   `COLORFGBG` (dark by default) without requesting color replies on stdin.
   The light keeps its own cadence. A running tool shows its actual name in
   steady operation ink (not an authority or safety indicator); only read,

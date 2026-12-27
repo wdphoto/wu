@@ -113,7 +113,7 @@ test("streaming shows the current speed and completion keeps a marked average", 
       tty.write("stream\r");
       await expect("Streaming.");
       await expect("Finished.");
-      await expect("\x1b[38;2;52;52;52m");
+      await expect("\x1b[38;2;81;86;104m");
       // The PTY must receive actual color frames, not just the final number.
       const frames = [
         ...data.slice(data.lastIndexOf("Finished.")).matchAll(/38;2;(\d+;\d+;\d+)m *~(\d+)t\/s/g),

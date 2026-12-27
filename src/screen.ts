@@ -965,8 +965,11 @@ export class Footer {
     const rateText = liveRate ? `${this.displayedRate}t/s` : average ? `~${average}t/s` : "";
     // Reserve the sign's cell across live/held transitions. The trailing
     // percentage is the first piece to drop.
-    const opacity = liveRate ? 1 : 0.15 + 0.85 * (fade / RATE_FADE_MS) ** 2;
-    const paintSpeed = (text: string) => paintRate(text, opacity, this.theme);
+    const opacity = 0.35 + 0.65 * (fade / RATE_FADE_MS) ** 2;
+    const paintSpeed =
+      liveRate || fade === RATE_FADE_MS
+        ? dim
+        : (text: string) => paintRate(text, opacity, this.theme);
     const slimRate = rateText ? paintSpeed(rateText) : "";
     // The single row shares its remaining cells with quota. Let footerRow
     // supply the leading space instead of budgeting it as required content.

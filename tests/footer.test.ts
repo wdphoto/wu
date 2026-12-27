@@ -477,7 +477,7 @@ test("footer orders rate, counts and optional percentage, then fades only the av
   assert.match(render(70, 2600), /94t\/s · 116\.8k\/272k · 43%$/);
   assert.match(render(31, 2600), /94t\/s · 116\.8k\/272k$/);
   const active = line(70, 2600);
-  assert.ok(active.includes("\x1b[38;2;232;231;231m  94t/s"));
+  assert.ok(active.includes("\x1b[2m  94t/s"));
   f.meter.observe(undefined, 0, 2650);
   f.phase = "tool";
   f.tool = { name: "bash" };
@@ -486,7 +486,7 @@ test("footer orders rate, counts and optional percentage, then fades only the av
   const fading = line(70, 2775);
   const faded = line(70, 3350);
   assert.notEqual(fading, faded);
-  assert.match(faded, /38;2;53;51;50m\s*~96t\/s/);
+  assert.match(faded, /38;2;74;73;72m\s*~96t\/s/);
   assert.equal(
     stripVTControlCharacters(active).indexOf("116.8k"),
     stripVTControlCharacters(faded).indexOf("116.8k"),
@@ -621,35 +621,35 @@ test("rate display samples at 250 ms without smoothing the light or held average
   f.meter.observe(undefined, 0, 1500);
   assert.match(row(1500), /~182t\/s$/);
   f.meter.observe("two", 40, 1550);
-  assert.match(row(1550), / 10t\/s$/);
+  assert.ok(f.render(60, false, 1550)[0]?.includes("\x1b[2m  10t/s"));
 });
 
-test("terminal rate fades over 700 ms to a static 15% blend, with instant reduced motion", () => {
+test("terminal rate fades over 700 ms to a static 35% blend, with instant reduced motion", () => {
   const f = new Footer();
   const row = (now: number) => f.render(80, false, now)[0] ?? "";
   f.meter.observe("one", 400, 0, true);
-  assert.match(row(0), /100t\/s/);
+  assert.ok(row(0).includes("\x1b[2m 100t/s"));
   f.meter.observe(undefined, 0, 100);
-  assert.match(row(100), /~100t\/s/);
-  assert.match(row(450), /38;2;(?:96;96;96|154;154;154)m\s*~100t\/s/);
+  assert.ok(row(100).includes("\x1b[2m~100t/s"));
+  assert.match(row(450), /38;2;(?:97;103;122|167;171;183)m\s*~100t\/s/);
   assert.equal(f.nextDelay(799), 1);
-  assert.match(row(800), /38;2;(?:52;52;52|199;199;199)m\s*~100t\/s/);
+  assert.match(row(800), /38;2;(?:81;86;104|191;194;204)m\s*~100t\/s/);
   assert.equal(row(800), row(2000));
   assert.equal(f.nextDelay(2000), undefined);
   f.still = true;
   f.meter.observe("new", 40, 2100, true);
-  assert.match(row(2100), / 10t\/s/);
+  assert.ok(row(2100).includes("\x1b[2m  10t/s"));
   f.meter.observe(undefined, 0, 2150);
-  assert.match(row(2150), /38;2;(?:52;52;52|199;199;199)m\s*~10t\/s/);
+  assert.match(row(2150), /38;2;(?:81;86;104|191;194;204)m\s*~10t\/s/);
   assert.equal(f.nextDelay(2150), undefined);
 });
 
-test("terminal fallback estimates opposite foregrounds without querying stdin", () => {
+test("terminal fallback estimates day and night footer colors without querying stdin", () => {
   for (const hint of ["0;15", "0;xpm;7", "0;9"])
-    assert.match(paintRate("~1t/s", 0.15, "terminal", hint), /38;2;199;199;199m/);
+    assert.match(paintRate("~1t/s", 0.35, "terminal", hint), /38;2;191;194;204m/);
   for (const hint of ["15;0", "7;8", "", "invalid"])
-    assert.match(paintRate("~1t/s", 0.15, "terminal", hint), /38;2;52;52;52m/);
-  assert.match(paintRate("~1t/s", 0.15, "light"), /38;2;218;206;146m/);
+    assert.match(paintRate("~1t/s", 0.35, "terminal", hint), /38;2;81;86;104m/);
+  assert.match(paintRate("~1t/s", 0.35, "light"), /38;2;192;182;132m/);
 });
 
 test("a fresh window bypasses smoothing even without an idle frame", () => {

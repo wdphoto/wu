@@ -128,17 +128,15 @@ export function paintRate(
   colorFgBg = process.env.COLORFGBG,
 ) {
   if (name !== "terminal") {
-    const { ink, paper } = palettes[name];
-    return blendInk(text, ink, paper, opacity);
+    const { muted, paper } = palettes[name];
+    return blendInk(text, muted, paper, opacity);
   }
-  if (opacity >= 1) return "\x1b[39m" + text + "\x1b[0m";
   const background = colorFgBg?.split(";").at(-1)?.trim() ?? "";
   const light = /^(?:0?[79]|1[0-5])$/.test(background);
-  const darkInk = "20;20;20";
-  const lightInk = "230;230;230";
+  // ANSI dim has no fixed RGB value. Approximate the day and night footer palettes.
   return light
-    ? blendInk(text, darkInk, lightInk, opacity)
-    : blendInk(text, lightInk, darkInk, opacity);
+    ? blendInk(text, "96;102;123", "242;243;247", opacity)
+    : blendInk(text, "147;154;178", "45;49;64", opacity);
 }
 
 /** Paint transient status output in the accent ink, blended toward paper for
