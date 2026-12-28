@@ -1,13 +1,9 @@
 /** MCP server policy, tool exposure and session controls. */
-import {
-  createMcpToolName,
-  isMcpInputSchemaDeclarable,
-  mcpNamespace,
-  mcpServerSummary,
-} from "@earendil-works/pi-mcp";
+import { createMcpToolName, mcpNamespace, mcpServerSummary } from "@earendil-works/pi-mcp";
 import type { OAuthChallenge } from "@earendil-works/pi-mcp/oauth";
 import type { ToolNamespace, ToolRegistration } from "@earendil-works/pi-durable";
 import {
+  effectiveMcpExposure,
   getMcpToolExposure,
   loadMcpConfig,
   type LoadedMcpConfig,
@@ -231,10 +227,8 @@ export class McpManager {
       if (indirect) declared.push(namespace);
       if (connection?.state !== "connected") continue;
       for (const tool of connection.tools) {
-        let exposure = getMcpToolExposure(entry.config, tool.name);
+        const exposure = effectiveMcpExposure(entry.config, tool);
         if (exposure === "hidden") continue;
-        if (exposure === "direct" && !isMcpInputSchemaDeclarable(tool.inputSchema))
-          exposure = "codemode";
         const owner = `${entry.name}\0${tool.name}`;
         const name = createMcpToolName(entry.name, tool.name, (candidate) => {
           const existing = this.toolOwners.get(candidate);

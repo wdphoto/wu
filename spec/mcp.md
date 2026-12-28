@@ -33,6 +33,13 @@ Codemode. If it’s off, add `codemode` to a replacement list or use
 `+codemode` when [modifying defaults](tools.md#selecting-tools). Don’t mix
 the two forms. Reload after changing the list.
 
+Wu rechecks the caller against the current tool list before sending a call,
+including after a reconnect or an authentication wait and on retries. If a
+refresh makes a tool script-only, a pending direct call cannot start. This
+doesn’t undo a request already sent. If the tool list keeps changing during
+a stateless header retry, Wu stops waiting at the server’s request timeout
+without resending the call or cancelling the shared refresh.
+
 ## Authentication and results
 
 If a server uses OpenAI provider auth, don’t contact it without a resolved

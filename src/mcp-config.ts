@@ -15,7 +15,9 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  isMcpInputSchemaDeclarable,
   isMcpServerOverride,
+  type Tool as McpTool,
   mcpNamespace,
   validateMcpServerConfig as validateSharedMcpServerConfig,
   type McpHttpServerConfig as SharedHttpConfig,
@@ -94,6 +96,14 @@ export function getMcpToolExposure(config: McpServerConfig, toolName: string): M
     if (pattern.includes("*") && toolPattern(pattern).test(toolName)) return exposure;
   }
   return config.exposure ?? "codemode";
+}
+
+// Registration and dispatch must agree even when a refresh keeps the same tool name.
+export function effectiveMcpExposure(config: McpServerConfig, tool: McpTool): McpExposure {
+  const exposure = getMcpToolExposure(config, tool.name);
+  return exposure === "direct" && !isMcpInputSchemaDeclarable(tool.inputSchema)
+    ? "codemode"
+    : exposure;
 }
 
 function resolveExposureAlias(value: unknown): unknown {

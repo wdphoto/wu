@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-mcp";
 import { isJsonValue, type JsonValue } from "@earendil-works/chord/json";
 import type { ToolNamespace, ToolRegistration } from "@earendil-works/pi-durable";
-import { getMcpToolExposure, type McpServerEntry } from "./mcp-config.js";
+import type { McpServerEntry } from "./mcp-config.js";
 import type { McpManager } from "./mcp.js";
 
 const OUTPUT_FILE_MODE = 0o600;
@@ -51,12 +51,15 @@ export function createToolRegistration(
         throw Error(`MCP server "${server}" is disabled.`);
       const live = manager.connection(server);
       if (!live) throw Error(`MCP server "${server}" is not connected.`);
-      if (getMcpToolExposure(current.config, tool.name) === "hidden")
-        throw Error(`MCP tool "${label}" is hidden.`);
-      const result = await live.callTool(tool.name, (args ?? {}) as Record<string, unknown>, {
-        ...(context.abortSignal ? { signal: context.abortSignal } : {}),
-        timeoutMs: live.timeoutMs,
-      });
+      const result = await live.callTool(
+        tool.name,
+        (args ?? {}) as Record<string, unknown>,
+        {
+          ...(context.abortSignal ? { signal: context.abortSignal } : {}),
+          timeoutMs: live.timeoutMs,
+        },
+        api.caller,
+      );
       // Durable journals the script value separately from the bounded model preview.
       const { _meta: _ignored, ...structuredOutput } = result;
       if (!isJsonValue(structuredOutput)) throw Error(`Invalid JSON result from MCP tool ${label}`);

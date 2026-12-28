@@ -1,11 +1,19 @@
 /** Owns the MCP client from setup through discovery, subscription and shutdown. */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import {
+  awaitWithContext,
+  BACKGROUND_CONTEXT,
+  withAbortSignal,
+  withCancel,
+} from "@earendil-works/chord/context";
 import manifest from "../package.json" with { type: "json" };
 import {
   type AuthProvider,
   type CallToolResult,
+  isJsonRpcRequest,
   McpAuthRequiredError,
   McpClient,
   McpHttpError,
@@ -25,6 +33,7 @@ import {
   type OAuthChallenge,
 } from "@earendil-works/pi-mcp/oauth";
 import {
+  effectiveMcpExposure,
   expandMcpHome,
   type McpServerConfig,
   type McpServerEntry,
@@ -65,6 +74,8 @@ export function authProviderName(config: McpServerConfig) {
   return "url" in config ? config.auth?.provider : undefined;
 }
 
+class ProviderSignInRequired extends Error {}
+
 function signInRequiredMessage(entry: McpServerEntry): string {
   const provider = authProviderName(entry.config);
   const shellName = entry.name.startsWith("-") ? `-- ${entry.name}` : entry.name;
@@ -75,6 +86,94 @@ function signInRequiredMessage(entry: McpServerEntry): string {
   }.`;
 }
 
+// Pi can send several requests for one call. Carry its check across awaits without
+// sharing a mutable caller between concurrent model and script requests.
+const dispatch = new AsyncLocalStorage<(() => void) | undefined>();
+
+function guardedTransport(transport: McpTransport): McpTransport {
+  return {
+    start: () => transport.start(),
+    close: () => transport.close(),
+    onMessage: (fn) => transport.onMessage(fn),
+    onError: (fn) => transport.onError(fn),
+    onClose: (fn) => transport.onClose(fn),
+    sendsHeaders: transport.sendsHeaders,
+    setProtocolVersion: (version) => transport.setProtocolVersion?.(version),
+    async send(message, options) {
+      if (!isJsonRpcRequest(message) || message.method !== "tools/call")
+        return dispatch.run(undefined, () => transport.send(message, options));
+      const check = dispatch.getStore();
+      if (!check) throw Error("Missing MCP tool caller.");
+      check();
+      return transport.send(message, options);
+    },
+  };
+}
+
+// Pi's stateless header retry relists through this public method before resending.
+// That list is as authoritative as one requested by a list_changed notification.
+class CatalogClient extends McpClient {
+  onList?: (tools: McpTool[]) => void;
+
+  private listing = Promise.resolve();
+  private refreshQueued = false;
+  private latestRefresh?: Promise<McpTool[]>;
+
+  // Serialize Pi's header updates together with our catalog. Register a
+  // notification immediately, but coalesce changes until its read starts.
+  private readTools(options: McpRequestOptions = {}) {
+    const next = this.listing.then(async () => {
+      if (this.latestRefresh === next) this.refreshQueued = false;
+      options.signal?.throwIfAborted();
+      const tools = await super.listTools(options);
+      this.onList?.(tools);
+      return tools;
+    });
+    this.listing = next.then(
+      () => {},
+      () => {},
+    );
+    return next;
+  }
+
+  async refresh() {
+    if (this.refreshQueued) return;
+    this.refreshQueued = true;
+    const next = this.readTools();
+    this.latestRefresh = next;
+    try {
+      await next;
+    } finally {
+      if (this.latestRefresh === next) this.latestRefresh = undefined;
+    }
+  }
+
+  override async listTools(options: McpRequestOptions = {}) {
+    if (!this.onList) return super.listTools(options); // initial discovery
+    // Pi times each request, not the wait between a mismatch and its retry.
+    // Bound that wait even under continuous notifications. Cancel this caller's
+    // own read and waits, never a shared refresh.
+    const timeout = this.options.requestTimeoutMs ?? DEFAULT_TIMEOUT_SECONDS * 1000;
+    const { context, cancel } = withCancel(
+      options.signal ? withAbortSignal(options.signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT,
+    );
+    const deadline = performance.now() + timeout;
+    const timer = setTimeout(() => cancel(new McpTimeoutError(timeout)), timeout);
+    try {
+      let read = this.readTools({ ...options, signal: context.abortSignal });
+      for (;;) {
+        const tools = await awaitWithContext(read, context);
+        // Publishing the list can cross the deadline before the timer runs.
+        if (performance.now() >= deadline) throw new McpTimeoutError(timeout);
+        if (!this.latestRefresh) return tools;
+        read = this.latestRefresh;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export function createDefaultMcpTransport(
   entry: McpServerEntry,
   cwd: string,
@@ -83,21 +182,25 @@ export function createDefaultMcpTransport(
   const { config, name } = entry;
   if ("url" in config) {
     const fetch = globalThis.fetch;
+    const onUnauthorized = authProvider?.onUnauthorized?.bind(authProvider);
     return new StreamableHttpTransport({
       url: config.url,
       headers: resolveMcpHeaders(config.headers, name),
-      ...(authProvider ? { authProvider } : {}),
-      ...(authProviderName(config) === "openai"
-        ? {
-            fetch: (input, init) =>
-              // Pi skips its auth callback for session teardown. Let the
-              // server expire that session rather than send a cached bearer
-              // or start a token refresh during shutdown.
-              init?.method === "DELETE"
-                ? Promise.resolve(new Response(null, { status: 204 }))
-                : fetch(input, init),
-          }
-        : {}),
+      // Token recovery is shared by callers. Only the eventual MCP retry
+      // belongs to this tool; never apply its permission check to OAuth.
+      authProvider: authProvider && {
+        token: () => authProvider.token(),
+        onUnauthorized:
+          onUnauthorized && ((context) => dispatch.exit(() => onUnauthorized(context))),
+      },
+      fetch: (input, init) => {
+        // HTTP auth can wait or retry after transport.send has already started.
+        if (init?.method === "POST") dispatch.getStore()?.();
+        // Pi skips its auth callback for teardown. Never send a cached OpenAI bearer.
+        if (init?.method === "DELETE" && authProviderName(config) === "openai")
+          return Promise.resolve(new Response(null, { status: 204 }));
+        return fetch(input, init);
+      },
     });
   }
   return new StdioTransport({
@@ -168,11 +271,11 @@ export class McpServerConnection {
             provider === "openai" &&
             (typeof bearer !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(bearer))
           )
-            throw Error(signInRequiredMessage(this.entry));
+            throw new ProviderSignInRequired(signInRequiredMessage(this.entry));
           return bearer;
         },
         onUnauthorized: async () => {
-          throw new Error(signInRequiredMessage(this.entry));
+          throw new ProviderSignInRequired(signInRequiredMessage(this.entry));
         },
       };
     }
@@ -209,9 +312,7 @@ export class McpServerConnection {
     return (
       error instanceof McpOAuthAuthorizationRequiredError ||
       (this.authProvider !== undefined && error instanceof McpAuthRequiredError) ||
-      (this.providerName !== undefined &&
-        error instanceof Error &&
-        error.message.includes("requires sign-in"))
+      error instanceof ProviderSignInRequired
     );
   }
 
@@ -252,7 +353,7 @@ export class McpServerConnection {
     protocol: McpProtocolMode,
     connectTimeoutMs?: number,
   ): Promise<McpClient> {
-    const client = new McpClient({
+    const client = new CatalogClient({
       name: "wu",
       version: manifest.version,
       protocol,
@@ -271,23 +372,14 @@ export class McpServerConnection {
     let transport: McpTransport | undefined;
     try {
       transport = this.createTransport(this.entry, this.cwd, this.authProvider);
-      await client.connect(transport);
-      // Keep refresh ownership local to this client. Discovery counts as the
-      // first in-flight list; changes during it also need a trailing snapshot.
-      let listing = true;
+      await client.connect(guardedTransport(transport));
+      // Discovery publishes the initial snapshot before any trailing refresh.
+      let discovering = true;
       let dirty = false;
       const refresh = async () => {
-        dirty = true;
-        if (listing) return;
-        listing = true;
-        try {
-          while (dirty && this.client === client && !this.shutdown.signal.aborted) {
-            dirty = false;
-            await this.refreshTools(client);
-          }
-        } finally {
-          listing = false;
-        }
+        if (discovering) dirty = true;
+        else if (this.client === client && !this.shutdown.signal.aborted)
+          await this.refreshTools(client);
       };
       client.onNotification("notifications/tools/list_changed", () => void refresh());
       const stdio = transport instanceof StdioTransport ? transport : undefined;
@@ -302,13 +394,19 @@ export class McpServerConnection {
       // close would not wait for the original transport to finish.
       this.shutdown.signal.removeEventListener("abort", closeClient);
       this.client = client;
+      client.onList = (listed) => {
+        if (this.client !== client || this.shutdown.signal.aborted) return;
+        this.tools = listed;
+        this.onTools(this);
+        this.changed();
+      };
       this.tools = tools;
       this.instructions = client.instructions?.trim() || undefined;
       this.state = "connected";
       this.error = undefined;
       this.onTools(this);
       this.changed();
-      listing = false;
+      discovering = false;
       if (dirty) void refresh();
       if (
         client.protocolVersion === STATELESS_PROTOCOL_VERSION &&
@@ -382,17 +480,14 @@ export class McpServerConnection {
     }
   }
 
-  private async refreshTools(client: McpClient) {
+  private async refreshTools(client: CatalogClient) {
     try {
-      const tools = await client.listTools();
-      if (this.client !== client || this.shutdown.signal.aborted) return;
-      this.tools = tools;
-      this.onTools(this);
+      await client.refresh();
     } catch (error) {
       if (this.client !== client || this.shutdown.signal.aborted) return;
       this.error = `Failed to refresh tools: ${errorMessage(error)}`;
+      this.changed();
     }
-    this.changed();
   }
 
   private dropClient(client = this.client): Promise<void> {
@@ -444,11 +539,27 @@ export class McpServerConnection {
     name: string,
     args: Record<string, unknown>,
     options: McpRequestOptions,
+    caller: "model" | "tools",
   ): Promise<CallToolResult> {
     for (let attempt = 1; ; attempt++) {
       const client = await this.getClient();
+      const check = () => {
+        const tool = this.tools.find((item) => item.name === name);
+        const label = `${this.name}/${name}`;
+        if (
+          this.client !== client ||
+          this.shutdown.signal.aborted ||
+          this.entry.config.enabled === false ||
+          !tool
+        )
+          throw Error(`MCP tool "${label}" is unavailable.`);
+        const exposure = effectiveMcpExposure(this.entry.config, tool);
+        if (exposure === "hidden") throw Error(`MCP tool "${label}" is hidden.`);
+        if (caller !== "tools" && exposure === "codemode")
+          throw Error(`MCP tool "${label}" is only available to scripts.`);
+      };
       try {
-        return await client.callTool(name, args, options);
+        return await dispatch.run(check, () => client.callTool(name, args, options));
       } catch (error) {
         if (error instanceof McpSessionExpiredError && attempt === 1) {
           await this.dropClient(client);

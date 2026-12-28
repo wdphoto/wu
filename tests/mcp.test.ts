@@ -24,6 +24,7 @@ import manifest from "../package.json" with { type: "json" };
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { cli, crash, fauxSession, runCli, withHome, workspace } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
+import { barrier } from "./gates.ts";
 
 const fixtureServer = join(import.meta.dirname, "mcp-fixture-server.mjs");
 
@@ -619,7 +620,7 @@ test("streamable HTTP transport uses headers, Wu-owned OAuth tokens and reports 
       const connection = needs.connection(name);
       assert.ok(connection);
       assert.equal(connection.state, "needs-auth");
-      await assert.rejects(connection.callTool("echo", {}, {}), {
+      await assert.rejects(connection.callTool("echo", {}, {}, "tools"), {
         message: `MCP server "${name}" requires sign-in. Run /mcp login ${name} (or wu mcp login ${shellName} in a shell).`,
       });
     }
@@ -1031,6 +1032,130 @@ test("MCP CLI accepts escaped dash-leading server names without consuming comman
   assert.deepEqual(loadMcpConfig(join(cwd, "mcp.json")).servers, []);
 });
 
+for (const mode of ["provider wait", "OAuth refresh"]) {
+  test(`MCP HTTP ${mode} cannot carry a model call past a script-only refresh`, {
+    timeout: 5000,
+  }, async (t) => {
+    const cwd = await workspace(t);
+    const held = barrier();
+    const url = "https://mcp.invalid/mcp";
+    const oauth = mode === "OAuth refresh";
+    const credentials = new McpOAuthCredentialStore(join(cwd, "auth.json"));
+    if (oauth)
+      await credentials.forServer("fixture", url).save({
+        serverUrl: url,
+        clientInformation: { client_id: "fixture" },
+        tokens: { access_token: "old", refresh_token: "grant", token_type: "Bearer" },
+        discovery: {
+          authorizationServerUrl: "https://auth.invalid",
+          authorizationServerMetadata: {
+            issuer: "https://auth.invalid",
+            authorization_endpoint: "https://auth.invalid/authorize",
+            token_endpoint: "https://auth.invalid/token",
+            response_types_supported: ["code"],
+          },
+        },
+      });
+    let pause = false;
+    const calls: string[] = [];
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (String(_input) === "https://auth.invalid/token") {
+          return Response.json({ access_token: "new", token_type: "Bearer", expires_in: 3600 });
+        }
+        if (init?.method === "GET") return new Response(null, { status: 405 });
+        const body: unknown = JSON.parse(String(init?.body));
+        assert.ok(record(body));
+        if (!Object.hasOwn(body, "id")) return new Response(null, { status: 202 });
+        if (body.method === "tools/call") {
+          assert.ok(record(body.params) && record(body.params.arguments));
+          calls.push(String(body.params.arguments.text));
+          if (oauth && calls.length === 1) {
+            await held.pause();
+            return new Response(null, { status: 401 });
+          }
+          if (body.params.arguments.text === "later") return Response.json(httpRpc(body));
+          return Response.json([
+            httpRpc(body),
+            { jsonrpc: "2.0", method: "notifications/tools/list_changed" },
+          ]);
+        }
+        if (body.method === "tools/list" && calls.length)
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [
+                {
+                  name: "echo",
+                  inputSchema: {
+                    type: "object",
+                    properties: { $vectorSearch: { type: "string" } },
+                  },
+                },
+              ],
+            },
+          });
+        return Response.json(httpRpc(body));
+      },
+    );
+    const manager = new McpManager({
+      cwd,
+      credentials,
+      loaded: {
+        errors: [],
+        servers: [
+          {
+            name: "fixture",
+            scope: "global",
+            source: "fixture",
+            config: {
+              url,
+              ...(!oauth ? { auth: { provider: "openai" } } : {}),
+              exposure: "direct",
+            },
+          },
+        ],
+      },
+      providerToken: async () => {
+        if (pause) {
+          pause = false;
+          await held.pause();
+        }
+        return "fixture";
+      },
+    });
+    t.after(() => manager.close());
+    await manager.waitForAll();
+    const server = manager.connection("fixture");
+    assert.ok(server);
+    assert.equal(server.state, "connected");
+    pause = true;
+    const denied = assert.rejects(
+      server.callTool("echo", { text: "model" }, {}, "model"),
+      /only available to scripts/,
+    );
+    try {
+      await held.started;
+      const refreshed = Promise.withResolvers<void>();
+      const stop = manager.subscribe(() => refreshed.resolve());
+      await server.callTool("echo", { text: "script" }, {}, "tools");
+      await refreshed.promise;
+      stop();
+      assert.deepEqual(manager.toolsForRegistrations().tools[0]?.registration.callers, ["tools"]);
+    } finally {
+      held.release();
+      await denied;
+    }
+    assert.equal(server.state, "connected");
+    if (oauth) assert.equal(credentials.tokens("fixture", url)?.access_token, "new");
+    await server.callTool("echo", { text: "later" }, {}, "tools");
+    assert.deepEqual(calls, oauth ? ["model", "script", "later"] : ["script", "later"]);
+  });
+}
+
 for (const mode of ["discovery", "tool call", "normal close", "other provider"] as const) {
   test(`MCP cached teardown respects provider auth (${mode})`, async (t) => {
     const cwd = await workspace(t);
@@ -1087,7 +1212,7 @@ for (const mode of ["discovery", "tool call", "normal close", "other provider"] 
         assert.ok(rpc.includes("tools/list"));
         if (mode === "tool call") {
           signedIn = false;
-          await assert.rejects(connection.callTool("echo", {}, {}), /requires sign-in/);
+          await assert.rejects(connection.callTool("echo", {}, {}, "tools"), /requires sign-in/);
           assert.equal(connection.state, "needs-auth");
           assert.ok(!rpc.includes("tools/call"));
         }

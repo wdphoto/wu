@@ -15,6 +15,7 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ### Fixed
 
+- Wu now blocks pending direct MCP calls if a refresh or reconnect makes the tool script-only before dispatch.
 - The live token rate now matches the other footer stats. The average fades toward the theme background without flashing bright on resume.
 
 ## [0.0.48] - 2026-12-26
