@@ -1071,10 +1071,25 @@ async function openSessionAttempt(
   });
   if (review.child) {
     registry.install(review.child);
+    registry.install(review.tool);
     extraAllowed.add(reviewName);
   }
   // Even when reviews are disabled, Durable must be able to settle old tasks.
   registry.install(review.extension);
+  let reviewRecovery = false;
+  let recoveryReviewToolInstalled = false;
+  function startReviewRecoveryTool() {
+    if (!reviewRecovery || recoveryReviewToolInstalled) return;
+    registry.install(review.tool);
+    extraAllowed.add(reviewName);
+    recoveryReviewToolInstalled = true;
+  }
+  function stopReviewRecoveryTool() {
+    if (!recoveryReviewToolInstalled) return;
+    registry.uninstall(review.tool);
+    extraAllowed.delete(reviewName);
+    recoveryReviewToolInstalled = false;
+  }
   let mcp: McpManager | undefined;
   let mcpToolSearchInstalled = false;
   let registeredMcpToolNames: string[] = [];
@@ -1141,6 +1156,10 @@ async function openSessionAttempt(
           },
           afterResponse(message) {
             sanitizeProviderMessage(message);
+          },
+          afterTools() {
+            stopReviewRecoveryTool();
+            return undefined;
           },
         }),
         hook(ToolTask, {
@@ -1726,6 +1745,11 @@ async function openSessionAttempt(
       // Remember the round's owner, not the task IDs that exist at open.
       if (recoveredLive.tools?.some((slot) => slot.name === reviewName && slot.status !== "done"))
         recoveredReviewRound = recoveredLive.run?.taskId;
+      reviewRecovery =
+        !review.child &&
+        recoveredLive.tools?.some(
+          (slot) => slot.name === reviewName && slot.status !== "done" && slot.unoffered !== true,
+        ) === true;
       const recovery = await inspectRecovery(harness, root, recoveredLive, interrupted);
 
       // Keep input and Escape in keyboard order. Serialize only admission, never
@@ -2347,7 +2371,13 @@ async function openSessionAttempt(
             const active = await harness.snapshot(LiveDoc, root.id, ctx);
             const commandReview = await harness.snapshot(CommandReviewDoc, root.id, ctx);
             check();
-            await recovery.resume(check);
+            startReviewRecoveryTool();
+            try {
+              await recovery.resume(check);
+            } catch (error) {
+              stopReviewRecoveryTool();
+              throw error;
+            }
             settlingRecoveredRun = active?.run !== undefined || commandReview?.active !== undefined;
             return settlingRecoveredRun;
           }, true);
@@ -2379,6 +2409,7 @@ async function openSessionAttempt(
             });
           } finally {
             settlingRecoveredRun = false;
+            stopReviewRecoveryTool();
           }
         },
         async review(scopeInput: string) {
@@ -2491,6 +2522,7 @@ async function openSessionAttempt(
           invalidatePending();
           return ordered(async () => {
             await recovery.abort();
+            stopReviewRecoveryTool();
             await reconcilePendingPrompts();
             await reconcileReview();
           });

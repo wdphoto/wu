@@ -8,6 +8,10 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ## [Unreleased]
 
+### Fixed
+
+- Reopening an interrupted model-requested review without `read` now delivers its committed report or freeform findings instead of an interrupted-tool error. Unstarted queued reviews still report “Review interrupted,” and new calls without `read` remain unavailable.
+
 ## [0.0.49] - 2026-12-27
 
 ### Changed

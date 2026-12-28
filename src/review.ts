@@ -422,63 +422,64 @@ export function reviewer(options: {
       }, context);
     },
   });
+  const tool = defineExtension({
+    name: "wu-review-tool",
+    tools: [
+      defineTool({
+        name: reviewName,
+        description:
+          "Ask a fresh read-only reviewer for a focused second opinion on project code. Give a specific scope, including relevant files or a question. Findings are shown to the user; do not quote them again or treat them as approval to edit. Do not retry an interrupted review unless the user asks.",
+        parameters: {
+          type: "object",
+          properties: { scope: { type: "string", minLength: 1, maxLength: scopeLimit } },
+          required: ["scope"],
+          additionalProperties: false,
+        },
+        callers: ["model"],
+        executionMode: "sequential",
+        // Replay joins the original keyed task, not a restarted reviewer.
+        replay: "safe",
+        async execute(args, api, context) {
+          const problem = options.checkoutProblem();
+          if (problem || !options.isRoot(api.conversationId))
+            throw Error(problem ?? reviewUnavailable);
+          const scope = reviewScope(
+            args && typeof args === "object" && "scope" in args ? args.scope : undefined,
+          );
+          // A keyed member means a replay joined the old task: never open
+          // a fresh viewer for recovered or answered work.
+          const existing = await api.snapshot(NestedCallDoc, api.taskId, "review", context);
+          const fresh = existing?.taskId === undefined;
+          const round = options.recoveredRound();
+          let oldRound = false;
+          if (round !== undefined) {
+            const caller = await api.getTask(api.taskId, context);
+            oldRound = caller?.owner === round;
+          }
+          // Durable requires identical input to rejoin an existing keyed task.
+          const label =
+            existing?.taskId !== undefined
+              ? storedReviewLabel((await api.getTask(existing.taskId, context))?.input)
+              : await options.nextLabel?.();
+          const id = await api.createTask(
+            task,
+            { source: "tool", scope, caller: api.taskId, ...(label ? { label } : {}) },
+            {
+              ownership: { kind: "task", taskId: api.taskId },
+              key: "review",
+              abandonOnRestart: true,
+            },
+            context,
+          );
+          if (fresh && !oldRound) options.watch?.(id, false, label);
+          return reviewOutput((await api.waitForTask(id, context)).state.outcome);
+        },
+      }),
+    ],
+  });
   const extension = defineExtension({
     name: "wu-review",
     tasks: [task],
-    tools: child
-      ? [
-          defineTool({
-            name: reviewName,
-            description:
-              "Ask a fresh read-only reviewer for a focused second opinion on project code. Give a specific scope, including relevant files or a question. Findings are shown to the user; do not quote them again or treat them as approval to edit. Do not retry an interrupted review unless the user asks.",
-            parameters: {
-              type: "object",
-              properties: { scope: { type: "string", minLength: 1, maxLength: scopeLimit } },
-              required: ["scope"],
-              additionalProperties: false,
-            },
-            callers: ["model"],
-            executionMode: "sequential",
-            // Replay joins the original keyed task, not a restarted reviewer.
-            replay: "safe",
-            async execute(args, api, context) {
-              const problem = options.checkoutProblem();
-              if (problem || !options.isRoot(api.conversationId))
-                throw Error(problem ?? reviewUnavailable);
-              const scope = reviewScope(
-                args && typeof args === "object" && "scope" in args ? args.scope : undefined,
-              );
-              // A keyed member means a replay joined the old task: never open
-              // a fresh viewer for recovered or answered work.
-              const existing = await api.snapshot(NestedCallDoc, api.taskId, "review", context);
-              const fresh = existing?.taskId === undefined;
-              const round = options.recoveredRound();
-              let oldRound = false;
-              if (round !== undefined) {
-                const caller = await api.getTask(api.taskId, context);
-                oldRound = caller?.owner === round;
-              }
-              // Durable requires identical input to rejoin an existing keyed task.
-              const label =
-                existing?.taskId !== undefined
-                  ? storedReviewLabel((await api.getTask(existing.taskId, context))?.input)
-                  : await options.nextLabel?.();
-              const id = await api.createTask(
-                task,
-                { source: "tool", scope, caller: api.taskId, ...(label ? { label } : {}) },
-                {
-                  ownership: { kind: "task", taskId: api.taskId },
-                  key: "review",
-                  abandonOnRestart: true,
-                },
-                context,
-              );
-              if (fresh && !oldRound) options.watch?.(id, false, label);
-              return reviewOutput((await api.waitForTask(id, context)).state.outcome);
-            },
-          }),
-        ]
-      : [],
   });
-  return { child, extension, task };
+  return { child, extension, tool, task };
 }

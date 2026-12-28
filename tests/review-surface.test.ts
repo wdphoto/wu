@@ -22,6 +22,7 @@ import {
   UsageDoc,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { defaultToolNames } from "../dist/preferences.js";
 import { print } from "../dist/print.js";
 import { reviewReport } from "../dist/review-report.js";
 import { rows } from "../dist/transcript.js";
@@ -846,6 +847,253 @@ for (const source of ["tool", "command"] as const) {
     );
   }
 }
+
+function property(value: unknown, key: string): unknown {
+  return value && typeof value === "object" && !Array.isArray(value) && key in value
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+}
+
+async function storedTasks(file: string) {
+  const storage = await openNodeSqliteStorage(file);
+  try {
+    const page = await storage.scanTasks({}, 100, undefined, ctx);
+    assert.equal(page.next, undefined);
+    return page.items;
+  } finally {
+    await storage.close(ctx);
+  }
+}
+
+function assertCompletedReviewToolTask(tasks: Awaited<ReturnType<typeof storedTasks>>) {
+  const parent = tasks.find(
+    (task) => task.kind === "pi.tool" && property(task.input, "callId") === "review-call",
+  );
+  assert.ok(parent, "original review tool task missing");
+  assert.equal(parent.state.status, "terminal");
+  assert.equal(
+    parent.state.status === "terminal" ? parent.state.outcome.status : undefined,
+    "completed",
+  );
+}
+
+const noReadTools = defaultToolNames.filter((name) => name !== "read");
+
+for (const phase of ["answered", "answered-report"] as const) {
+  native(
+    `model review recovers committed ${phase === "answered" ? "text" : "report"} without read`,
+    { timeout: 10000 },
+    async (t) => {
+      const { file, open, fake, verifyOriginal } = await cutReview(t, "tool", phase);
+      const parentResults: string[] = [];
+      let advertised: boolean | undefined;
+      let readAdvertised: boolean | undefined;
+      let viewers = 0;
+      const recoveryResponse: Parameters<typeof fake.setResponses>[0][number] = ({ messages }) => {
+        if (JSON.stringify(messages).includes("independent read-only code reviewer"))
+          return reply("Unexpected recovered reviewer findings.");
+        const tools = getCurrentTools(messages).map(({ name }) => name);
+        advertised = tools.includes("review");
+        readAdvertised = tools.includes("read");
+        parentResults.push(JSON.stringify(messages.filter((m) => m.role === "toolResult")));
+        return reply("Parent continuation");
+      };
+      fake.setResponses([recoveryResponse, recoveryResponse]);
+      const session = await open(undefined, false, {
+        defaultTools: noReadTools,
+        watchReview: () => {
+          viewers++;
+        },
+      });
+      try {
+        assert.match(session.recovery ?? "", /Interrupted work:.*read-only review/);
+        assert.equal(fake.state.callCount, 0);
+        await session.resume();
+        assert.equal(fake.state.callCount, 1);
+        assert.equal(viewers, 0);
+        assert.equal(advertised, false);
+        assert.equal(readAdvertised, false);
+        const parent = parentResults[0] ?? "";
+        assert.ok(parent.includes(finding), parent);
+        if (phase === "answered-report") assert.ok(parent.includes("No issues found"), parent);
+        else assert.match(parent, /Review returned unstructured text/);
+        assert.doesNotMatch(parent, /interrupted|not available/i);
+        const review = rows(await currentView(session)).output.find(
+          (row) => row.kind === "tool" && row.name === "review",
+        );
+        assert.ok(review?.kind === "tool");
+        assert.equal(review.failed, false);
+        assert.equal(
+          review.meta,
+          phase === "answered" ? "Review complete · unstructured" : "Review complete",
+        );
+        assert.deepEqual(
+          review.pages,
+          phase === "answered"
+            ? [`${finding}\n${unstructured}`]
+            : [`No issues found\n\n${finding}`],
+        );
+        const toolRow = rows(await currentView(session)).tools.find((row) => row.name === "review");
+        assert.ok(toolRow);
+        const timeline = (await session.reviewTimelines([toolRow.key])).get(toolRow.key);
+        assert.ok(timeline?.terminal);
+        assert.equal(timeline.report, phase === "answered-report" ? "No issues found" : undefined);
+      } finally {
+        await session.close();
+      }
+      const tasks = await storedTasks(file);
+      assertCompletedReviewToolTask(tasks);
+      const reviewTask = tasks.find((task) => task.kind === "wu.review");
+      assert.ok(reviewTask?.state.status === "terminal");
+      assert.equal(reviewTask.state.outcome.status, "aborted");
+      const result = property(reviewTask.state.outcome, "result");
+      assert.equal(property(result, "kind"), "findings");
+      await verifyOriginal();
+    },
+  );
+}
+
+for (const phase of ["sequential", "tool-intent", "in-flight"] as const) {
+  native(
+    `model review ${phase} crash without read reports Review interrupted`,
+    { timeout: 10000 },
+    async (t) => {
+      const { file, open, fake, verifyOriginal } = await cutReview(t, "tool", phase);
+      const parentResults: string[] = [];
+      let advertised: boolean | undefined;
+      let viewers = 0;
+      const recoveryResponse: Parameters<typeof fake.setResponses>[0][number] = ({ messages }) => {
+        if (JSON.stringify(messages).includes("independent read-only code reviewer"))
+          return reply("Unexpected recovered reviewer findings.");
+        advertised = getCurrentTools(messages).some(({ name }) => name === "review");
+        parentResults.push(
+          JSON.stringify(
+            messages.filter((m) => m.role === "toolResult" && m.toolName === "review"),
+          ),
+        );
+        return reply("Parent continuation");
+      };
+      fake.setResponses([recoveryResponse, recoveryResponse]);
+      const session = await open(undefined, false, {
+        defaultTools: noReadTools,
+        watchReview: () => {
+          viewers++;
+        },
+      });
+      try {
+        await session.resume();
+        assert.equal(fake.state.callCount, 1);
+        assert.equal(viewers, 0);
+        assert.equal(advertised, false);
+        const parent = parentResults[0] ?? "";
+        assert.match(parent, /Review interrupted/);
+        assert.doesNotMatch(parent, /not available|may have partially run/i);
+        const review = rows(await currentView(session)).output.find(
+          (row) => row.kind === "tool" && row.name === "review",
+        );
+        assert.ok(review?.kind === "tool");
+        assert.equal(review.meta, "Review interrupted");
+        assert.deepEqual(review.pages, ["Review interrupted"]);
+      } finally {
+        await session.close();
+      }
+      assertCompletedReviewToolTask(await storedTasks(file));
+      await verifyOriginal();
+    },
+  );
+}
+
+native(
+  "discard without read still discards a committed model review",
+  { timeout: 10000 },
+  async (t) => {
+    const { open, fake, verifyOriginal } = await cutReview(t, "tool", "answered");
+    let viewers = 0;
+    const session = await open(undefined, false, {
+      defaultTools: noReadTools,
+      watchReview: () => {
+        viewers++;
+      },
+    });
+    try {
+      assert.match(session.recovery ?? "", /Interrupted work:.*read-only review/);
+      await session.abort();
+      assert.equal(session.recovery, undefined);
+      assert.equal(fake.state.callCount, 0);
+      assert.equal(viewers, 0);
+      const review = rows(await currentView(session)).output.find(
+        (row) => row.kind === "tool" && row.name === "review",
+      );
+      assert.ok(review?.kind === "tool");
+      assert.equal(review.meta, "Review stopped");
+      assert.deepEqual(review.pages, ["Tool review was aborted"]);
+      assert.doesNotMatch(JSON.stringify(review), new RegExp(finding));
+    } finally {
+      await session.close();
+    }
+    await verifyOriginal();
+  },
+);
+
+native(
+  "a later review call without read stays unavailable after recovery",
+  { timeout: 10000 },
+  async (t) => {
+    const { open, fake, verifyOriginal } = await cutReview(t, "tool", "answered");
+    const requests: string[] = [];
+    let viewers = 0;
+    fake.setResponses([
+      ({ messages }) => {
+        const result = messages.findLast(
+          (message) => message.role === "toolResult" && message.toolName === "review",
+        );
+        assert.ok(JSON.stringify(result).includes(finding));
+        assert.ok(!getCurrentTools(messages).some(({ name }) => name === "review"));
+        requests.push("recovered");
+        return reply(
+          call("review", { scope: "Fresh review request without read." }, { id: "review-call" }),
+          {
+            stopReason: "toolUse",
+          },
+        );
+      },
+      ({ messages }) => {
+        const result = messages.findLast(
+          (message) => message.role === "toolResult" && message.toolName === "review",
+        );
+        const text = JSON.stringify(result);
+        assert.match(text, /Tool review is not available/);
+        assert.doesNotMatch(text, /Review interrupted/);
+        requests.push("fresh-unavailable");
+        return reply("Parent after fresh denial.");
+      },
+    ]);
+    const session = await open(undefined, false, {
+      defaultTools: noReadTools,
+      watchReview: () => {
+        viewers++;
+      },
+    });
+    try {
+      await session.resume();
+      assert.deepEqual(requests, ["recovered", "fresh-unavailable"]);
+      assert.equal(fake.state.callCount, 2);
+      assert.equal(viewers, 0);
+      const reviews = rows(await currentView(session)).output.filter(
+        (row) => row.kind === "tool" && row.name === "review",
+      );
+      assert.equal(reviews.length, 2);
+      const [recovered, fresh] = reviews;
+      assert.ok(recovered?.kind === "tool" && fresh?.kind === "tool");
+      assert.deepEqual(recovered.pages, [`${finding}\n${unstructured}`]);
+      assert.equal(fresh.meta, "failed: Tool review is not available");
+      assert.deepEqual(fresh.pages, ["Tool review is not available"]);
+    } finally {
+      await session.close();
+    }
+    await verifyOriginal();
+  },
+);
 
 native(
   "a new round during continuation can reuse the interrupted review's call ID",

@@ -65,18 +65,13 @@ freeform answer warns on stderr but doesn’t itself cause a nonzero exit.
 A zero exit doesn’t prove coverage. A failed review tool alone doesn’t
 fail the parent turn.
 
-Esc stops live work or discards paused work. On continuation, use a committed
-report or committed freeform final text, which remains unstructured.
-Otherwise report “Review interrupted,” even for reviews still waiting in a
-committed batch. Recovery never starts them. The parent may make new calls
-in a later round.
-
-**Known limitation:** If a model-requested review saved its answer just
-before interruption, continuing without `read` can show an interrupted-tool
-error instead of that answer. This is a delivery failure, not evidence that
-the reviewer failed to finish. A review originally started with `/review`
-still recovers its own saved answer on continuation. Running `/review`
-doesn’t retrieve a lost model-started answer.
+Esc stops live work or discards paused work. On continuation, deliver a
+committed report or committed freeform final text, which remains
+unstructured, even if the session now reopens without `read`. Recovery
+never re-offers `review`, starts a reviewer or opens a viewer. Otherwise
+report “Review interrupted,” even for reviews still waiting in a committed
+batch. The parent may make new calls in a later round; without `read`, those
+new calls remain unavailable.
 
 **Example:** `/review Check rounding in the ledger and its tests` gives the
 child that assignment, not the parent’s account of the fix. Inspect the
