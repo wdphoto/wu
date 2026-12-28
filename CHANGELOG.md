@@ -8,6 +8,8 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ## [Unreleased]
 
+## [0.0.49] - 2026-12-27
+
 ### Changed
 
 - Native reviews can use up to 50 tool rounds instead of 24. A review that reaches the limit without a report still ends as incomplete.
@@ -17,6 +19,11 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 - Wu now blocks pending direct MCP calls if a refresh or reconnect makes the tool script-only before dispatch.
 - The live token rate now matches the other footer stats. The average fades toward the theme background without flashing bright on resume.
+
+### Known limitations
+
+- MCP tools whose names normalize to the same identifier can swap targets when the server changes their order. Avoid using colliding tool names.
+- After `/mcp logout`, reconnect or session shutdown can finish before the previous HTTP client closes.
 
 ## [0.0.48] - 2026-12-26
 
@@ -410,7 +417,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.48...stage
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.49...stage
+[0.0.49]: https://github.com/wdphoto/wu/compare/v0.0.48...v0.0.49
 [0.0.48]: https://github.com/wdphoto/wu/compare/v0.0.40...v0.0.48
 [0.0.43]: https://github.com/wdphoto/wu/compare/1b91225f3a9b58eef1f47567ac7fe057f1619d60...299317a275f60e2f8d2f0b9b22cca81e9149139b
 [0.0.42]: https://github.com/wdphoto/wu/compare/444e09d10cdc181327615c934f33a01d294adcbb...1b91225f3a9b58eef1f47567ac7fe057f1619d60
