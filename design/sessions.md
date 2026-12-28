@@ -1,6 +1,6 @@
 # Sessions and storage
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 One SQLite database holds one session under `$WU_HOME/sessions`.
 `$WU_HOME` defaults to `~/.wu`. Wu groups files by launch directory and

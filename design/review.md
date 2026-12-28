@@ -1,6 +1,9 @@
 # Review
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
+
+Ask for a fresh, read-only opinion without handing over the parent
+conversation. The reviewer returns findings, not approval.
 
 `/review SCOPE` runs in an idle coding session. It accepts no prompts or
 manual compaction while active. The model can also call `review` during a
@@ -17,8 +20,7 @@ or user instructions.
 
 Scope is an assignment, not a file allowlist. Wu supplies no automatic diff,
 authorship guess or session snapshot. The reviewer checks callers, tests and
-contracts, looks for contrary evidence and explains impact and gaps. It
-reports findings, not approval.
+contracts, looks for contrary evidence and explains impact and gaps.
 
 - Confined `read`, `find` and `grep` allow files up to 256 KiB for review
   only. `read` accepts a one-based offset and positive line limit. Pages stop
@@ -56,14 +58,25 @@ answered round counts. Arguments and earlier calls don’t.
 | Size | Reject rather than truncate above 12 KiB or 240 rendered lines |
 
 Only a complete, valid report without findings earns “No issues found.”
-Keep freeform answers as unstructured text without verified coverage.
-An explicit print review exits nonzero if it can’t complete. A failed review
-tool alone doesn’t fail the parent turn.
+Across views, a freeform answer is unstructured text without verified
+coverage, even if the review finished. An explicit print review exits
+nonzero for failure, truncation or an incomplete report. An untruncated
+freeform answer warns on stderr but doesn’t itself cause a nonzero exit.
+A zero exit doesn’t prove coverage. A failed review tool alone doesn’t
+fail the parent turn.
 
 Esc stops live work or discards paused work. On continuation, use a committed
-report or legacy final text. Otherwise report “Review interrupted,” even for
-reviews still waiting in a committed batch. Recovery never starts them. The
-parent may make new calls in a later round.
+report or committed freeform final text, which remains unstructured.
+Otherwise report “Review interrupted,” even for reviews still waiting in a
+committed batch. Recovery never starts them. The parent may make new calls
+in a later round.
+
+**Known limitation:** If a model-requested review saved its answer just
+before interruption, continuing without `read` can show an interrupted-tool
+error instead of that answer. This is a delivery failure, not evidence that
+the reviewer failed to finish. A review originally started with `/review`
+still recovers its own saved answer on continuation. Running `/review`
+doesn’t retrieve a lost model-started answer.
 
 **Example:** `/review Check rounding in the ledger and its tests` gives the
 child that assignment, not the parent’s account of the fix. Inspect the

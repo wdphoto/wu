@@ -1,6 +1,6 @@
 # Terminal and print views
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 Interactive and print mode use the same session rules. Switching views changes
 neither permissions nor recovery. A streamed answer appears once in history.

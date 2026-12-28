@@ -1,6 +1,6 @@
 # Skills and templates
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 Wu takes a snapshot when it opens or reloads a session, just as it does
 for [project instructions](instructions.md). The locations below are under

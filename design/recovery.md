@@ -1,6 +1,6 @@
 # Interrupted work
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 `wu -c` and `wu -r` choose a session. `/continue` asks Wu to resume paused
 work in that session. Reopening doesn’t itself resume pending calls, but

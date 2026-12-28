@@ -1,6 +1,6 @@
 # Project instructions
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 Wu takes a snapshot at open and on reload. It doesn’t watch files.
 `$WU_HOME` defaults to `~/.wu`. Wu doesn’t inherit Pi or project skill and

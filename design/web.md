@@ -1,6 +1,6 @@
 # Web search and fetch
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 `web_search` and `web_fetch` require a coding session, permission through
 `defaultTools` and a stored Pi `ollama-cloud` API key at open. Reload after

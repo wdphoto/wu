@@ -1,6 +1,6 @@
 # Review timeline and Rex viewer
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 The [review task](review.md) belongs to the running session. Its transcript
 row and optional viewer are two views of that task. Neither starts another

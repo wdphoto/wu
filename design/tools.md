@@ -1,6 +1,6 @@
 # Coding tools and Codemode
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 Wu chooses tools for the session. Durable resolves and executes calls.
 The ordinary coding tools are `read`, `write`, `edit` and `bash`. They run

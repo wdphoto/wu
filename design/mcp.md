@@ -1,6 +1,6 @@
 # MCP servers
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 Wu uses `pi-mcp` for clients, stdio, Streamable HTTP, validation, naming,
 OAuth primitives and content conversion. Durable supplies the tool registry,
@@ -12,6 +12,11 @@ control startup. Tool exposure controls which callers can use a tool.
 ## Tool exposure
 
 Register tools as `mcp__<server>__<tool>`.
+
+**Known limitation:** Different names such as `a-b` and `a_b` can normalize
+to the same identifier. If the server changes the listing order, a prepared
+call can reach the wrong tool even when both tools are permitted. Avoid
+colliding names.
 
 | Exposure | How the model reaches the tool |
 | --- | --- |
@@ -34,11 +39,13 @@ Codemode. If it’s off, add `codemode` to a replacement list or use
 the two forms. Reload after changing the list.
 
 Wu rechecks the caller against the current tool list before sending a call,
-including after a reconnect or an authentication wait and on retries. If a
-refresh makes a tool script-only, a pending direct call cannot start. This
-doesn’t undo a request already sent. If the tool list keeps changing during
-a stateless header retry, Wu stops waiting at the server’s request timeout
-without resending the call or cancelling the shared refresh.
+including after a reconnect or an authentication wait and on retries. A
+pending direct call cannot start if its current target is script-only. This
+checks the current target’s exposure, not whether a colliding name still
+points to the original tool. It doesn’t undo a request already sent. If the
+tool list keeps changing during a stateless header retry, Wu stops waiting
+at the server’s request timeout without resending the call or cancelling the
+shared refresh.
 
 ## Authentication and results
 

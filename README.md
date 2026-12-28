@@ -6,7 +6,7 @@ Wu is an experimental terminal coding harness built on
 **Wu may be for the children but please use under adult supervision.**
 
 [Quickstart](docs/quickstart.md) · [Commands and shortcuts](docs/quickstart.md#commands-and-shortcuts) ·
-[How Wu works](SPEC.md) · [Changelog](CHANGELOG.md)
+[Design](DESIGN.md) · [Changelog](CHANGELOG.md)
 
 ![In a scripted C.R.E.A.M. demo, Wu uses codemode to compare two royalty ledgers and finds $36 still owed: $12 to GZA and $24 to Ghostface.](docs/images/wu-dark.png)
 

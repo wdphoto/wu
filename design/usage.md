@@ -1,6 +1,6 @@
 # Usage and quota
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 The [footer](terminal.md#footer) estimates how quickly text arrives. It
 doesn’t measure how many tokens the provider charged or how much of a plan

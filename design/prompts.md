@@ -1,6 +1,6 @@
 # Prompts and drafts
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 Admitting a prompt, placing it in the conversation and answering it are
 separate events. A prompt waiting in the queue hasn’t necessarily reached

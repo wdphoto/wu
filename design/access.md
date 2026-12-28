@@ -1,6 +1,6 @@
 # Checkout and access
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 A session’s access mode belongs to its saved work. Reopening a project in a
 new mode doesn’t upgrade an existing session. A path can be reused by a

@@ -1,6 +1,6 @@
 # Models and thinking
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 For a new session, `--model` takes priority over `WU_MODEL`, then
 `defaultModel` in `$WU_HOME/preferences.json`. A per-model `thinking` value

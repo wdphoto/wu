@@ -1,6 +1,6 @@
 # Providers and credentials
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 Choosing a [model](models.md) and authorizing the route to that model are
 different decisions. A saved login is not proof that the provider will accept

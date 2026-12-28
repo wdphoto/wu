@@ -1,12 +1,17 @@
 # History, handoff and compaction
 
-[Contract index](../SPEC.md) · [Architecture](README.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md)
 
 | Goal | Mechanism | What changes |
 | --- | --- | --- |
 | Look up an earlier request | `history_search` or `history_read` | Returns quoted text, without resetting context |
 | Start from a concise description | Model calls `handoff` | Replaces active context, not the session |
 | Summarize the conversation | `/compact` | Adds a summary when Durable places it |
+
+Wu includes handoff guidance in the model’s instructions only when it offers
+`handoff`. That depends on the [built-in selection](tools.md#selecting-tools)
+in coding mode and the [fixed tool set](access.md#project-read-only) in
+project read-only mode.
 
 ## History
 

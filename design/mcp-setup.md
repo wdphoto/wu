@@ -1,6 +1,6 @@
 # MCP connections
 
-[Contract index](../SPEC.md) · [Architecture](README.md) · [Tool exposure and results](mcp.md)
+[Wu design](../DESIGN.md) · [Architecture](README.md) · [Tool exposure and results](mcp.md)
 
 **Only enable servers you trust.** Wu starts enabled servers when a coding
 session opens, even with hidden tools, an empty built-in selection or a turn
@@ -44,11 +44,17 @@ Refresh the tool list after subscription acknowledgement and changes.
 Ignore stale replies. Reconnect waits for the old client to retire.
 Shutdown waits for owned connections and prevents new ones.
 
+**Known limitation:** After interactive `/mcp logout`, reconnect or shutdown
+can finish while the old HTTP client is still closing.
+
 **Example:** `wu mcp add safari --safari` writes a macOS stdio entry for
-`/usr/bin/safaridriver --mcp`. Adding it doesn’t start Safari, change
-permissions or listen on a port. Local transport doesn’t limit which sites
-Safari can visit. `/mcp disable safari` disconnects this session and disables
-future starts. Close or reload other connected sessions separately.
+`/usr/bin/safaridriver --mcp`. Adding it doesn’t start Safari, grant macOS
+or Safari automation permissions, or listen on a port. Replacing a disabled
+or hidden entry this way restores the default settings: enabled with
+script-only exposure. Scripts can call the tools only if
+[Codemode is enabled](mcp.md#tool-exposure). Local transport doesn’t limit
+which sites Safari can visit. `/mcp disable safari` disconnects this session
+and disables future starts. Close or reload other connected sessions separately.
 
 ---
 

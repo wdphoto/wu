@@ -103,7 +103,7 @@ these shortcuts.
 
 ## Resume a session
 
-**Still running in [Rex](../spec/README.md#where-rex-fits)?** Reattach to
+**Still running in [Rex](../design/README.md#where-rex-fits)?** Reattach to
 the existing pane. You don’t need to start Wu again.
 
 Use `/quit` to exit Wu. From the same directory, `wu -c` opens the latest
@@ -112,7 +112,7 @@ switch or `/new` to start fresh.
 
 Wu runs the session locally. If the owning process exits, the saved work
 remains, but Wu isn’t running it in the background. After an interruption,
-[check what ran](../spec/recovery.md) before using `/continue`.
+[check what ran](../design/recovery.md) before using `/continue`.
 
 - **Credentials or endpoint changed?** Restore the original settings before
   retrying, or start a new session to use the new settings.
@@ -147,9 +147,9 @@ URLs go to Ollama Cloud when called. To disable those tools while keeping
 codemode, use `"defaultTools": ["+codemode", "-web_search", "-web_fetch"]`.
 
 Put project guidance in `AGENTS.md`. Run `/reload` to pick up changes and
-`/instructions` to check what loaded. See [project instructions](../spec/instructions.md)
-and [skills and templates](../spec/resources.md) for locations and examples.
-The [contract index](../SPEC.md) covers permissions, recovery and integrations.
+`/instructions` to check what loaded. See [project instructions](../design/instructions.md)
+and [skills and templates](../design/resources.md) for locations and examples.
+The [design guide](../design/README.md) covers permissions, recovery and integrations.
 
 ## Coming from Pi
 

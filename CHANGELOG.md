@@ -13,7 +13,7 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 ### Changed
 
 - Native reviews can use up to 50 tool rounds instead of 24. A review that reaches the limit without a report still ends as incomplete.
-- The [quickstart](docs/quickstart.md) collects setup instructions, commands and shortcuts. The [contract index](SPEC.md) links to shorter guides on sessions, recovery, tools and other features.
+- The [quickstart](docs/quickstart.md) collects setup instructions, commands and shortcuts. The [contract index](design/README.md#feature-guides) links to shorter guides on sessions, recovery, tools and other features.
 
 ### Fixed
 
