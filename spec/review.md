@@ -40,7 +40,7 @@ reports findings, not approval.
 
 ## Results and interruptions
 
-A review can use **up to 24 tool rounds**. This limits rounds, not individual
+A review can use **up to 50 tool rounds**. This limits rounds, not individual
 calls, provider attempts or spending. The last batch can submit a report.
 At the limit, a missing report means incomplete review. Wu sends no extra
 request and doesn’t start another review.

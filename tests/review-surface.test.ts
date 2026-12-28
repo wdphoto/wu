@@ -430,20 +430,22 @@ native("a committed report ends the child and print shows the validated result",
   }
 });
 
-native("a reviewer can submit its report in the twenty-fourth tool round", async (t) => {
+const reviewRoundLimit = 50;
+
+native("a reviewer can submit its report in the last tool round", async (t) => {
   const { fake, open } = await fixture(t);
   await writeFile("subject.txt", "count = input\n");
   const read = () => call("read", { path: "subject.txt" });
   fake.setResponses([
     reply([read(), read()], { stopReason: "toolUse" }),
-    ...Array.from({ length: 22 }, () => reply(read(), { stopReason: "toolUse" })),
+    ...Array.from({ length: reviewRoundLimit - 2 }, () => reply(read(), { stopReason: "toolUse" })),
     reportCall(cleanReport),
     reply("Unexpected request after the report."),
   ]);
   const session = await open();
   try {
     assert.equal(await session.review(scope), undefined);
-    assert.equal(fake.state.callCount, 24);
+    assert.equal(fake.state.callCount, reviewRoundLimit);
     assert.equal(fake.getPendingResponseCount(), 1);
     const review = rows(await currentView(session)).output.find(
       (row) => row.kind === "tool" && row.name === "review",
@@ -457,7 +459,7 @@ native("a reviewer can submit its report in the twenty-fourth tool round", async
 
 for (const source of ["command", "tool"] as const) {
   native(
-    `a ${source}-started reviewer stops after twenty-four tool rounds without a report`,
+    `a ${source}-started reviewer stops after ${reviewRoundLimit} tool rounds without a report`,
     async (t) => {
       const { fake, open } = await fixture(t);
       await writeFile("subject.txt", "count = input\n");
@@ -466,7 +468,7 @@ for (const source of ["command", "tool"] as const) {
         assert.ok(messages.some((message) => message.role === "user" && message.content === scope));
         return reply(call("read", { path: "subject.txt" }), { stopReason: "toolUse" });
       };
-      const rounds = Array.from({ length: 24 }, () => readRound);
+      const rounds = Array.from({ length: reviewRoundLimit }, () => readRound);
       fake.setResponses(
         source === "command"
           ? [...rounds, reply("Unexpected request after the cap.")]
@@ -498,13 +500,13 @@ for (const source of ["command", "tool"] as const) {
             /Review incomplete: turn_limit/,
           );
           assert.equal(stdout, "");
-          assert.equal(fake.state.callCount, 24);
+          assert.equal(fake.state.callCount, reviewRoundLimit);
           assert.equal(fake.getPendingResponseCount(), 1);
           assert.deepEqual(diagnostics, []); // The CLI reports the thrown failure.
         } else {
           await print(session, "Review the count.", out, undefined, collect);
           assert.equal(stdout, "Parent continued after the review cutoff.\n");
-          assert.equal(fake.state.callCount, 26);
+          assert.equal(fake.state.callCount, reviewRoundLimit + 2);
           assert.deepEqual(diagnostics, ["Review incomplete: turn_limit."]);
         }
       } finally {
@@ -568,12 +570,16 @@ native("model-started rows distinguish partial and unstructured review results",
   }
 });
 
-native("model-started review returns validated findings without a child follow-up", async (t) => {
+native("model-started review returns final-round findings without a child follow-up", async (t) => {
   const { fake, open } = await fixture(t);
+  await writeFile("subject.txt", "count = input\n");
   const session = await open();
   try {
     fake.setResponses([
       reviewCall(),
+      ...Array.from({ length: reviewRoundLimit - 1 }, () =>
+        reply(call("read", { path: "subject.txt" }), { stopReason: "toolUse" }),
+      ),
       reportCall({
         ...cleanReport,
         findings: [
@@ -598,7 +604,7 @@ native("model-started review returns validated findings without a child follow-u
       },
     ]);
     assert.equal(await session.send("Check the count."), "Parent continuation");
-    assert.equal(fake.state.callCount, 3);
+    assert.equal(fake.state.callCount, reviewRoundLimit + 2);
   } finally {
     await session.close();
   }

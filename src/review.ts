@@ -385,7 +385,7 @@ export function reviewer(options: {
             tools: child.tools ?? [],
             modelTools: null,
             instructions: brief,
-            maxTurns: 24,
+            maxTurns: 50,
             compaction: { enabled: false },
           });
           childId = created.id;
