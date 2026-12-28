@@ -1,12 +1,11 @@
 # Wu
 
 Wu is an experimental terminal coding harness built on
-[Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable).
+[Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable) with Chord as an application layer. Much like Pi's Roam or the Deepseek harness.
 
 **Wu may be for the children but please use under adult supervision.**
 
-[Quickstart](docs/quickstart.md) · [Commands and shortcuts](docs/quickstart.md#commands-and-shortcuts) ·
-[Design](DESIGN.md) · [Changelog](CHANGELOG.md)
+[Changelog](CHANGELOG.md)
 
 ![In a scripted C.R.E.A.M. demo, Wu uses codemode to compare two royalty ledgers and finds $36 still owed: $12 to GZA and $24 to Ghostface.](docs/images/wu-dark.png)
 
