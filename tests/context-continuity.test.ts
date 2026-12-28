@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import test from "node:test";
@@ -7,6 +8,7 @@ import {
   fauxAssistantMessage as reply,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import {
   ConversationTranscript,
   defineEntry,
@@ -14,8 +16,9 @@ import {
   UserEntry,
 } from "@earendil-works/pi-durable";
 import { print } from "../dist/print.js";
+import type { CodingSession } from "../dist/session.js";
 import { rows, turnUsage } from "../dist/transcript.js";
-import { defaultToolNames } from "../dist/preferences.js";
+import { defaultToolNames, type ToolName } from "../dist/preferences.js";
 import { fauxSession, fixture } from "./fixtures.ts";
 import { barrier } from "./gates.ts";
 
@@ -215,6 +218,150 @@ test("handoff resets model context without a user entry or prompt count", {
     await reopened.close();
   }
 });
+
+async function observeSelection(
+  session: CodingSession,
+  fake: ReturnType<typeof fauxSession>["fake"],
+  expected: readonly string[],
+) {
+  const { callable } = await session.agent();
+  assert.deepEqual(
+    callable.map((tool) => tool.name),
+    expected.filter((name) => name !== "handoff"),
+  );
+  let prompt = "";
+  fake.setResponses([
+    ({ messages }) => {
+      assert.deepEqual(
+        getCurrentTools(messages).map((tool) => tool.name),
+        expected,
+      );
+      prompt = getCurrentSystemPrompt(messages);
+      return reply("checked selection");
+    },
+  ]);
+  assert.equal(await session.send("Check this open's context"), "checked selection");
+  const guidance = prompt.match(/<handoff>\n[\s\S]+?\n<\/handoff>/)?.[0];
+  assert.equal(guidance !== undefined, expected.includes("handoff"));
+  return { prompt, guidance };
+}
+
+async function handoffPatches(session: CodingSession) {
+  const page = await session.root.entries({ order: "ascending" }, 100, undefined, ctx);
+  assert.equal(page.next, undefined);
+  return page.items.flatMap((entry) =>
+    (entry.model ?? []).flatMap((message) =>
+      message.role === "system" && message.sections && Object.hasOwn(message.sections, "handoff")
+        ? [message.sections.handoff]
+        : [],
+    ),
+  );
+}
+
+test("coding tool selection patches effective handoff guidance only when it changes on reopen", {
+  timeout: 10000,
+}, async (t) => {
+  const { cwd, open, fake } = await fixture(t);
+  const instruction = "Context selection instruction marker.";
+  await writeFile(join(cwd, "AGENTS.md"), instruction);
+  const skill = join(cwd, ".wu-test-home", "skills", "context-check");
+  await mkdir(skill, { recursive: true });
+  await writeFile(
+    join(skill, "SKILL.md"),
+    "---\nname: context-check\ndescription: Checks context.\n---\nInstructions.\n",
+  );
+  const defaults = [
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "history_search",
+    "history_read",
+    "handoff",
+    "web_search",
+    "web_fetch",
+  ];
+  const cases: readonly {
+    selection?: readonly ToolName[];
+    offered: readonly string[];
+    patch?: "add" | "remove";
+  }[] = [
+    { offered: defaults, patch: "add" },
+    { offered: defaults },
+    { selection: [], offered: [], patch: "remove" },
+    { selection: ["history_search", "history_read"], offered: ["history_search", "history_read"] },
+    { selection: ["handoff"], offered: ["handoff"], patch: "add" },
+    { selection: ["handoff"], offered: ["handoff"] },
+    { selection: [], offered: [], patch: "remove" },
+  ];
+  let seenPatches = 0;
+  for (const [index, { selection, offered, patch }] of cases.entries()) {
+    await t.test(
+      `open ${index + 1}: ${selection === undefined ? "omitted" : JSON.stringify(selection)}`,
+      async () => {
+        const session = await open(undefined, false, {
+          ...(selection === undefined ? {} : { defaultTools: selection }),
+          ollamaWeb: {
+            key: async () => "fixture-key",
+            fetch: async () => assert.fail("Selection must not make a web request"),
+          },
+        });
+        try {
+          const { prompt, guidance } = await observeSelection(session, fake, offered);
+          const patches = await handoffPatches(session);
+          assert.deepEqual(
+            patches.slice(seenPatches),
+            patch === "add" ? [guidance] : patch === "remove" ? [null] : [],
+          );
+          seenPatches = patches.length;
+          assert.match(prompt, /Context selection instruction marker\./);
+          if (selection === undefined) {
+            assert.match(
+              prompt,
+              /Context selection instruction marker\.[\s\S]*<skills>[\s\S]*<\/skills>[\s\S]*<handoff>/,
+            );
+          }
+        } finally {
+          await session.close();
+        }
+      },
+    );
+  }
+});
+
+const native = process.platform === "darwin" ? test : test.skip;
+
+native(
+  "project read-only keeps its fixed context tools and guidance with empty preferences on reopen",
+  {
+    timeout: 10000,
+  },
+  async (t) => {
+    const { cwd, open, fake } = await fixture(t);
+    const previous = process.cwd();
+    process.chdir(cwd);
+    try {
+      for (let i = 0; i < 2; i++) {
+        const session = await open(undefined, true, { defaultTools: [] });
+        try {
+          const { guidance } = await observeSelection(session, fake, [
+            "read",
+            "find",
+            "grep",
+            "history_search",
+            "history_read",
+            "handoff",
+          ]);
+          assert.deepEqual(await handoffPatches(session), [guidance]);
+        } finally {
+          await session.close();
+        }
+      }
+    } finally {
+      process.chdir(previous);
+    }
+  },
+);
 
 test("handoff is model-only and history works through codemode and read-only", {
   timeout: 10000,

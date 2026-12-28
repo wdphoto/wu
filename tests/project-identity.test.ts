@@ -11,8 +11,9 @@ import {
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { Harness } from "@earendil-works/pi-durable";
+import { ConversationTranscript, Harness } from "@earendil-works/pi-durable";
 import { project } from "../dist/storage.js";
+import { rows } from "../dist/transcript.js";
 import {
   openTestSession as openSession,
   crash,
@@ -88,29 +89,62 @@ test("old history is inspect-only in a replacement checkout", async (t) => {
     const file = (await project(cwd)).fresh();
     const { fake, open } = fauxSession(cwd, file);
     fake.setResponses([reply("original answer")]);
-    const original = await open();
+    const original = await open(undefined, false, { defaultTools: ["handoff"] });
     try {
       assert.equal(await original.send("original prompt"), "original answer");
+      // Keep the idle writer open: closing it checkpoints and truncates the WAL.
+      const before = await readFile(file);
+      const wal = file + "-wal";
+      const walBytes = () => (existsSync(wal) ? readFile(wal) : Buffer.alloc(0));
+      const walBefore = await walBytes();
+      assert.ok(walBefore.length > 0, "fixture must retain committed WAL frames");
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
+      const replacement = fauxSession(cwd, file);
+      replacement.fake.setResponses([reply("must not run")]);
+      const session = await replacement.open(undefined, false, { defaultTools: [] });
+      try {
+        assert.equal(session.inspectOnly, "checkout-changed");
+        assert.equal(session.promptTotal, 1);
+        assert.match(session.notice ?? "", /inspect-only/);
+        await assert.rejects(session.send("write?"), /inspect-only/i);
+        await assert.rejects(session.compact(), /inspect-only/i);
+        assert.equal(replacement.fake.state.callCount, 0);
+        const transcript = new ConversationTranscript((query, limit, context) =>
+          session.root.entries(query, limit, undefined, context),
+        );
+        const watch = await session.root.watch(ctx);
+        try {
+          const { output } = rows(transcript.merge(watch.value));
+          assert.ok(output.some((row) => row.kind === "user" && row.text === "original prompt"));
+          assert.ok(output.some((row) => row.kind === "answer" && row.text === "original answer"));
+        } finally {
+          await watch.stop();
+        }
+        // An inspect-only reopen must not apply the new selection to the saved conversation.
+        const { items } = await session.root.entries({ order: "ascending" }, 50, undefined, ctx);
+        const patches = items.flatMap((entry) =>
+          (entry.model ?? []).flatMap((message) =>
+            message.role === "system" &&
+            message.sections &&
+            Object.hasOwn(message.sections, "handoff")
+              ? [message.sections.handoff]
+              : [],
+          ),
+        );
+        assert.equal(patches.length, 1);
+        assert.match(patches[0] ?? "", /<handoff>/);
+      } finally {
+        await session.close();
+      }
+      assert.ok((await readFile(file)).equals(before), "inspection changed the source database");
+      assert.ok((await walBytes()).equals(walBefore), "inspection changed the source WAL");
+      assert.equal(runCli(cwd, ["-c", "-p", "next"]).status, 1);
+      assert.equal(existsSync(join(cwd, "landed.txt")), false);
     } finally {
       await original.close();
     }
-    await rename(cwd, moved);
-    await mkdir(cwd);
-    await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
-    const replacement = fauxSession(cwd, file);
-    replacement.fake.setResponses([reply("must not run")]);
-    const session = await replacement.open();
-    try {
-      assert.equal(session.inspectOnly, "checkout-changed");
-      assert.equal(session.promptTotal, 1);
-      assert.match(session.notice ?? "", /inspect-only/);
-      await assert.rejects(session.send("write?"), /inspect-only/i);
-      await assert.rejects(session.compact(), /inspect-only/i);
-    } finally {
-      await session.close();
-    }
-    assert.equal(runCli(cwd, ["-c", "-p", "next"]).status, 1);
-    assert.equal(existsSync(join(cwd, "landed.txt")), false);
   });
 });
 

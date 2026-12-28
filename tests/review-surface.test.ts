@@ -13,6 +13,7 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import {
   ConversationTranscript,
   createRegistry,
@@ -24,7 +25,15 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { print } from "../dist/print.js";
 import { reviewReport } from "../dist/review-report.js";
 import { rows } from "../dist/transcript.js";
-import { childEnv, fauxSession, openTestSession, runCli, withHome, workspace } from "./fixtures.ts";
+import {
+  childEnv,
+  cli,
+  fauxSession,
+  openTestSession,
+  runCli,
+  withHome,
+  workspace,
+} from "./fixtures.ts";
 import {
   latest,
   project,
@@ -213,17 +222,12 @@ native(
           ...(source === "tool" ? [reviewCall()] : []),
           ({ messages }, options, _state, model) => {
             childCalls++;
-            const advertised = messages.flatMap((message) =>
-              message.role === "system" ? (message.toolsAdded ?? []) : [],
+            assert.deepEqual(
+              getCurrentTools(messages).map(({ name }) => name),
+              ["read", "find", "grep", "diff", "review_report"],
             );
-            assert.deepEqual(advertised.map(({ name }) => name).sort(), [
-              "diff",
-              "find",
-              "grep",
-              "read",
-              "review_report",
-            ]);
-            const brief = JSON.stringify(messages.filter((message) => message.role === "system"));
+            const brief = getCurrentSystemPrompt(messages);
+            assert.doesNotMatch(brief, /<handoff>/);
             assert.match(brief, /disprove each concern/i);
             assert.match(brief, /what triggers it, what happens, and why/);
             assert.match(brief, /essential evidence.*incomplete/i);
@@ -236,9 +240,9 @@ native(
             );
             return reply(
               [
-                call("read", { path: "subject.txt" }),
-                call("find", { query: "subject" }),
-                call("grep", { query: "count = input" }),
+                call("history_search", { query: "parent-only" }),
+                call("history_read", { limit: 1 }),
+                call("handoff", { text: "reviewer must not reset context" }),
                 call("read", { path: "../subject.txt" }),
                 call("read", { path: ".private" }),
                 call("read", { path: "linked.txt" }),
@@ -246,6 +250,9 @@ native(
                 call("bash", { command: "echo unexpected" }),
                 call("codemode", { code: "return 1" }),
                 call("review", { scope }),
+                call("read", { path: "subject.txt" }),
+                call("find", { query: "subject" }),
+                call("grep", { query: "count = input" }),
               ],
               { stopReason: "toolUse" },
             );
@@ -253,11 +260,14 @@ native(
           ({ messages }) => {
             childCalls++;
             const results = messages.filter((message) => message.role === "toolResult");
-            assert.equal(results.length, 10);
-            assert.equal(results.filter((result) => result.isError).length, 7);
-            assert.match(JSON.stringify(results[0]), /count = input/);
-            assert.match(JSON.stringify(results[1]), /subject\.txt/);
-            assert.match(JSON.stringify(results[2]), /subject\.txt/);
+            assert.deepEqual(
+              results.map((result) => result.isError),
+              [true, true, true, true, true, true, true, true, true, true, false, false, false],
+            );
+            const allowed = results.slice(-3);
+            assert.match(JSON.stringify(allowed[0]), /count = input/);
+            assert.match(JSON.stringify(allowed[1]), /subject\.txt/);
+            assert.match(JSON.stringify(allowed[2]), /subject\.txt/);
             assert.doesNotMatch(JSON.stringify(results), /private fixture sentinel/);
             return reply(finding);
           },
@@ -284,9 +294,21 @@ native(
       for (const timeline of timelines.values()) {
         assert.match(timeline.label ?? "", /^review-[a-z0-9]{3}$/);
         assert.equal(timeline.terminal, true);
-        assert.equal(timeline.count, 10);
-        assert.equal(timeline.events.length, 8);
-        assert.equal(timeline.events.filter((e) => e.state === "failed").length, 7);
+        assert.equal(timeline.count, 13);
+        const tail = [
+          ["Read linked.txt", "failed"],
+          ["Tool request", "failed"],
+          ["Tool request", "failed"],
+          ["Tool request", "failed"],
+          ["Tool request", "failed"],
+          ["Read subject.txt", "ok"],
+          ["Find files", "ok"],
+          ["Search text", "ok"],
+        ];
+        assert.deepEqual(
+          timeline.events.map(({ action, state }) => [action, state]),
+          tail,
+        );
         assert.doesNotMatch(
           JSON.stringify(timeline),
           /count = input|echo unexpected|private fixture sentinel/,
@@ -365,6 +387,49 @@ native("review is gated by scope, tool preference and read-only mode", async (t)
     }
   }
   assert.equal(fake.state.callCount, 0);
+});
+
+test("unavailable /review stays reserved in help, terminal input and print", {
+  timeout: 10000,
+}, async (t) => {
+  const cwd = await workspace(t);
+  await writeFile(join(cwd, "preferences.json"), JSON.stringify({ defaultTools: [] }));
+  await mkdir(join(cwd, "prompts"));
+  await writeFile(join(cwd, "prompts", "review.md"), "Colliding template must never be sent.\n");
+  await writeFile(join(cwd, "prompts", "review-notes.md"), "Summarize the notes about $1.\n");
+  const env = { WU_AUTH: "api-key", OPENAI_API_KEY: "dummy" };
+  const denial = "Review requires a writable session with confined project reads";
+  const result = runCli(cwd, ["-p", "/review Check the parser."], env);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.ok(result.stderr.includes(denial), result.stderr);
+
+  const captured = join(cwd, "request.json");
+  await runTerminal(
+    cwd,
+    cli,
+    {
+      ...env,
+      NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+      CAPTURE_REQUEST: captured,
+    },
+    async (tty, expect) => {
+      await expect("idle");
+      tty.write("/help\r");
+      await expect("/review SCOPE");
+      tty.write("/instructions\r");
+      await expect("collides with a Wu command");
+      tty.write("/review Check the parser.\r");
+      await expect(denial);
+      await assert.rejects(readFile(captured), { code: "ENOENT" });
+      tty.write("/review-notes the-parser\r");
+      await expect("Hello");
+      await expect("done");
+      assert.match(await readFile(captured, "utf8"), /Summarize the notes about the-parser\./);
+      tty.write("/quit\r");
+      await expect("\x1b[?2004l");
+    },
+  );
 });
 
 native(
@@ -971,13 +1036,25 @@ native(
   },
 );
 
-native("the picker lists a standalone review once, under the root request", async (t) => {
+native("the picker previews root requests and reopens both saved review outcomes", async (t) => {
   const { cwd } = await fixture(t);
   await withHome(cwd, async () => {
     const history = await project(cwd);
     const file = history.fresh();
-    const { fake, open } = fauxSession(cwd, file);
-    fake.setResponses([reply(finding)]);
+    const openSeeded = (target: string) => {
+      const models = createModels();
+      const fake = fauxProvider({ provider: "openai", models: [{ id: "gpt-5.4" }] });
+      models.setProvider(fake.provider);
+      return {
+        fake,
+        open: () =>
+          openTestSession(target, cwd, models, { provider: "openai", modelId: "gpt-5.4" }),
+      };
+    };
+    const { fake, open } = openSeeded(file);
+    const commandFinding = "Check the command count before use.";
+    const modelFinding = "Handle a negative count in the caller.";
+    fake.setResponses([reply(commandFinding)]);
     const session = await open();
     try {
       assert.equal(await session.review(scope), undefined);
@@ -994,8 +1071,13 @@ native("the picker lists a standalone review once, under the root request", asyn
     assert.ok(selected.time);
     await verifySelection(selected);
     const normal = history.fresh();
-    const modelReview = fauxSession(cwd, normal);
-    modelReview.fake.setResponses([reviewCall(), reply(finding), reply("Parent answer")]);
+    const modelReview = openSeeded(normal);
+    const privateScope = "Child-only review scope";
+    modelReview.fake.setResponses([
+      reply(call("review", { scope: privateScope }), { stopReason: "toolUse" }),
+      reply(modelFinding),
+      reply("Parent answer"),
+    ]);
     const parent = await modelReview.open();
     try {
       assert.equal(await parent.send("Parent visible prompt"), "Parent answer");
@@ -1016,6 +1098,47 @@ native("the picker lists a standalone review once, under the root request", asyn
     } finally {
       await parent.close();
     }
+    // These sessions are settled. Opening them with no tools must display saved findings,
+    // not recover an unfinished run or ask a model to recreate the result.
+    await writeFile(join(cwd, "preferences.json"), JSON.stringify({ defaultTools: [] }));
+    const captured = join(cwd, "unexpected-review-request.json");
+    for (const source of ["tool", "command"] as const) {
+      await runTerminal(
+        cwd,
+        cli,
+        {
+          WU_AUTH: "api-key",
+          OPENAI_API_KEY: "dummy",
+          NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+          CAPTURE_REQUEST: captured,
+        },
+        async (tty, expect) => {
+          let output = "";
+          tty.onData((chunk) => {
+            output += chunk;
+          });
+          await expect("start  Parent visible prompt");
+          await expect("last   /review A later root request");
+          await expect("enter open");
+          if (source === "command") {
+            // Select the older row. Unlike filtering the selected row, this changes the details.
+            tty.write("\x1b[B");
+            await expect(`start  /review ${scope}`);
+            await expect(`last   /review ${scope}`);
+          }
+          assert.ok(!output.includes(privateScope));
+          tty.write("\r");
+          await expect("idle");
+          assert.ok(!output.includes(commandFinding) && !output.includes(modelFinding));
+          tty.write("/fold 1\r");
+          await expect(source === "command" ? commandFinding : modelFinding);
+          tty.write("/quit\r");
+          await expect("\x1b[?2004l");
+        },
+        ["-r"],
+      );
+    }
+    await assert.rejects(readFile(captured), { code: "ENOENT" });
   });
 });
 
@@ -1073,6 +1196,8 @@ native(
         tty.write("Please get a new review\r");
         await expect("Parent finished.");
         await expect("done");
+        tty.write("/fold 2\r");
+        await expect("Tool finding.");
         const second = await usageSnapshot(cwd, "second.sqlite");
         assert.equal(second.children.length, 2);
         const [prior, tool] = second.children;
@@ -1088,32 +1213,42 @@ native(
   },
 );
 
-native("wu -p prints both entry points and reports failed reviews on stderr", async (t) => {
-  const cwd = await workspace(t);
-  const env = {
-    WU_AUTH: "api-key",
-    OPENAI_API_KEY: "dummy",
-    NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
-  };
-  for (const source of ["command", "tool", "failed", "failed-command"]) {
-    const command = source.endsWith("command");
-    const failed = source.startsWith("failed");
-    const result = runCli(cwd, ["-p", command ? "/review Check the count." : "Review code."], {
-      ...env,
-      REVIEW_PRINT: source,
+native(
+  "wu -p prints both review entry points and diagnostics without opening a viewer",
+  async (t) => {
+    const cwd = await workspace(t);
+    await writeFile(join(cwd, "rex"), '#!/bin/sh\nprintf invoked > "$WU_HOME/rex-called"\n', {
+      mode: 0o700,
     });
-    assert.equal(result.status, source === "failed-command" ? 1 : 0, result.stderr);
-    assert.equal(
-      result.stdout,
-      (failed ? "" : "CLI finding: validate the count.\n") +
-        (command ? "" : "Parent continuation.\n"),
-    );
-    assert.equal(
-      result.stderr,
-      `wu: ${failed ? "Review returned no findings text." : unstructured}\n`,
-    );
-  }
-});
+    const env = {
+      WU_AUTH: "api-key",
+      OPENAI_API_KEY: "dummy",
+      NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+      PATH: cwd,
+      REX_BLOCK: "fixture-block",
+      REX_SERVER: "fixture-server",
+    };
+    for (const source of ["command", "tool", "failed", "failed-command"]) {
+      const command = source.endsWith("command");
+      const failed = source.startsWith("failed");
+      const result = runCli(cwd, ["-p", command ? "/review Check the count." : "Review code."], {
+        ...env,
+        REVIEW_PRINT: source,
+      });
+      assert.equal(result.status, source === "failed-command" ? 1 : 0, result.stderr);
+      assert.equal(
+        result.stdout,
+        (failed ? "" : "CLI finding: validate the count.\n") +
+          (command ? "" : "Parent continuation.\n"),
+      );
+      assert.equal(
+        result.stderr,
+        `wu: ${failed ? "Review returned no findings text." : unstructured}\n`,
+      );
+      await assert.rejects(readFile(join(cwd, "rex-called")), { code: "ENOENT" });
+    }
+  },
+);
 
 native("a nested codemode call cannot start a reviewer", async (t) => {
   const { fake, open } = await fixture(t);

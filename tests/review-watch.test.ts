@@ -19,15 +19,22 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
-import { createRegistry, Harness, type TaskId } from "@earendil-works/pi-durable";
+import {
+  ConversationTranscript,
+  createRegistry,
+  Harness,
+  type TaskId,
+} from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { projectReader } from "../dist/project-read.js";
 import { reviewer, reviewUnavailable, ReviewEntry, reserveReviewLabel } from "../dist/review.js";
 import { launchReviewWatch, reviewSeat } from "../dist/rex-watch.js";
-import { renderView, watchReview } from "../dist/review-watch.js";
+import { renderView, watchReview, type WatchFrameView } from "../dist/review-watch.js";
 import { sessionHasPendingWork, snapshotSqlite } from "../dist/storage.js";
+import { rows } from "../dist/transcript.js";
 import { WatchTerminalWriter } from "../dist/watch-output.js";
 import { childEnv, cli, fauxSession, runCli, workspace } from "./fixtures.ts";
+import { barrier } from "./gates.ts";
 import { runTerminal } from "./terminal.ts";
 import { spawn as spawnPty } from "@lydell/node-pty";
 
@@ -1379,44 +1386,109 @@ native(
     for (const source of ["command", "tool"] as const) {
       const file = join(cwd, `${source}.sqlite`);
       const { fake, open } = fauxSession(cwd, file);
-      const seen: number[] = [];
-      let name: string | undefined;
+      const launches: { taskId: TaskId; reopen: boolean; label?: string }[] = [];
       const session = await open(undefined, false, {
         reviewSeat: async () => "a",
-        watchReview: async (taskId, _reopen, label) => {
-          name = label;
-          seen.push(taskId);
+        watchReview: (taskId, reopen = false, label) => {
+          launches.push({ taskId, reopen, label });
           return undefined;
         },
       });
-      try {
-        fake.setResponses(
-          source === "command"
-            ? [reply(finding)]
-            : [
-                reply(call("review", { scope }), { stopReason: "toolUse" }),
-                reply(finding),
-                reply("Parent continuation"),
-              ],
+      const gate = barrier();
+      const title = "Check count bounds in the caller";
+      const report = async () => {
+        await gate.pause();
+        return reply(
+          call("review_report", {
+            complete: true,
+            summary: "Count handling checked in the callee and caller.",
+            findings: [{ kind: "advice", title, explanation: "Document the lower bound." }],
+            limitations: [],
+          }),
+          { stopReason: "toolUse" },
         );
-        if (source === "command") await session.review(scope);
-        else assert.equal(await session.send("Get a review."), "Parent continuation");
-        assert.equal(seen.length, 1);
-        assert.ok(name && /^review-a[a-z0-9]{3}$/.test(name));
-        const finals: string[] = [];
-        const end = await watchReview({
+      };
+      fake.setResponses(
+        source === "command"
+          ? [report]
+          : [
+              reply(call("review", { scope }), { stopReason: "toolUse" }),
+              report,
+              reply("Parent continuation"),
+            ],
+      );
+      const turn = source === "command" ? session.review(scope) : session.send("Get a review.");
+      const controller = new AbortController();
+      let watcher: ReturnType<typeof watchReview> | undefined;
+      try {
+        // Don't let a notification sent at completion satisfy this check.
+        const launchState = await Promise.race([
+          turn.then(() => "settled"),
+          until(() => launches.length > 0, `${source} review launch`, 3000).then(() => "launched"),
+        ]);
+        assert.equal(launchState, "launched");
+        const [launch] = launches;
+        assert.ok(launch?.label && /^review-a[a-z0-9]{3}$/.test(launch.label));
+        const frames: WatchFrameView[] = [];
+        watcher = watchReview({
           file,
-          taskId: seen[0] ?? 0,
+          taskId: launch.taskId,
           ownerPid: process.pid,
-          onFrame: (text, final) => {
-            if (final) finals.push(text);
-          },
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+          onFrameView: (frame) => frames.push(frame),
         });
-        assert.equal(end.kind, "terminal");
-        assert.equal(finals[0]?.split("\n")[0], name);
-        assert.match(finals[0] ?? "", /Status: Review complete/);
-        assert.ok((finals[0] ?? "").includes(finding));
+        const watchState = await Promise.race([
+          watcher.then(() => "exited"),
+          until(
+            () => frames.some((frame) => !frame.final),
+            `${source} live review frame`,
+            3000,
+          ).then(() => "live"),
+        ]);
+        assert.equal(watchState, "live");
+        const [live] = frames;
+        assert.ok(live && !live.final);
+        assert.equal(live.text.split("\n")[0], launch.label);
+        assert.ok(live.text.includes(scope));
+        gate.release();
+        assert.equal(await turn, source === "command" ? undefined : "Parent continuation");
+        assert.equal((await watcher).kind, "terminal");
+
+        const snapshot = await session.root.watch(ctx);
+        try {
+          const view = new ConversationTranscript((query, limit, context) =>
+            session.root.entries(query, limit, undefined, context),
+          ).merge(snapshot.value);
+          const reviews = rows(view).tools.filter((row) => row.name === "review");
+          const [row] = reviews;
+          assert.equal(reviews.length, 1);
+          assert.ok(row);
+          assert.ok(
+            row.pages?.some((page) => page.includes(title)),
+            "root review finding missing",
+          );
+          const timeline = (await session.reviewTimelines([row.key])).get(row.key);
+          assert.ok(timeline?.terminal);
+          assert.deepEqual(launches, [
+            { taskId: timeline.taskId, reopen: false, label: timeline.label },
+          ]);
+        } finally {
+          await snapshot.stop();
+        }
+        const finals = frames.filter((frame) => frame.final);
+        assert.equal(finals.length, 1);
+        const [final] = finals;
+        assert.ok(final);
+        assert.equal(final.text.split("\n")[0], launch.label);
+        assert.equal(final.status, "Findings · 0 defects · 1 advice");
+        assert.match(final.trailing, /Findings:\n/);
+        assert.ok(final.trailing.split("Findings:\n")[1]?.includes(title));
+        assert.doesNotMatch(final.text, /Get a review\.|Parent continuation/);
+        assert.equal(fake.state.callCount, source === "command" ? 1 : 3);
       } finally {
+        controller.abort();
+        gate.release();
+        await Promise.allSettled([turn, watcher]);
         await session.close();
       }
     }
