@@ -52,6 +52,10 @@ test("disabled Review still reserves command, model tool and historical identity
   const definitions = review.build().review;
   assert.ok(definitions);
   assert.equal(definitions.task.definition.name, "wu.review");
+  const disabled = await assemble([review]);
+  assert.equal(disabled.review?.task.definition.name, "wu.review");
+  assert.equal(disabled.review?.agent, undefined);
+  assert.equal(disabled.profiles.size, 0);
   assert.throws(() => definitions.scope("check this"), /writable session/);
   await assert.rejects(
     assemble([review, { ...review, name: "duplicate" }]),
@@ -166,7 +170,15 @@ test("private grants are conversation-local, unique and confined", async () => {
   assert.ok(child?.tools);
   const first = child.tools[0];
   assert.ok(first);
-  await assemble([context, enabled]);
+  const linked = await assemble([context, enabled]);
+  assert.deepEqual(
+    value.agents?.map((agent) => agent.id),
+    ["code-review"],
+  );
+  assert.equal(linked.review?.agent?.task, "wu.review");
+  assert.equal(linked.review?.agent?.profile, "wu-review-reader");
+  assert.equal(linked.profiles.size, 1);
+  assert.equal(linked.profiles.get("wu-review-reader"), linked.review?.child);
   assert.ok(child.tools.some((tool) => tool.name === "review_skill"));
   for (const tools of [
     [...child.tools, { ...first, name: "bash" }],

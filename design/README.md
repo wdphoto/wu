@@ -58,9 +58,16 @@ saves the work. Ordinary helpers don’t need to become plugins. Today’s
 
 ### Sub-agents
 
-Today [Review](review.md) runs a confined child conversation in the lead’s
-session. The target is a shared Sub-agents capability with Code Review as
-one type, not a separate execution system for each specialist.
+[Code Review](review.md) is the first and only available sub-agent type.
+Trusted features contribute types through Chord. Wu checks each type against
+its owning feature, Durable task and private tool profile. The lead’s default
+extensions exclude those profiles. A declaration alone grants no tools.
+
+[Shared child setup](../src/sub-agents.ts) creates and configures a task-owned
+conversation in one Durable transaction. Assignments can narrow the profile,
+including to no tools. Rejoining an existing child never adds tools. The
+owning task still decides how to submit, cancel and recover the assignment.
+Code and Web are offline test cases, not additional ways to delegate.
 
 A type should describe its assignment, requested tools and result. A running
 child is a Durable conversation, not a plugin. Adding a type that uses existing
@@ -138,4 +145,4 @@ See [Development](../README.md#development) for the project checks.
 
 **Source:** [cli](../src/cli.ts) · [session](../src/session.ts) · [storage](../src/storage.ts) · [Rex viewer launch](../src/rex-watch.ts)
 
-**Tests:** [features](../tests/features.test.ts) · [session](../tests/session.test.ts) · [print](../tests/print.test.ts) · [storage](../tests/storage.test.ts) · [review-watch](../tests/review-watch.test.ts)
+**Tests:** [sub-agents](../tests/sub-agents.test.ts) · [features](../tests/features.test.ts) · [session](../tests/session.test.ts) · [print](../tests/print.test.ts) · [storage](../tests/storage.test.ts) · [review-watch](../tests/review-watch.test.ts)

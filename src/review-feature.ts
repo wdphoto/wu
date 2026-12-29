@@ -60,6 +60,15 @@ export type ReviewDefinitions = ReturnType<typeof definitions>;
 export function reviewFeature(options: Parameters<typeof reviewer>[0]): Feature {
   return {
     name: "review",
-    build: () => ({ order: 10, tools: [], sections: [], review: definitions(options) }),
+    build() {
+      const review = definitions(options);
+      return {
+        order: 10,
+        tools: [],
+        sections: [],
+        review,
+        agents: review.agent ? [review.agent] : [],
+      };
+    },
   };
 }

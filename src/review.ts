@@ -1,9 +1,9 @@
+import { subAgent } from "./sub-agents.js";
 import { randomInt } from "node:crypto";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { boundOutput } from "@earendil-works/chord/output";
 import {
   AssistantEntry,
-  configure,
   defineDoc,
   defineEntry,
   defineExtension,
@@ -337,6 +337,14 @@ export function reviewer(options: {
       ],
     );
   const child = read && defineExtension({ ...read, name: "wu-review-reader" });
+  const agent =
+    child &&
+    subAgent(child, {
+      id: "code-review",
+      task: reviewTaskName,
+      instructions: brief,
+      tools: (child.tools ?? []).map((tool) => tool.name),
+    });
   const task = defineTask<ReviewInput, { phase: "review" }, ReviewResult, object>({
     name: reviewTaskName,
     version: 1,
@@ -367,30 +375,10 @@ export function reviewer(options: {
           if (caller?.owner === round) return finish(() => ({ kind: "interrupted" }));
         }
         const problem = options.checkoutProblem();
-        if (!child || !options.isRoot(runtime.conversationId) || problem) {
+        if (!agent || !options.isRoot(runtime.conversationId) || problem) {
           return finish(() => ({ kind: "failed", message: problem ?? reviewUnavailable }));
         }
-        let childId: ConversationId | undefined;
-        await runtime.commit(async (tx) => {
-          const existing = (await tx.scanConversations({ ownerTaskId: work.id }, 1)).items[0];
-          if (existing) {
-            childId = existing.id;
-            return;
-          }
-          const created = await tx.createConversation({
-            ownership: { kind: "task", taskId: work.id },
-          });
-          await configure(tx, created.id, {
-            extensions: [child],
-            tools: child.tools ?? [],
-            modelTools: null,
-            instructions: brief,
-            maxTurns: 50,
-            compaction: { enabled: false },
-          });
-          childId = created.id;
-        }, context);
-        if (childId === undefined) throw Error("Missing reviewer conversation.");
+        const childId = await agent.open(runtime, context, agent.tools);
         const conversation = await runtime.conversation(childId, context);
         if (!conversation) throw Error("Missing reviewer conversation.");
         const changed = options.checkoutProblem();
@@ -400,8 +388,7 @@ export function reviewer(options: {
           context,
         );
         await submission.wait(context);
-        const id = childId;
-        await finish((tx) => findings(tx, id, work.id));
+        await finish((tx) => findings(tx, childId, work.id));
       },
     },
     async abort(work, runtime, context) {
@@ -481,5 +468,5 @@ export function reviewer(options: {
     name: "wu-review",
     tasks: [task],
   });
-  return { child, extension, tool, task };
+  return { agent, child, extension, tool, task };
 }

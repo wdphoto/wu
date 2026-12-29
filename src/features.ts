@@ -1,3 +1,4 @@
+import { privateProfiles, type SubAgent } from "./sub-agents.js";
 import type { ReviewDefinitions } from "./review-feature.js";
 import type { ToolRegistration, PromptSection } from "@earendil-works/pi-durable";
 import { reportToolName } from "./review-report.js";
@@ -14,6 +15,7 @@ export interface Contribution {
   ) => ReturnType<typeof codingToolsFor | typeof readOnlyTools>;
   order: number;
   review?: ReviewDefinitions;
+  agents?: readonly SubAgent[];
   tools: readonly ToolRegistration[];
   sections: readonly PromptSection[];
 }
@@ -62,6 +64,8 @@ export async function assemble(features: readonly Feature[], services?: SessionS
         if (extension) claim(plugin, `extension ${extension.name}`);
       for (const tool of review.tool.tools ?? []) claim(plugin, `root tool ${tool.name}`);
       review = validatedReview(review);
+      if (review.child && (!review.agent || !value.agents?.includes(review.agent)))
+        throw Error("Missing Code Review sub-agent");
     }
     for (const tool of value.tools) claim(plugin, `root tool ${tool.name}`);
     for (const section of value.sections) {
@@ -86,11 +90,16 @@ export async function assemble(features: readonly Feature[], services?: SessionS
     }
     if (value.review && plugin !== "review") throw Error(`No review grant for ${plugin}`);
   }
+  const profiles = privateProfiles(
+    rows,
+    review?.child ? [{ plugin: "review", task: reviewTaskName, extension: review.child }] : [],
+  );
   const tools = rows.flatMap((row) => (row.plugin === "context" ? row.value.tools : []));
   const web = rows.flatMap((row) => (row.plugin === "web" ? row.value.tools : []));
   const coding = rows.find((row) => row.plugin === "coding")?.value.coding;
   return {
     review,
+    profiles,
     tools,
     codemode,
     startMcp,

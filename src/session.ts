@@ -1119,8 +1119,8 @@ async function openSessionAttempt(
   );
   if (!features.review) throw Error("Missing Review definitions for session recovery");
   const review = features.review;
+  for (const profile of features.profiles.values()) registry.install(profile);
   if (review.child) {
-    registry.install(review.child);
     registry.install(review.tool);
     extraAllowed.add(reviewName);
   }
@@ -1469,7 +1469,7 @@ async function openSessionAttempt(
             extensions: registry
               .snapshot()
               .installed()
-              .filter(({ name }) => name !== review.child?.name),
+              .filter(({ name }) => !features.profiles.has(name)),
             // Don't strand follow-ups behind a failed run.
             afterFailedRun: "withdraw",
           }),
