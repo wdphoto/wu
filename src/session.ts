@@ -5,7 +5,7 @@ import { lstatSync } from "node:fs";
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
-import { reviewTimelines } from "./review-timeline.js";
+import { reviewFeature } from "./review-feature.js";
 import { inspectRecovery, preparedModel } from "./recovery.js";
 import {
   checkpointIdle,
@@ -79,7 +79,8 @@ import {
 } from "./tools.js";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { loadMcpConfig, mcpAuthPath, mcpConfigPath, type LoadedMcpConfig } from "./mcp-config.js";
-import { handoffName, historyTools } from "./history.js";
+import { contextFeature } from "./history.js";
+import { assemble } from "./features.js";
 import { ollamaWebTools, readOllamaWebKey, type OllamaWebOptions } from "./ollama-web.js";
 import { reservedCommand } from "./commands.js";
 import {
@@ -112,17 +113,12 @@ import { providerBearerToken } from "./pi-auth.js";
 import { boundedNotice } from "./rex-watch.js";
 import {
   CommandReviewDoc,
-  findingsProblem,
   lostReview,
   reconcileCommandReview,
   ReviewEntry,
   reviewName,
   reviewLabels,
-  reviewer,
   reviewerReader,
-  reviewScope,
-  reviewStatus,
-  reviewUnavailable,
 } from "./review.js";
 
 export { defaultModel } from "./names.js";
@@ -1009,10 +1005,6 @@ async function openSessionAttempt(
   let rootId: ConversationId | undefined;
   let harness: Harness;
   let rootConversation: Conversation | undefined;
-  const contextTools = historyTools({
-    root: () => rootConversation,
-    rootId: () => rootId,
-  });
   const ollama = options.ollamaWeb;
   const webTools =
     !readOnly &&
@@ -1057,21 +1049,31 @@ async function openSessionAttempt(
   }
   let recoveredReviewRound: TaskId | undefined;
   let nextLabel: ReturnType<typeof reviewLabels> | undefined;
-  const review = reviewer({
-    nextLabel: async () => nextLabel?.(),
-    reader:
-      !readOnly && !projectState.inspectOnly && selectedTools.includes("read")
-        ? reviewerReader(cwd)
-        : undefined,
-    isRoot: (id) => id === rootId,
-    recoveredRound: () => recoveredReviewRound,
-    watch: startReviewWatch,
-    skills: resources?.skills,
-    instructionPaths: resources?.instructions.files
-      .filter((file) => file.scope === "project")
-      .map((file) => relative(cwd, file.path)),
-    checkoutProblem,
-  });
+  const features = await assemble([
+    contextFeature({
+      readOnly: Boolean(reader),
+      selectedTools,
+      root: () => rootConversation,
+      rootId: () => rootId,
+    }),
+    reviewFeature({
+      nextLabel: async () => nextLabel?.(),
+      reader:
+        !readOnly && !projectState.inspectOnly && selectedTools.includes("read")
+          ? reviewerReader(cwd)
+          : undefined,
+      isRoot: (id) => id === rootId,
+      recoveredRound: () => recoveredReviewRound,
+      watch: startReviewWatch,
+      skills: resources?.skills,
+      instructionPaths: resources?.instructions.files
+        .filter((file) => file.scope === "project")
+        .map((file) => relative(cwd, file.path)),
+      checkoutProblem,
+    }),
+  ]);
+  if (!features.review) throw Error("Missing Review definitions for session recovery");
+  const review = features.review;
   if (review.child) {
     registry.install(review.child);
     registry.install(review.tool);
@@ -1108,9 +1110,9 @@ async function openSessionAttempt(
   }
   registry.install(
     reader
-      ? readOnlyTools(reader, toolGuard, contextTools)
+      ? readOnlyTools(reader, toolGuard, features.tools)
       : codingToolsFor(toolGuard, selectedTools, () => [...extraAllowed], [
-          ...contextTools,
+          ...features.tools,
           ...webTools,
         ]),
   );
@@ -1137,15 +1139,7 @@ async function openSessionAttempt(
         ...(resources && selectedTools.includes("read") && skillsPrompt(resources.skills)
           ? [section("skills", () => skillsPrompt(resources?.skills ?? []))]
           : []),
-        ...(reader || selectedTools.includes(handoffName)
-          ? [
-              section(
-                "handoff",
-                () =>
-                  "Use the handoff tool only when the user asks for a context reset/handoff or a clear boundary makes a shorter continuation better. Its text starts a new context as its handoff user message; preserve the goal, decisions, relevant files and next steps. Do not use it to hide failures or unfinished work.",
-              ),
-            ]
-          : []),
+        ...features.sections,
       ],
       hooks: [
         hook(GenerationTask, {
@@ -2299,7 +2293,9 @@ async function openSessionAttempt(
         cwd,
         root,
         watch,
-        reviewTimelines: reviewTimelines(storage),
+        reviewTimelines: review.timelines(storage),
+        foregroundCommand: review.command,
+        describeResult: review.describe,
         reopenReview:
           !readOnly && !inspectOnly && options.watchReview
             ? (id: TaskId, label?: string) => startReviewWatch(id, true, label)
@@ -2466,8 +2462,7 @@ async function openSessionAttempt(
           }
         },
         async review(scopeInput: string) {
-          const scope = reviewScope(scopeInput);
-          if (!review.child) throw Error(reviewUnavailable);
+          const scope = review.scope(scopeInput);
           const { id, label } = await admit(
             async (cancel) => {
               const label = await nextLabel?.();
@@ -2504,8 +2499,7 @@ async function openSessionAttempt(
           startReviewWatch(id, false, label);
           // Never hold the keyboard admission line while the reviewer runs.
           const { outcome } = (await harness.waitForTask(id, ctx)).state;
-          if (outcome.result?.kind === "findings") return findingsProblem(outcome.result);
-          if (outcome.result) return reviewStatus(outcome.result);
+          if (outcome.result) return review.outcome(outcome.result);
           await ordered(reconcileReview);
           throw Error(lostReview);
         },

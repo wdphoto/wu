@@ -24,7 +24,7 @@ flowchart TD
 | Wu | Select the session, verify the checkout, hold the writer lock, enforce access, check provider routes and decide what may resume. Wu defines the features, configuration and views. |
 | Pi Durable | Run the agent loop, schedule tasks, execute tools including nested calls, store outcomes and provide recovery machinery. |
 | Pi libraries | Supply model and provider APIs, terminal components, the JavaScript sandbox, MCP transports and OAuth primitives. |
-| Chord today | Supply cancellation contexts, data validation, output limits and storage interfaces. |
+| Chord today | Compose Context and Review declarations and supply cancellation contexts, data validation, output limits and storage interfaces. |
 | Rex (optional) | Host terminals, arrange panes and let you reconnect. |
 
 Use the pinned packages’ public APIs. One Durable harness runs the work;
@@ -34,21 +34,17 @@ sessions can still edit the same file.
 
 ## How features fit together
 
-**Today**, Wu assembles its built-ins directly. It registers tools, hooks,
-prompt sections and task definitions with Durable. It doesn’t load third-party
-plugins or run a Chord application server.
+At session open, a local Chord host collects static declarations from
+[Context](context.md) and [Review](review.md). Wu checks their names and
+ownership together before granting tools. The host closes once it has
+produced the snapshot. It owns no live resources. One Durable registry
+keeps the definitions for execution and recovery. Other built-ins still
+register directly. Wu doesn’t load code from the checkout as plugins.
 
-**Design target:** compose trusted application features as plugins in one
-local Chord host per active session. Give each feature one way to supply its
-tools, commands, guidance and views to the parts of Wu that use them. Keep a
-single Durable registry for execution. Ordinary functions stay ordinary
-functions. Start with explicit imports, not code discovered in a checkout.
-
-For example, [Review](review.md) should define the assignment, the report
-and how to present it. The same command and model tool must still go through
-Wu’s access checks. A plugin can declare a tool, but it can’t grant itself
-permission to run it. Durable runs the child. The terminal and the optional
-[viewer](review-viewer.md) describe the same work without starting it again.
+**Design target:** give trusted features one way to supply tools, commands,
+guidance and views to their consumers. A declaration can’t authorize itself.
+Keep session policy in Wu and execution in Durable. Ordinary functions stay
+ordinary functions.
 
 Adding a specialist should let its author concentrate on what makes the
 assignment different. A role can shape the request and result. New powers,
@@ -110,4 +106,4 @@ See [Development](../README.md#development) for the project checks.
 
 **Source:** [cli](../src/cli.ts) · [session](../src/session.ts) · [storage](../src/storage.ts) · [Rex viewer launch](../src/rex-watch.ts)
 
-**Tests:** [session](../tests/session.test.ts) · [print](../tests/print.test.ts) · [storage](../tests/storage.test.ts) · [review-watch](../tests/review-watch.test.ts)
+**Tests:** [features](../tests/features.test.ts) · [session](../tests/session.test.ts) · [print](../tests/print.test.ts) · [storage](../tests/storage.test.ts) · [review-watch](../tests/review-watch.test.ts)

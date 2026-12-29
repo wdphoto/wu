@@ -8,6 +8,10 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ## [Unreleased]
 
+### Changed
+
+- Wu now assembles Context and Review together at session open and checks for conflicting names before installing their tools.
+
 ### Fixed
 
 - After `/mcp logout`, Wu waits for the old HTTP client to finish closing before connecting a replacement or releasing the session writer lock.

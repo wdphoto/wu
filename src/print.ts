@@ -1,15 +1,8 @@
 /** Stream assistant text and committed review findings. Durable owns the work and its retries. */
 import type { Writable } from "node:stream";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import {
-  ToolResultEntry,
-  type ConversationView,
-  type EntryRecord,
-  type Cursor,
-  type EntryId,
-} from "@earendil-works/pi-durable";
+import type { ConversationView, Cursor, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { commandName } from "./commands.js";
-import { ReviewEntry, reviewName, unstructuredReview } from "./review.js";
 import { type CodingSession, live, textOf } from "./session.js";
 import { clean } from "./transcript.js";
 
@@ -51,25 +44,14 @@ async function stream(
     for (const entry of entries) {
       if (last !== undefined && entry.id <= last) continue;
       last = entry.id;
-      if (ReviewEntry.is(entry)) {
-        if (entry.data.phase === "active") continue;
-        const { result } = entry.data;
-        if (result.kind === "findings") {
-          chunk += boundary() + clean(result.text) + "\n";
-          if (!result.report && !result.truncated) diagnostic(unstructuredReview);
-        }
+      const result = session.describeResult(entry);
+      if (result) {
+        for (const message of result.diagnostics) diagnostic(message);
+        if (result.content !== undefined)
+          chunk += boundary() + clean(textOf(result.content)) + "\n";
         continue;
       }
       const msg = entry.model?.[0];
-      if (ToolResultEntry.is(entry) && msg?.role === "toolResult" && msg.toolName === reviewName) {
-        const { diagnostics } = entry.data;
-        for (const item of diagnostics) diagnostic(item.message);
-        if (!msg.isError)
-          chunk +=
-            boundary() +
-            clean(textOf(diagnostics.length ? msg.content.slice(0, -1) : msg.content)) +
-            "\n";
-      }
       if (msg?.role !== "assistant") continue;
       if (msg.stopReason === "error" || msg.stopReason === "aborted") {
         chunk += boundary();
@@ -129,10 +111,10 @@ async function stream(
   try {
     // If Durable cannot persist an abort, the provider may never return.
     // Let the owner close the harness and recover on the next open.
-    const command = commandName(prompt) === "/review";
-    if (command) {
+    const command = session.foregroundCommand;
+    if (commandName(prompt) === command.name) {
       const problem = await Promise.race([
-        session.review(prompt.slice("/review".length)),
+        command.run(session, prompt.slice(command.name.length)),
         abortFailed,
       ]);
       if (problem) throw Error(problem);

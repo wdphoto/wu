@@ -101,7 +101,7 @@ type ReviewInput = { scope: string; label?: string } & (
   | { source: "tool"; caller: TaskId }
 );
 type Findings = { kind: "findings"; text: string; truncated: boolean; report?: ReviewReport };
-type ReviewResult =
+export type ReviewResult =
   Findings | { kind: "interrupted" } | { kind: "stopped" } | { kind: "failed"; message: string };
 type CommandReview = { taskId: TaskId; scope: string };
 

@@ -8,6 +8,9 @@
 | Start from a concise description | Model calls `handoff` | Replaces active context, not the session |
 | Summarize the conversation | `/compact` | Adds a summary when Durable places it |
 
+Context supplies the history tools and handoff guidance together. Wu applies
+the session’s selection and caller checks before execution.
+
 Wu includes handoff guidance in the model’s instructions only when it offers
 `handoff`. That depends on the [built-in selection](tools.md#selecting-tools)
 in coding mode and the [fixed tool set](access.md#project-read-only) in

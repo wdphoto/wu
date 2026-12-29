@@ -1,4 +1,6 @@
-const descriptions = {
+import { reviewCommand } from "./review-command.js";
+
+const coreDescriptions = {
   "/context": "Explain context estimate",
   "/copy": "Copy last answer",
   "/compact": "Summarize context",
@@ -17,12 +19,26 @@ const descriptions = {
   "/reload": undefined,
   "/restore": undefined,
   "/resume": "Choose session",
-  "/review": "Ask a fresh read-only reviewer",
   "/session": "Show session details",
   "/theme": "Choose dark, light or terminal",
   "/thinking": "Set thinking level",
   "/usage": "Last turn tokens",
 };
+
+// Check the actual key before merging; an object literal would silently
+// overwrite a core entry. Preserve the compact menu's existing order.
+export function commandDescriptions(name: string) {
+  if (Object.hasOwn(coreDescriptions, name) || name.startsWith("/skill:"))
+    throw Error(`command ${name} claimed by both core and review`);
+  const entries: [string, string | undefined][] = Object.entries(coreDescriptions);
+  entries.splice(
+    entries.findIndex(([key]) => key === "/session"),
+    0,
+    [name, reviewCommand.description],
+  );
+  return Object.fromEntries(entries);
+}
+const descriptions = commandDescriptions(reviewCommand.name);
 
 /** Command tokens that a user template may not replace. */
 export function reservedCommand(name: string) {

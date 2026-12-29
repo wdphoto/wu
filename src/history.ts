@@ -1,8 +1,10 @@
+import type { Feature } from "./features.js";
 /** Own-conversation history recall and context handoff over Durable entries. */
 import type { Context } from "@earendil-works/chord/context";
 import {
   AssistantEntry,
   defineTool,
+  section,
   UserEntry,
   type Conversation,
   type ConversationId,
@@ -397,4 +399,26 @@ export function historyTools(options: HistoryOptions): ToolRegistration[] {
   });
 
   return [search, read, handoff];
+}
+
+export function contextFeature(
+  options: HistoryOptions & { readOnly: boolean; selectedTools: readonly string[] },
+): Feature {
+  return {
+    name: "context",
+    build: () => ({
+      order: 20,
+      tools: historyTools(options),
+      sections:
+        options.readOnly || options.selectedTools.includes(handoffName)
+          ? [
+              section(
+                "handoff",
+                () =>
+                  "Use the handoff tool only when the user asks for a context reset/handoff or a clear boundary makes a shorter continuation better. Its text starts a new context as its handoff user message; preserve the goal, decisions, relevant files and next steps. Do not use it to hide failures or unfinished work.",
+              ),
+            ]
+          : [],
+    }),
+  };
 }

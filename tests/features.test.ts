@@ -1,0 +1,241 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { assemble } from "../dist/features.js";
+import { contextFeature } from "../dist/history.js";
+import { reviewFeature } from "../dist/review-feature.js";
+
+const context = contextFeature({
+  readOnly: false,
+  selectedTools: ["handoff"],
+  root: () => undefined,
+  rootId: () => undefined,
+});
+test("linked feature conflicts name both owners before installation", async () => {
+  await assert.rejects(
+    assemble([context, { ...context, name: "other" }]),
+    /root tool history_search claimed by both context and other/,
+  );
+  await assert.rejects(
+    assemble([context, { name: "other", build: () => ({ ...context.build(), tools: [] }) }]),
+    /wu section handoff claimed by both context and other/,
+  );
+  await assert.rejects(assemble([context, context]), /plugin context/);
+});
+test("failed composition cannot poison another session", async () => {
+  await assert.rejects(
+    assemble([
+      context,
+      {
+        name: "broken",
+        build() {
+          throw Error("broken");
+        },
+      },
+    ]),
+    /broken/,
+  );
+  assert.deepEqual(
+    (await assemble([context])).tools.map((t) => t.name),
+    ["history_search", "history_read", "handoff"],
+  );
+});
+
+const review = reviewFeature({
+  reader: undefined,
+  isRoot: () => true,
+  recoveredRound: () => undefined,
+  checkoutProblem: () => undefined,
+});
+test("disabled Review still reserves command, model tool and historical identity", async () => {
+  const definitions = review.build().review;
+  assert.ok(definitions);
+  assert.equal(definitions.task.definition.name, "wu.review");
+  assert.throws(() => definitions.scope("check this"), /writable session/);
+  await assert.rejects(
+    assemble([review, { ...review, name: "duplicate" }]),
+    /command \/review claimed by both duplicate and review/,
+  );
+  const tool = context.build().tools[0];
+  assert.ok(tool);
+  await assert.rejects(
+    assemble([
+      review,
+      {
+        name: "extra",
+        build: () => ({ order: 30, tools: [{ ...tool, name: "review" }], sections: [] }),
+      },
+    ]),
+    /root tool review claimed by both review and extra/,
+  );
+});
+test("a new declaration cannot give itself a root grant or impersonate Review", async () => {
+  await assert.rejects(
+    assemble([{ ...context, name: "other" }]),
+    /No root grant for other tool history_search/,
+  );
+  await assert.rejects(assemble([{ ...review, name: "other" }]), /No review grant for other/);
+  const tool = context.build().tools[0];
+  assert.ok(tool);
+  await assert.rejects(
+    assemble([
+      {
+        name: "context",
+        build: () => ({ order: 20, tools: [{ ...tool, name: "surprise" }], sections: [] }),
+      },
+    ]),
+    /No root grant for context tool surprise/,
+  );
+});
+
+test("the actual command table rejects a duplicate before object keys can collapse", async () => {
+  const { commandDescriptions } = await import("../dist/commands.js");
+  assert.throws(
+    () => commandDescriptions("/quit"),
+    /command \/quit claimed by both core and review/,
+  );
+});
+
+test("the unconditionally installed recovery extension can only carry its one task", async () => {
+  const definitions = review.build().review;
+  assert.ok(definitions);
+  const { extension, tool } = definitions;
+  for (const name of ["tool-search", "mcp", "codemode"]) {
+    await assert.rejects(
+      assemble([
+        {
+          ...review,
+          build: () => ({
+            ...review.build(),
+            review: { ...definitions, extension: { ...extension, name } },
+          }),
+        },
+      ]),
+      new RegExp(`extension ${name} claimed by both core and review`),
+    );
+  }
+  for (const invalid of [
+    { ...extension, tools: tool.tools },
+    { ...extension, tasks: [] },
+    { ...extension, tasks: [definitions.task, definitions.task] },
+  ]) {
+    await assert.rejects(
+      assemble([
+        {
+          ...review,
+          build: () => ({ ...review.build(), review: { ...definitions, extension: invalid } }),
+        },
+      ]),
+      /wu-review must contain only/,
+    );
+  }
+});
+
+test("private grants are conversation-local, unique and confined", async () => {
+  const unexpected = () => {
+    throw Error("registration must not perform project reads");
+  };
+  const reader = {
+    cwd: process.cwd(),
+    review: true,
+    read: unexpected,
+    find: unexpected,
+    grep: unexpected,
+  };
+  const enabled = reviewFeature({
+    reader,
+    skills: [
+      {
+        name: "fixture",
+        description: "test",
+        path: "fixture/SKILL.md",
+        dir: "fixture",
+        body: "test",
+        disableModelInvocation: false,
+      },
+    ],
+    isRoot: () => true,
+    recoveredRound: () => undefined,
+    checkoutProblem: () => undefined,
+  });
+  const value = enabled.build();
+  const definitions = value.review;
+  assert.ok(definitions);
+  const child = definitions.child;
+  assert.ok(child?.tools);
+  const first = child.tools[0];
+  assert.ok(first);
+  await assemble([context, enabled]);
+  assert.ok(child.tools.some((tool) => tool.name === "review_skill"));
+  for (const tools of [
+    [...child.tools, { ...first, name: "bash" }],
+    [...child.tools, first],
+    child.tools.slice(1),
+    child.tools.map((tool) =>
+      tool.name === "review_report" ? { ...tool, callers: ["tools"] as const } : tool,
+    ),
+  ]) {
+    const invalid = { ...child, tools };
+    await assert.rejects(
+      assemble([
+        { ...enabled, build: () => ({ ...value, review: { ...definitions, child: invalid } }) },
+      ]),
+      /private reviewer tool|review_report must be model-only/,
+    );
+  }
+});
+
+test("nested callers cannot opt into the model-only review grant", async () => {
+  const value = review.build();
+  const definitions = value.review;
+  assert.ok(definitions);
+  const tool = definitions.tool;
+  const registration = tool.tools?.[0];
+  assert.ok(registration);
+  const invalid = { ...tool, tools: [{ ...registration, callers: ["model", "tools"] as const }] };
+  await assert.rejects(
+    assemble([
+      { ...review, build: () => ({ ...value, review: { ...definitions, tool: invalid } }) },
+    ]),
+    /model-only/,
+  );
+});
+
+test("handoff remains model-only", async () => {
+  const value = context.build();
+  const tools = value.tools.map((tool) =>
+    tool.name === "handoff" ? { ...tool, callers: ["tools"] as const } : tool,
+  );
+  await assert.rejects(
+    assemble([{ ...context, build: () => ({ ...value, tools }) }]),
+    /handoff must be model-only/,
+  );
+});
+
+test("Durable receives a task-only snapshot, never inherited or hidden recovery properties", async () => {
+  const value = review.build();
+  const definitions = value.review;
+  assert.ok(definitions);
+  const { extension, tool, task } = definitions;
+  class Inherited {
+    name = extension.name;
+    tasks = [task];
+    get tools() {
+      return tool.tools;
+    }
+    get hooks(): never {
+      throw Error("unexpected hook lookup");
+    }
+  }
+  for (const supplied of [
+    new Inherited(),
+    Object.defineProperty({ ...extension }, "tools", { value: tool.tools }),
+  ]) {
+    const result = await assemble([
+      { ...review, build: () => ({ ...value, review: { ...definitions, extension: supplied } }) },
+    ]);
+    assert.ok(result.review);
+    assert.equal(result.review.extension.tools, undefined);
+    assert.equal(result.review.extension.hooks, undefined);
+    assert.deepEqual(result.review.extension.tasks, [task]);
+  }
+});

@@ -52,11 +52,11 @@ import { spawn } from "node:child_process";
 import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
 import { userShell } from "./user-shell.js";
+import { reviewCommand } from "./review-command.js";
 import { commandName } from "./commands.js";
 import { thinkingLevels } from "./preferences.js";
 
-const help =
-  "/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId|cancel] · /thinking [level] · /theme [dark|light|terminal] · /reload [cancel] · /compact [instructions] · /review SCOPE · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit";
+const help = `/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId|cancel] · /thinking [level] · /theme [dark|light|terminal] · /reload [cancel] · /compact [instructions] · ${reviewCommand.usage} · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit`;
 const hotkeys =
   "Enter steer · Alt+Enter follow-up · Alt+Up edit queued prompts · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -1496,7 +1496,7 @@ async function edit(
     clearStatus();
     const rest = text.slice(cmd.length).trim();
     const [arg, extra] =
-      cmd === "/model" || cmd === "/compact" || cmd === "/review"
+      cmd === "/model" || cmd === "/compact" || cmd === session.foregroundCommand.name
         ? [rest, undefined]
         : rest.split(/\s+/, 2);
     const next = exitCommands.get(cmd);
@@ -1515,7 +1515,7 @@ async function edit(
           "/dismiss",
           "/model",
           "/compact",
-          "/review",
+          session.foregroundCommand.name,
           "/thinking",
           "/theme",
           "/mcp",
@@ -1730,7 +1730,7 @@ async function edit(
         pendingReload = undefined;
         throw error;
       }
-    } else if (cmd === "/review") {
+    } else if (cmd === session.foregroundCommand.name) {
       // A standalone review owns the foreground and returns failures as
       // notices, not root run failures. Never carry a reload across it.
       pendingReload = undefined;
@@ -1738,7 +1738,7 @@ async function edit(
       // rejected concurrent review attempts until their own waiters return.
       standaloneReviews++;
       try {
-        const result = await session.review(rest);
+        const result = await session.foregroundCommand.run(session, rest);
         if (result) note = result;
         // Keep a runtime launch warning that arrived while the review ran.
       } finally {

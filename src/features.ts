@@ -1,0 +1,144 @@
+import type { ReviewDefinitions } from "./review-feature.js";
+import type { ToolRegistration, PromptSection } from "@earendil-works/pi-durable";
+import { reportToolName } from "./review-report.js";
+import { reviewName, reviewTaskName } from "./review.js";
+import { reviewCommand } from "./review-command.js";
+import { commandChoices } from "./commands.js";
+import { historyReadName, historySearchName, handoffName } from "./history.js";
+
+export interface Contribution {
+  order: number;
+  review?: ReviewDefinitions;
+  tools: readonly ToolRegistration[];
+  sections: readonly PromptSection[];
+}
+export interface Feature {
+  name: string;
+  build(): Contribution;
+}
+
+export async function assemble(features: readonly Feature[]) {
+  const owners = new Map<string, string>();
+  function claim(owner: string, key: string) {
+    const previous = owners.get(key);
+    if (previous !== undefined) throw Error(`${key} claimed by both ${previous} and ${owner}`);
+    owners.set(key, owner);
+  }
+  claim("core", "plugin wu");
+  for (const feature of features) claim(feature.name, `plugin ${feature.name}`);
+  // Commands such as --version do not need to load the Chord host.
+  const { compose } = await import("./assembly.js");
+  const rows = await compose(features);
+  if (rows.length !== features.length) throw Error("Incomplete Wu feature composition");
+  let review: ReviewDefinitions | undefined;
+  for (const { value } of commandChoices)
+    if (value !== reviewCommand.name) claim("core", `command ${value}`);
+  for (const name of ["wu", "coding-tools", "mcp", "codemode", "tool-search"])
+    claim("core", `extension ${name}`);
+  for (const name of [
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "find",
+    "grep",
+    "codemode",
+    "web_search",
+    "web_fetch",
+    "tool_search",
+  ])
+    claim("core", `root tool ${name}`);
+  for (const key of ["preamble", "cwd", "skills"]) claim("core", `wu section ${key}`);
+  // Only root tools share a name table. The private reader has its own read/find/grep.
+  for (const { plugin, value } of rows) {
+    if (value.review) {
+      review = value.review;
+      claim(plugin, `command ${review.command.name}`);
+      claim(plugin, `task ${review.task.definition.name}`);
+      if (review.command !== reviewCommand)
+        throw Error(`${plugin} lacks a matching command reservation for ${review.command.name}`);
+      for (const extension of [review.tool, review.child, review.extension])
+        if (extension) claim(plugin, `extension ${extension.name}`);
+      for (const tool of review.tool.tools ?? []) claim(plugin, `root tool ${tool.name}`);
+      review = validatedReview(review);
+    }
+    for (const tool of value.tools) claim(plugin, `root tool ${tool.name}`);
+    for (const section of value.sections) {
+      if (section.key.startsWith("instructions:"))
+        throw Error(`${plugin} claimed a reserved instruction section`);
+      claim(plugin, `wu section ${section.key}`);
+    }
+  }
+  // The fixed read-only profile admits these extras without consulting user
+  // preferences. A new declaration alone must never grow that grant.
+  const contextNames = new Set([historyReadName, historySearchName, handoffName]);
+  for (const { plugin, value } of rows) {
+    for (const tool of value.tools) {
+      if (plugin !== "context" || !contextNames.has(tool.name))
+        throw Error(`No root grant for ${plugin} tool ${tool.name}`);
+      if (tool.name === handoffName) requireModelOnly(tool);
+    }
+    if (value.review && plugin !== "review") throw Error(`No review grant for ${plugin}`);
+  }
+  return {
+    review,
+    tools: rows.flatMap((row) => row.value.tools),
+    sections: rows.flatMap((row) => row.value.sections),
+  };
+}
+
+function requireModelOnly(tool: ToolRegistration) {
+  if (tool.callers?.length !== 1 || tool.callers[0] !== "model")
+    throw Error(`${tool.name} must be model-only`);
+}
+
+// These identities are persisted. In particular the recovery extension is
+// installed even with no grants; it cannot contribute hooks or tools.
+function validatedReview(review: ReviewDefinitions): ReviewDefinitions {
+  const { extension, task, tool, child } = review;
+  if (
+    extension.name !== "wu-review" ||
+    task.definition.name !== reviewTaskName ||
+    extension.tasks?.length !== 1 ||
+    extension.tasks[0] !== task ||
+    Object.keys(extension).some((key) => key !== "name" && key !== "tasks")
+  )
+    throw Error(`wu-review must contain only the ${reviewTaskName} task`);
+  const registrations = tool.tools;
+  const registration = registrations?.[0];
+  if (
+    tool.name !== "wu-review-tool" ||
+    registrations?.length !== 1 ||
+    registration?.name !== reviewName ||
+    Object.keys(tool).some((key) => key !== "name" && key !== "tools")
+  )
+    throw Error("wu-review-tool must contain only the review tool");
+  requireModelOnly(registration);
+  if (
+    child &&
+    (child.name !== "wu-review-reader" ||
+      Object.keys(child).some((key) => key !== "name" && key !== "tools" && key !== "hooks"))
+  )
+    throw Error("Invalid private wu-review-reader extension");
+  // Durable reads properties through the prototype chain. Install only the
+  // fields we own, never the supplied extension objects or their accessors.
+  const snapshot: ReviewDefinitions = {
+    ...review,
+    task,
+    extension: { name: "wu-review", tasks: [task] },
+    tool: { name: "wu-review-tool", tools: [registration] },
+    child: undefined,
+  };
+  if (!child) return snapshot;
+  const tools = [...(child.tools ?? [])];
+  const allowed = new Set(["read", "find", "grep", "diff", reportToolName, "review_skill"]);
+  for (const registration of tools) {
+    if (!allowed.delete(registration.name))
+      throw Error(`Unexpected or duplicate private reviewer tool ${registration.name}`);
+    if (registration.name === reportToolName) requireModelOnly(registration);
+  }
+  allowed.delete("review_skill");
+  if (allowed.size) throw Error(`Missing private reviewer tool: ${[...allowed].join(", ")}`);
+  snapshot.child = { name: "wu-review-reader", tools, hooks: child.hooks };
+  return snapshot;
+}

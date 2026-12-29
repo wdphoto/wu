@@ -10,6 +10,11 @@ manual compaction while active. The model can also call `review` during a
 turn and wait for the result. Both require `read`, confined project access
 and no unresolved interruption. Nested tools can’t start reviews.
 
+Review supplies the command, model tool, private reader, task definitions
+and descriptions of saved results. Wu reserves the command before loading
+templates and checks access and idle state at admission. Reading a saved
+result doesn’t depend on permission to start a new review or on a viewer.
+
 ## What the reviewer sees
 
 Durable runs one child conversation in the same harness. It inherits model,
