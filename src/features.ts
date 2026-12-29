@@ -6,7 +6,12 @@ import { reviewCommand } from "./review-command.js";
 import { commandChoices } from "./commands.js";
 import { historyReadName, historySearchName, handoffName } from "./history.js";
 
+import type { codingToolsFor, readOnlyTools, ToolGuard } from "./tools.js";
 export interface Contribution {
+  coding?: (
+    context: readonly ToolRegistration[],
+    web: readonly ToolRegistration[],
+  ) => ReturnType<typeof codingToolsFor | typeof readOnlyTools>;
   order: number;
   review?: ReviewDefinitions;
   tools: readonly ToolRegistration[];
@@ -17,7 +22,12 @@ export interface Feature {
   build(): Contribution;
 }
 
-export async function assemble(features: readonly Feature[]) {
+export interface CodemodeService {
+  guard: ToolGuard;
+  allowed: () => readonly string[];
+  retain(close: () => Promise<void>): void;
+}
+export async function assemble(features: readonly Feature[], services?: CodemodeService) {
   const owners = new Map<string, string>();
   function claim(owner: string, key: string) {
     const previous = owners.get(key);
@@ -25,32 +35,23 @@ export async function assemble(features: readonly Feature[]) {
     owners.set(key, owner);
   }
   claim("core", "plugin wu");
+  claim("core", "plugin codemode");
   for (const feature of features) claim(feature.name, `plugin ${feature.name}`);
   // Commands such as --version do not need to load the Chord host.
   const { compose } = await import("./assembly.js");
-  const rows = await compose(features);
+  const { rows, codemode } = await compose(features, services);
   if (rows.length !== features.length) throw Error("Incomplete Wu feature composition");
   let review: ReviewDefinitions | undefined;
   for (const { value } of commandChoices)
     if (value !== reviewCommand.name) claim("core", `command ${value}`);
   for (const name of ["wu", "coding-tools", "mcp", "codemode", "tool-search"])
     claim("core", `extension ${name}`);
-  for (const name of [
-    "read",
-    "write",
-    "edit",
-    "bash",
-    "find",
-    "grep",
-    "codemode",
-    "web_search",
-    "web_fetch",
-    "tool_search",
-  ])
+  for (const name of ["read", "write", "edit", "bash", "find", "grep", "codemode", "tool_search"])
     claim("core", `root tool ${name}`);
-  for (const key of ["preamble", "cwd", "skills"]) claim("core", `wu section ${key}`);
+
   // Only root tools share a name table. The private reader has its own read/find/grep.
   for (const { plugin, value } of rows) {
+    if (value.coding && plugin !== "coding") throw Error(`No coding grant for ${plugin}`);
     if (value.review) {
       review = value.review;
       claim(plugin, `command ${review.command.name}`);
@@ -64,8 +65,12 @@ export async function assemble(features: readonly Feature[]) {
     }
     for (const tool of value.tools) claim(plugin, `root tool ${tool.name}`);
     for (const section of value.sections) {
-      if (section.key.startsWith("instructions:"))
-        throw Error(`${plugin} claimed a reserved instruction section`);
+      if (
+        plugin !== "prompt" &&
+        (["preamble", "cwd", "skills"].includes(section.key) ||
+          section.key.startsWith("instructions:"))
+      )
+        throw Error(`${plugin} claimed a reserved prompt section`);
       claim(plugin, `wu section ${section.key}`);
     }
   }
@@ -74,15 +79,21 @@ export async function assemble(features: readonly Feature[]) {
   const contextNames = new Set([historyReadName, historySearchName, handoffName]);
   for (const { plugin, value } of rows) {
     for (const tool of value.tools) {
+      if (plugin === "web" && (tool.name === "web_search" || tool.name === "web_fetch")) continue;
       if (plugin !== "context" || !contextNames.has(tool.name))
         throw Error(`No root grant for ${plugin} tool ${tool.name}`);
       if (tool.name === handoffName) requireModelOnly(tool);
     }
     if (value.review && plugin !== "review") throw Error(`No review grant for ${plugin}`);
   }
+  const tools = rows.flatMap((row) => (row.plugin === "context" ? row.value.tools : []));
+  const web = rows.flatMap((row) => (row.plugin === "web" ? row.value.tools : []));
+  const coding = rows.find((row) => row.plugin === "coding")?.value.coding;
   return {
     review,
-    tools: rows.flatMap((row) => row.value.tools),
+    tools,
+    codemode,
+    coding: coding?.(tools, web),
     sections: rows.flatMap((row) => row.value.sections),
   };
 }

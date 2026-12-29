@@ -46,6 +46,11 @@ limit isn’t a storage limit.
 
 ## Codemode
 
+Wu activates the sandbox only for a coding writer with Codemode selected
+or enabled by MCP. The session’s Chord host owns the sandbox. Concurrent
+close requests join the same shutdown. Even on failed open, Wu waits for
+Durable to stop and the sandbox to close before releasing the writer.
+
 A model can run JavaScript in Pi’s sandbox and call allowed tools from the
 script. With `read` enabled, this example compares the text returned by two
 reads. Large files can be truncated, so a match doesn’t prove the files are
@@ -63,6 +68,6 @@ call blocks [continuation](recovery.md).
 
 ---
 
-**Source:** [tools](../src/tools.ts) · [session](../src/session.ts) · [preferences](../src/preferences.ts)
+**Source:** [assembly](../src/assembly.ts) · [tool features](../src/tool-features.ts) · [tools](../src/tools.ts) · [session](../src/session.ts) · [preferences](../src/preferences.ts)
 
 **Tests:** [access](../tests/access.test.ts) · [codemode](../tests/codemode.test.ts) · [preferences](../tests/preferences.test.ts)

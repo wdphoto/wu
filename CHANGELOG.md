@@ -10,9 +10,11 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ### Changed
 
-- Wu now assembles Context and Review together at session open and checks for conflicting names before installing their tools.
+- Wu now assembles Prompt, Context, Review, Coding and Web together at session open and checks for conflicting names before installing their tools.
 
 ### Fixed
+
+- Inspect-only sessions no longer create a Codemode sandbox. Concurrent closes now wait for the same shutdown before releasing the writer.
 
 - After `/mcp logout`, Wu waits for the old HTTP client to finish closing before connecting a replacement or releasing the session writer lock.
 - Reopening an interrupted model-requested review without `read` now delivers its committed report or freeform findings instead of an interrupted-tool error. Unstarted queued reviews still report “Review interrupted,” and new calls without `read` remain unavailable.

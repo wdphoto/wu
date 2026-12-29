@@ -11,6 +11,7 @@ import {
   fauxProvider,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { ConversationTranscript, Harness } from "@earendil-works/pi-durable";
 import { createFreshSessionFile, lockSession, project } from "../dist/storage.js";
@@ -104,7 +105,8 @@ test("old history is inspect-only in a replacement checkout", async (t) => {
       await writeFile(join(cwd, "AGENTS.md"), "replacement instructions");
       const replacement = fauxSession(cwd, file);
       replacement.fake.setResponses([reply("must not run")]);
-      const session = await replacement.open(undefined, false, { defaultTools: [] });
+      const close = t.mock.method(CodemodeSandbox.prototype, "close");
+      const session = await replacement.open(undefined, false, { defaultTools: ["codemode"] });
       try {
         assert.equal(session.inspectOnly, "checkout-changed");
         assert.equal(session.promptTotal, 1);
@@ -139,6 +141,7 @@ test("old history is inspect-only in a replacement checkout", async (t) => {
       } finally {
         await session.close();
       }
+      assert.equal(close.mock.callCount(), 0);
       assert.ok((await readFile(file)).equals(before), "inspection changed the source database");
       assert.ok((await walBytes()).equals(walBefore), "inspection changed the source WAL");
       assert.equal(runCli(cwd, ["-c", "-p", "next"]).status, 1);
@@ -1052,5 +1055,49 @@ test("a writable picker selection never retries by pathname after a checkout swa
       await opened.close();
     }, /Session unavailable or changed/);
     assert.equal(probes, 1);
+  });
+});
+
+test("a selected database replaced while composing services is not opened", async (t) => {
+  const { home, cwd } = await checkout(t);
+  await withHome(home, async () => {
+    const file = (await project(cwd)).fresh();
+    const { fake, open } = fauxSession(cwd, file);
+    fake.setResponses([reply("original")]);
+    const first = await open();
+    try {
+      await first.send("selected prompt");
+    } finally {
+      await first.close();
+    }
+    const selected = (await project(cwd)).inspectable[0];
+    assert.ok(selected && !selected.inspectOnly);
+    const exec = DatabaseSync.prototype.exec;
+    const prepare = DatabaseSync.prototype.prepare;
+    let locked = false,
+      swapped = false;
+    t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+      exec.call(this, sql);
+      if (sql === "BEGIN IMMEDIATE") locked = true;
+    });
+    t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+      if (locked && !swapped && sql.includes("FROM durable_schema JOIN durable_metadata")) {
+        queueMicrotask(() => {
+          if (swapped) return;
+          swapped = true;
+          fsSync.renameSync(file, file + ".old");
+          fsSync.copyFileSync(file + ".old", file);
+        });
+      }
+      return prepare.call(this, sql);
+    });
+    await assert.rejects(async () => {
+      const s = await openSession(selected, cwd, createModels(), undefined, undefined, undefined, {
+        defaultTools: ["codemode"],
+      });
+      await s.close();
+    }, /Session unavailable or changed/);
+    assert.ok(swapped);
+    lockSession(file).release();
   });
 });

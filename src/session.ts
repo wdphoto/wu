@@ -59,7 +59,6 @@ import {
   InboxDoc,
   LiveDoc,
   ToolTask,
-  section,
   type AgentState,
   type LiveState,
   type Conversation,
@@ -70,29 +69,17 @@ import {
   type TranscriptView,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import {
-  codemodeToolsFor,
-  codingToolsFor,
-  readOnlyTools,
-  withToolGuard,
-  type ToolGuard,
-} from "./tools.js";
+
+import { withToolGuard, type ToolGuard } from "./tools.js";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { loadMcpConfig, mcpAuthPath, mcpConfigPath, type LoadedMcpConfig } from "./mcp-config.js";
 import { contextFeature } from "./history.js";
+import { promptFeature } from "./prompt-feature.js";
 import { assemble } from "./features.js";
-import { ollamaWebTools, readOllamaWebKey, type OllamaWebOptions } from "./ollama-web.js";
+import { codingFeature, webFeature } from "./tool-features.js";
+import type { OllamaWebOptions } from "./ollama-web.js";
 import { reservedCommand } from "./commands.js";
-import {
-  expandSkill,
-  expandTemplate,
-  instructionPrompt,
-  instructionSectionKeys,
-  loadResources,
-  skillsPrompt,
-  type Resources,
-} from "./resources.js";
+import { expandSkill, expandTemplate, loadResources, type Resources } from "./resources.js";
 import { entriesRequireCodemode, McpManager } from "./mcp.js";
 import type { ProjectReader } from "./project-read.js";
 import { defaultToolNames, isThinkingLevel, type ToolName } from "./preferences.js";
@@ -866,14 +853,10 @@ export function hasQueuedWrite(inbox: unknown) {
   );
 }
 
-function instructionSections(resources: Resources) {
-  const loaded = resources.instructions.files.filter((file) => file.status === "loaded");
-  const keys = instructionSectionKeys(resources.instructions.files);
-  return loaded.map((file, index) =>
-    section(keys[index] ?? file.path, () => instructionPrompt(file), { tag: false }),
-  );
+interface SessionOwner {
+  writer?: ReturnType<typeof lockSession>;
+  close?: () => Promise<void>;
 }
-
 export async function openSession(
   target: string | SessionSummary,
   cwd: string,
@@ -888,8 +871,10 @@ export async function openSession(
   let nextOptions = options;
   let restarted = false;
   for (;;) {
+    const owner: SessionOwner = {};
     try {
       return await openSessionAttempt(
+        owner,
         nextTarget,
         cwd,
         models,
@@ -899,6 +884,12 @@ export async function openSession(
         nextOptions,
       );
     } catch (err) {
+      // Includes failures during composition, registry installation and the recovery probe.
+      try {
+        await owner.close?.();
+      } finally {
+        owner.writer?.release();
+      }
       if (!(err instanceof RestartInspectOnly) || restarted) throw err;
       // A selected snapshot must never become a bare path after we drop its lock.
       if (typeof target !== "string")
@@ -912,6 +903,7 @@ export async function openSession(
 }
 
 async function openSessionAttempt(
+  owner: SessionOwner,
   target: string | SessionSummary,
   cwd: string,
   models: Models,
@@ -1007,14 +999,10 @@ async function openSessionAttempt(
   let harness: Harness;
   let rootConversation: Conversation | undefined;
   const ollama = options.ollamaWeb;
-  const webTools =
-    !readOnly &&
-    !projectState.inspectOnly &&
-    ollama &&
-    (selectedTools.includes("web_search") || selectedTools.includes("web_fetch")) &&
-    (await readOllamaWebKey(ollama, AbortSignal.timeout(1500)).catch(() => undefined))
-      ? ollamaWebTools({ ...ollama, checkoutProblem })
-      : [];
+  const web = await webFeature(
+    !readOnly && !projectState.inspectOnly && ollama ? { ...ollama, checkoutProblem } : undefined,
+    selectedTools,
+  );
   const noticeListeners = new Set<(text: string) => void>();
   function notifyNotice(text: string) {
     const message = boundedNotice(text);
@@ -1050,29 +1038,80 @@ async function openSessionAttempt(
   }
   let recoveredReviewRound: TaskId | undefined;
   let nextLabel: ReturnType<typeof reviewLabels> | undefined;
-  const features = await assemble([
-    contextFeature({
-      readOnly: Boolean(reader),
-      selectedTools,
-      root: () => rootConversation,
-      rootId: () => rootId,
-    }),
-    reviewFeature({
-      nextLabel: async () => nextLabel?.(),
-      reader:
-        !readOnly && !projectState.inspectOnly && selectedTools.includes("read")
-          ? reviewerReader(cwd)
-          : undefined,
-      isRoot: (id) => id === rootId,
-      recoveredRound: () => recoveredReviewRound,
-      watch: startReviewWatch,
-      skills: resources?.skills,
-      instructionPaths: resources?.instructions.files
-        .filter((file) => file.scope === "project")
-        .map((file) => relative(cwd, file.path)),
-      checkoutProblem,
-    }),
-  ]);
+  let inspectionDir: string | undefined;
+  let storageFile = file;
+  let createdFresh = false;
+  let lockedAccess: ReturnType<typeof classifySession> | undefined;
+  let fileIdentity: { dev: number; ino: number } | undefined;
+  let untouchedFingerprint: string | undefined;
+  let removedUntouchedDatabase = false;
+  let checkpointDatabase:
+    | (() => Promise<{ busy: number; log: number; checkpointed: number }>)
+    | undefined;
+  if (!projectState.inspectOnly) {
+    owner.writer = lockSession(file);
+    if (typeof target !== "string") await verifySelection(target);
+    await checkExpectedFile();
+    const lockedIdentity = await projectIdentity(cwd);
+    if (!openedIdentity || lockedIdentity !== openedIdentity) throw Error(CHANGED_OPENING);
+    await checkExpectedFile();
+    const lockedModeError = modeError(sessionReadOnly(file));
+    if (lockedModeError) throw lockedModeError;
+    lockedAccess = classifySession(file, lockedIdentity);
+    if (lockedAccess === "missing") {
+      if (options.expectedFile)
+        throw Error("Session unavailable or changed. Choose again with wu -r.");
+      createdFresh = true;
+    }
+    if (
+      lockedAccess === "legacy" ||
+      lockedAccess === "checkout-changed" ||
+      lockedAccess === "checkout-unavailable"
+    ) {
+      owner.writer?.release();
+      owner.writer = undefined;
+      projectState.inspectOnly = lockedAccess;
+    }
+  }
+  const writer = owner.writer;
+  const useSandbox = writer && !reader && selectedTools.includes("codemode");
+  const features = await assemble(
+    [
+      promptFeature(cwd, readOnly, resources, selectedTools.includes("read")),
+      codingFeature(reader, toolGuard, selectedTools, () => [...extraAllowed]),
+      web,
+      contextFeature({
+        readOnly: Boolean(reader),
+        selectedTools,
+        root: () => rootConversation,
+        rootId: () => rootId,
+      }),
+      reviewFeature({
+        nextLabel: async () => nextLabel?.(),
+        reader:
+          !readOnly && !projectState.inspectOnly && selectedTools.includes("read")
+            ? reviewerReader(cwd)
+            : undefined,
+        isRoot: (id) => id === rootId,
+        recoveredRound: () => recoveredReviewRound,
+        watch: startReviewWatch,
+        skills: resources?.skills,
+        instructionPaths: resources?.instructions.files
+          .filter((file) => file.scope === "project")
+          .map((file) => relative(cwd, file.path)),
+        checkoutProblem,
+      }),
+    ],
+    useSandbox
+      ? {
+          guard: toolGuard,
+          allowed: () => [...selectedTools, ...extraAllowed],
+          retain(close) {
+            owner.close = close;
+          },
+        }
+      : undefined,
+  );
   if (!features.review) throw Error("Missing Review definitions for session recovery");
   const review = features.review;
   if (review.child) {
@@ -1102,46 +1141,12 @@ async function openSessionAttempt(
   let mcpNamingCurrent = false;
   let mcpToolSearchInstalled = false;
   let registeredMcpToolNames: string[] = [];
-  let codemodeSandbox: CodemodeSandbox | undefined;
-  let sandboxClosed = false;
-  async function closeSandbox() {
-    if (!codemodeSandbox || sandboxClosed) return;
-    sandboxClosed = true;
-    await codemodeSandbox.close().catch(() => {});
-  }
-  registry.install(
-    reader
-      ? readOnlyTools(reader, toolGuard, features.tools)
-      : codingToolsFor(toolGuard, selectedTools, () => [...extraAllowed], [
-          ...features.tools,
-          ...webTools,
-        ]),
-  );
+  if (!features.coding) throw Error("Missing Coding definitions");
+  registry.install(features.coding);
   registry.install(
     defineExtension({
       name: "wu",
-      sections: [
-        section(
-          "preamble",
-          () =>
-            readOnly
-              ? "You are Wu, a concise coding agent in read-only mode. Find files by name, search text and read project-relative text files. You cannot edit files or run commands."
-              : "You are Wu, a concise coding agent. Inspect before editing. Verify your work. Ask before destructive actions.",
-          { tag: false },
-        ),
-        section("cwd", () => cwd),
-        // One untagged section per loaded instruction file, keyed by a digest of the
-        // ordered path set plus its position: a content edit patches one section and a
-        // membership or candidate change restates the whole set in root-to-launch order.
-        ...(resources ? instructionSections(resources) : []),
-        // The section tells the model to load skills with `read`; without that
-        // tool the workflow cannot run. `/skill:name` still works from the
-        // snapshotted bodies.
-        ...(resources && selectedTools.includes("read") && skillsPrompt(resources.skills)
-          ? [section("skills", () => skillsPrompt(resources?.skills ?? []))]
-          : []),
-        ...features.sections,
-      ],
+      sections: features.sections,
       hooks: [
         hook(GenerationTask, {
           async beforeRequest(_request, api, context) {
@@ -1229,12 +1234,7 @@ async function openSessionAttempt(
       ],
     }),
   );
-  if (!reader && selectedTools.includes("codemode")) {
-    codemodeSandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
-    registry.install(
-      codemodeToolsFor(codemodeSandbox, toolGuard, () => [...selectedTools, ...extraAllowed]),
-    );
-  }
+  if (features.codemode) registry.install(features.codemode);
   function syncMcpTools() {
     if (!mcp) return;
     if (mcp.requiresToolSearch() && !mcpToolSearchInstalled) {
@@ -1265,47 +1265,6 @@ async function openSessionAttempt(
     }
   }
 
-  let writer: ReturnType<typeof lockSession> | undefined;
-  let inspectionDir: string | undefined;
-  let storageFile = file;
-  let createdFresh = false;
-  let fileIdentity: { dev: number; ino: number } | undefined;
-  let untouchedFingerprint: string | undefined;
-  let removedUntouchedDatabase = false;
-  let checkpointDatabase:
-    | (() => Promise<{ busy: number; log: number; checkpointed: number }>)
-    | undefined;
-  if (!projectState.inspectOnly) {
-    writer = lockSession(file);
-    try {
-      if (typeof target !== "string") await verifySelection(target);
-      await checkExpectedFile();
-      const lockedIdentity = await projectIdentity(cwd);
-      if (!openedIdentity || lockedIdentity !== openedIdentity) throw Error(CHANGED_OPENING);
-      await checkExpectedFile();
-      const lockedModeError = modeError(sessionReadOnly(file));
-      if (lockedModeError) throw lockedModeError;
-      const lockedAccess = classifySession(file, lockedIdentity);
-      if (lockedAccess === "missing") {
-        if (options.expectedFile)
-          throw Error("Session unavailable or changed. Choose again with wu -r.");
-        createdFresh = true;
-      }
-      if (
-        lockedAccess === "legacy" ||
-        lockedAccess === "checkout-changed" ||
-        lockedAccess === "checkout-unavailable"
-      ) {
-        writer?.release();
-        writer = undefined;
-        projectState.inspectOnly = lockedAccess;
-      }
-    } catch (err) {
-      writer?.release();
-      writer = undefined;
-      throw err;
-    }
-  }
   if (projectState.inspectOnly) {
     // Never open the legacy session writable: snapshot it to a private
     // temporary file so inspection cannot migrate, lock or advance the original.
@@ -1405,6 +1364,19 @@ async function openSessionAttempt(
     }
     throw new RestartInspectOnly(file);
   }
+  // Chord activation and the recovery probe both yield after the locked
+  // classification. Never let a replacement inherit that admission.
+  async function revalidateExisting() {
+    if (!writer || createdFresh) return;
+    writer.checkExisting();
+    if (typeof target !== "string") await verifySelection(target);
+    writer.checkExisting();
+    const problem = modeError(sessionReadOnly(file));
+    if (problem) throw problem;
+    if (classifySession(file, openedIdentity) !== lockedAccess)
+      throw Error("Session unavailable or changed. Choose again with wu -r.");
+  }
+  if (writer && !createdFresh) await revalidateExisting();
   if (!projectState.inspectOnly && !createdFresh && sessionHasPendingWork(file)) {
     // Validate the checkout through an isolated snapshot before letting a
     // writable harness reconcile interrupted work in the original file.
@@ -1432,15 +1404,10 @@ async function openSessionAttempt(
         projectState.inspectOnly = "checkout-changed";
         throw new RestartInspectOnly(file);
       }
-    } catch (err) {
-      writer?.release();
-      writer = undefined;
-      if (probeDir) await rm(probeDir, { recursive: true, force: true }).catch(() => {});
-      if (err instanceof RestartInspectOnly) throw err;
-      throw err;
     } finally {
       if (probeDir) await rm(probeDir, { recursive: true, force: true }).catch(() => {});
     }
+    await revalidateExisting();
   }
   const inspectOnly = Boolean(projectState.inspectOnly);
   let inspectMessage = projectState.inspectOnly
@@ -1456,6 +1423,7 @@ async function openSessionAttempt(
     let guardOpenCommits = !inspectOnly;
     let openWrites = 0;
     const storageGuard = () => {
+      if (!createdFresh) writer?.checkExisting();
       fresh?.check();
       return options.expectedFile
         ? (expectedFileProblem() ?? checkoutProblem())
@@ -1817,6 +1785,7 @@ async function openSessionAttempt(
       let cancelGate = Promise.withResolvers<void>();
       let admissionAbort = new AbortController();
       let closing = false;
+      let shutdown: Promise<void> | undefined;
       let settlingRecoveredRun = false;
       function invalidatePending() {
         generation++;
@@ -2742,78 +2711,86 @@ async function openSessionAttempt(
             );
           throw Error([result.reason, result.detail].filter(Boolean).join(": "));
         },
-        async close() {
-          closing = true;
-          invalidatePending();
-          try {
-            await watch.stop();
-          } finally {
-            let closed = false;
-            const cleanupEligible = Boolean(
-              options.cleanupIfUntouched &&
-                createdFresh &&
-                !admittedInput &&
-                !meaningfulConfig &&
-                !inspectionDir &&
-                fileIdentity &&
-                untouchedFingerprint,
-            );
-            const baselineIdentity = fileIdentity;
-            let cleanupOwned = false;
-            if (cleanupEligible && baselineIdentity && untouchedFingerprint) {
-              const current = await lstat(file).catch(() => undefined);
-              const sameRegularFile = Boolean(
-                current?.isFile() &&
-                  current.dev === baselineIdentity.dev &&
-                  current.ino === baselineIdentity.ino,
-              );
-              if (sameRegularFile) {
-                const content = await readFile(file).catch(() => undefined);
-                const currentFingerprint = content
-                  ? createHash("sha256").update(content).digest("hex")
-                  : undefined;
-                cleanupOwned = currentFingerprint === untouchedFingerprint;
-              }
-              if (!cleanupOwned) fileIdentity = undefined;
-            }
-            try {
-              await harness.close(ctx);
-              closed = true;
-            } finally {
-              try {
-                await closeSandbox();
-                await mcp?.close().catch(() => {});
-                // A fresh session closed without ever admitting input is just
-                // scaffolding. Remove its database only if the path still holds
-                // the database Wu opened; keep the lock file in place.
-                if (closed && cleanupEligible && cleanupOwned && baselineIdentity) {
-                  const current = await lstat(file).catch(() => undefined);
-                  if (
-                    current?.isFile() &&
-                    current.dev === baselineIdentity.dev &&
-                    current.ino === baselineIdentity.ino
-                  ) {
-                    let removed = false;
-                    try {
-                      await rm(file);
-                      removed = true;
-                    } catch {
-                      /* keep the replacement or unremovable file */
-                    }
-                    for (const suffix of ["-wal", "-shm"])
-                      await rm(file + suffix, { force: true }).catch(() => {});
-                    if (removed) removedUntouchedDatabase = true;
-                  } else if (fileIdentity === baselineIdentity) fileIdentity = undefined;
-                }
-              } finally {
-                writer?.release();
-                if (inspectionDir)
-                  await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
-              }
-            }
-          }
+        close() {
+          if (shutdown) return shutdown;
+          // Publish before abort listeners can synchronously call close again.
+          const { promise, resolve, reject } = Promise.withResolvers<void>();
+          shutdown = promise;
+          void closeSession().then(resolve, reject);
+          return shutdown;
         },
       };
+      async function closeSession() {
+        closing = true;
+        invalidatePending();
+        try {
+          await watch.stop();
+        } finally {
+          let closed = false;
+          const cleanupEligible = Boolean(
+            options.cleanupIfUntouched &&
+              createdFresh &&
+              !admittedInput &&
+              !meaningfulConfig &&
+              !inspectionDir &&
+              fileIdentity &&
+              untouchedFingerprint,
+          );
+          const baselineIdentity = fileIdentity;
+          let cleanupOwned = false;
+          if (cleanupEligible && baselineIdentity && untouchedFingerprint) {
+            const current = await lstat(file).catch(() => undefined);
+            const sameRegularFile = Boolean(
+              current?.isFile() &&
+                current.dev === baselineIdentity.dev &&
+                current.ino === baselineIdentity.ino,
+            );
+            if (sameRegularFile) {
+              const content = await readFile(file).catch(() => undefined);
+              const currentFingerprint = content
+                ? createHash("sha256").update(content).digest("hex")
+                : undefined;
+              cleanupOwned = currentFingerprint === untouchedFingerprint;
+            }
+            if (!cleanupOwned) fileIdentity = undefined;
+          }
+          try {
+            await harness.close(ctx);
+            closed = true;
+          } finally {
+            try {
+              await mcp?.close().catch(() => {});
+              await owner.close?.();
+              // A fresh session closed without ever admitting input is just
+              // scaffolding. Remove its database only if the path still holds
+              // the database Wu opened; keep the lock file in place.
+              if (closed && cleanupEligible && cleanupOwned && baselineIdentity) {
+                const current = await lstat(file).catch(() => undefined);
+                if (
+                  current?.isFile() &&
+                  current.dev === baselineIdentity.dev &&
+                  current.ino === baselineIdentity.ino
+                ) {
+                  let removed = false;
+                  try {
+                    await rm(file);
+                    removed = true;
+                  } catch {
+                    /* keep the replacement or unremovable file */
+                  }
+                  for (const suffix of ["-wal", "-shm"])
+                    await rm(file + suffix, { force: true }).catch(() => {});
+                  if (removed) removedUntouchedDatabase = true;
+                } else if (fileIdentity === baselineIdentity) fileIdentity = undefined;
+              }
+            } finally {
+              writer?.release();
+              if (inspectionDir)
+                await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
+            }
+          }
+        }
+      }
     } catch (err) {
       await harness.close(ctx).catch(() => {
         fresh = undefined;
@@ -2826,8 +2803,7 @@ async function openSessionAttempt(
     }
   } catch (err) {
     await mcp?.close().catch(() => {});
-    await closeSandbox();
-    writer?.release();
+
     if (inspectionDir) await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
     throw err;
   }

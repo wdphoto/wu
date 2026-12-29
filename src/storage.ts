@@ -43,7 +43,7 @@ function verifyFile(path: string, expected: string) {
 // between commits and while suspended. Hold a transaction on a separate file:
 // the OS releases it on process death. Never unlink it and split the lock.
 export function lockSession(file: string) {
-  identity(file);
+  const original = identity(file);
   const writer = file + ".writer";
   let writerId = identity(writer);
   if (!writerId) {
@@ -64,7 +64,15 @@ export function lockSession(file: string) {
     owner.exec("BEGIN IMMEDIATE");
     const check = () => verifyFile(writer, writerId);
     check();
-    return { release: () => owner.close(), check };
+    // A writer protects cooperating opens, not a replacement at the same path.
+    // Missing files are pinned separately at exclusive creation.
+    function checkExisting() {
+      check();
+      if (original === undefined)
+        throw Error("Session unavailable or changed. Choose again with wu -r.");
+      verifyFile(file, original);
+    }
+    return { release: () => owner.close(), check, checkExisting };
   } catch (err) {
     owner.close();
     // SQLITE_BUSY: another connection owns the write transaction.

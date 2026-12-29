@@ -24,7 +24,7 @@ flowchart TD
 | Wu | Select the session, verify the checkout, hold the writer lock, enforce access, check provider routes and decide what may resume. Wu defines the features, configuration and views. |
 | Pi Durable | Run the agent loop, schedule tasks, execute tools including nested calls, store outcomes and provide recovery machinery. |
 | Pi libraries | Supply model and provider APIs, terminal components, the JavaScript sandbox, MCP transports and OAuth primitives. |
-| Chord today | Compose Context and Review declarations and supply cancellation contexts, data validation, output limits and storage interfaces. |
+| Chord today | Compose trusted features, own the Codemode sandbox and supply cancellation contexts, data validation, output limits and storage interfaces. |
 | Rex today (optional) | Host terminal blocks, let you reconnect and show a [read-only review viewer](review-viewer.md) beside the lead. |
 
 Use the pinned packages’ public APIs. One Durable harness runs the work;
@@ -34,12 +34,14 @@ sessions can still edit the same file.
 
 ## How features fit together
 
-At session open, a local Chord host collects static declarations from
-[Context](context.md) and [Review](review.md). Wu checks their names and
-ownership together before granting tools. The host closes once it has
-produced the snapshot. It owns no live resources. One Durable registry
-keeps the definitions for execution and recovery. Other built-ins still
-register directly. Wu doesn’t load code from the checkout as plugins.
+At session open, one local Chord host composes Prompt, [Context](context.md),
+[Review](review.md), [Coding](tools.md) and [Web](web.md). Wu validates
+contributions and selects grants. One Durable registry keeps the definitions
+for execution and recovery. MCP still registers directly. Wu doesn’t load
+code from the checkout as plugins.
+
+The host closes after composition unless it owns a live [Codemode](tools.md)
+sandbox. In that case it stays open through Durable shutdown.
 
 **Design target:** use Chord as Wu’s application framework, not just to
 collect declarations. Compose trusted features, their tools, commands,

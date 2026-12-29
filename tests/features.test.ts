@@ -1,3 +1,5 @@
+import { promptFeature } from "../dist/prompt-feature.js";
+import { codingFeature, webFeature } from "../dist/tool-features.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { assemble } from "../dist/features.js";
@@ -238,4 +240,31 @@ test("Durable receives a task-only snapshot, never inherited or hidden recovery 
     assert.equal(result.review.extension.hooks, undefined);
     assert.deepEqual(result.review.extension.tasks, [task]);
   }
+});
+
+test("Prompt precedes Context regardless of link order and keeps its reserved keys", async () => {
+  const prompt = promptFeature("/repo", false, undefined, false);
+  const result = await assemble([context, prompt]);
+  assert.deepEqual(
+    result.sections.map((s) => s.key),
+    ["preamble", "cwd", "handoff"],
+  );
+  await assert.rejects(assemble([{ ...prompt, name: "other" }]), /reserved prompt section/);
+});
+
+test("a provider offering both web tools cannot expand the Coding selection", async () => {
+  const web = await webFeature({ key: async () => "fixture" }, ["web_fetch", "web_search"]);
+  const result = await assemble([
+    web,
+    codingFeature(
+      undefined,
+      async () => undefined,
+      ["web_fetch"],
+      () => [],
+    ),
+  ]);
+  assert.deepEqual(
+    result.coding?.tools?.map((t) => t.name),
+    ["web_fetch"],
+  );
 });

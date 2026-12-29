@@ -1,3 +1,6 @@
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { Harness } from "@earendil-works/pi-durable";
+import { lockSession } from "../dist/storage.js";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
@@ -571,4 +574,85 @@ test("empty defaultTools disables built-in tools", async (t) => {
   } finally {
     await session.close();
   }
+});
+
+for (const failed of [false, true])
+  test(`Codemode retirement holds writer through ${failed ? "failed open" : "joined close"}`, async (t) => {
+    const { file, open } = await fixture(t);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const close = CodemodeSandbox.prototype.close;
+    const retiring = t.mock.method(
+      CodemodeSandbox.prototype,
+      "close",
+      async function (this: CodemodeSandbox) {
+        started.resolve();
+        await release.promise;
+        await close.call(this);
+      },
+    );
+    if (failed)
+      t.mock.method(Harness, "open", async () => {
+        throw Error("failed harness");
+      });
+    const opening = open(undefined, false, { defaultTools: withCodemode });
+    const session = failed ? undefined : await opening;
+    let settled = 0;
+    const callers = session
+      ? [session.close(), session.close()]
+      : [assert.rejects(opening, /failed harness/)];
+    const done = Promise.all(
+      callers.map((call) =>
+        call.finally(() => {
+          settled++;
+        }),
+      ),
+    );
+    try {
+      await Promise.race([
+        started.promise,
+        done.then(() => {
+          throw Error("missing retirement");
+        }),
+      ]);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(settled, 0);
+      assert.throws(() => lockSession(file));
+    } finally {
+      release.resolve();
+      await done;
+    }
+    assert.equal(retiring.mock.callCount(), 1);
+    lockSession(file).release();
+  });
+
+test("an authorization abort listener joins the shutdown that cancels it", async (t) => {
+  const { file, open } = await fixture(t);
+  const admitted = Promise.withResolvers<void>();
+  let nested: Promise<void> | undefined;
+  const session = await open(
+    async (_model?: unknown, signal?: AbortSignal) => {
+      if (!signal) return;
+      await new Promise<void>((resolve) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            nested = session.close();
+            resolve();
+          },
+          { once: true },
+        );
+        admitted.resolve();
+      });
+    },
+    false,
+    { defaultTools: withCodemode },
+  );
+  const turn = session.send("cancel").catch(() => {});
+  await admitted.promise;
+  const shutdown = session.close();
+  await Promise.allSettled([turn, shutdown, nested]);
+  assert.equal(nested, shutdown);
+  await shutdown;
+  lockSession(file).release();
 });
