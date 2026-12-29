@@ -9,6 +9,20 @@ codemode and tool search. Don’t import Pi’s private coding-agent runtime.
 **Hiding a tool doesn’t disable its server.** [Connection settings](mcp-setup.md)
 control startup. Tool exposure controls which callers can use a tool.
 
+## Session lifetime
+
+Only a coding writer with server entries or configuration errors needs a
+manager. Chord owns its lifetime, but opening the host doesn’t start servers.
+Wu activates the manager after opening the root conversation. Its subscription
+publishes directly to the one Durable registry. Before a turn Wu waits for
+direct tools and, when tool search is needed, for all enabled servers.
+
+After Durable stops, the service detaches that subscription before closing
+the manager. It waits for MCP retirement, including clients closing after
+logout, before disposing of any Codemode sandbox. Wu holds the writer until
+cleanup finishes, even on a failed open or if Chord stops waiting for native
+cleanup. No background server is needed.
+
 ## Tool exposure
 
 Register tools as `mcp__<server>__<tool>`.

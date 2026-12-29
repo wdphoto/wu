@@ -1,3 +1,4 @@
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -69,7 +70,11 @@ for (const action of ["reconnect", "close", "cancel replacement"])
       shutdown.resolve();
       return closing;
     });
-    const session = await open();
+    const sandbox = t.mock.method(CodemodeSandbox.prototype, "close");
+    const session =
+      action === "close"
+        ? await open(undefined, false, { defaultTools: ["codemode"] })
+        : await open();
     let close: Promise<void> | undefined;
     try {
       while (session.mcp.status()[0]?.state === "connecting") await turn();
@@ -95,6 +100,7 @@ for (const action of ["reconnect", "close", "cancel replacement"])
       assert.equal(clients, 1);
       assert.equal(reconnected, false);
       assert.equal(closed, false);
+      assert.equal(sandbox.mock.callCount(), 0);
       assert.throws(() => lockSession(file), { code: "ELOCKED" });
       held.release();
       await pending;
@@ -103,7 +109,63 @@ for (const action of ["reconnect", "close", "cancel replacement"])
       held.release();
       await (close ?? session.close());
     }
+    if (action === "close") assert.equal(sandbox.mock.callCount(), 1);
     lockSession(file).release();
     assert.deepEqual(authenticated, action === "reconnect" ? [true, false] : [true]);
     assert.deepEqual(ended, action === "reconnect" ? ["client-1", "client-2"] : ["client-1"]);
   });
+
+for (const fail of [false, true]) {
+  test(`MCP publication detaches before ${fail ? "failed open cleanup" : "shutdown"}`, async (t) => {
+    const cwd = await workspace(t);
+    const { open, file } = fauxSession(cwd);
+    await writeFile(
+      join(cwd, ".wu-test-mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          fixture: { url: "https://fixture.invalid/mcp", enabled: false, exposure: "direct" },
+        },
+      }),
+    );
+    const events: string[] = [];
+    const subscribe = McpManager.prototype.subscribe;
+    t.mock.method(
+      McpManager.prototype,
+      "subscribe",
+      function (this: McpManager, listener: () => void) {
+        const stop = subscribe.call(this, listener);
+        events.push("subscribe");
+        return () => {
+          events.push("detach");
+          return stop();
+        };
+      },
+    );
+    const gate = barrier();
+    const close = McpManager.prototype.close;
+    t.mock.method(McpManager.prototype, "close", async function (this: McpManager) {
+      events.push("close");
+      await gate.pause();
+      return close.call(this);
+    });
+    if (fail) {
+      t.mock.method(McpManager.prototype, "start", () => {
+        throw Error("failed MCP startup");
+      });
+    }
+    const finished = fail ? assert.rejects(open(), /failed MCP startup/) : (await open()).close();
+    try {
+      await Promise.race([
+        gate.started,
+        finished.then(() => assert.fail("missing MCP retirement")),
+      ]);
+      await turn();
+      assert.throws(() => lockSession(file), { code: "ELOCKED" });
+    } finally {
+      gate.release();
+      await finished;
+    }
+    lockSession(file).release();
+    assert.deepEqual(events, ["subscribe", "detach", "close"]);
+  });
+}

@@ -268,3 +268,16 @@ test("a provider offering both web tools cannot expand the Coding selection", as
     ["web_fetch"],
   );
 });
+
+test("retired session services cannot start an MCP manager", async () => {
+  let retire: (() => Promise<void>) | undefined;
+  const { startMcp } = await assemble([], {
+    retain(close) {
+      retire = close;
+    },
+  });
+  assert.ok(retire && startMcp);
+  await retire();
+  const options = { cwd: ".", loaded: { servers: [], errors: [] } };
+  assert.throws(() => startMcp(options, () => {}), /services closed/);
+});

@@ -22,12 +22,11 @@ export interface Feature {
   build(): Contribution;
 }
 
-export interface CodemodeService {
-  guard: ToolGuard;
-  allowed: () => readonly string[];
+export interface SessionServices {
+  codemode?: { guard: ToolGuard; allowed: () => readonly string[] };
   retain(close: () => Promise<void>): void;
 }
-export async function assemble(features: readonly Feature[], services?: CodemodeService) {
+export async function assemble(features: readonly Feature[], services?: SessionServices) {
   const owners = new Map<string, string>();
   function claim(owner: string, key: string) {
     const previous = owners.get(key);
@@ -36,10 +35,11 @@ export async function assemble(features: readonly Feature[], services?: Codemode
   }
   claim("core", "plugin wu");
   claim("core", "plugin codemode");
+  claim("core", "plugin runtime");
   for (const feature of features) claim(feature.name, `plugin ${feature.name}`);
   // Commands such as --version do not need to load the Chord host.
   const { compose } = await import("./assembly.js");
-  const { rows, codemode } = await compose(features, services);
+  const { rows, codemode, startMcp } = await compose(features, services);
   if (rows.length !== features.length) throw Error("Incomplete Wu feature composition");
   let review: ReviewDefinitions | undefined;
   for (const { value } of commandChoices)
@@ -93,6 +93,7 @@ export async function assemble(features: readonly Feature[], services?: Codemode
     review,
     tools,
     codemode,
+    startMcp,
     coding: coding?.(tools, web),
     sections: rows.flatMap((row) => row.value.sections),
   };

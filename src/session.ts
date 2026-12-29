@@ -80,7 +80,7 @@ import { codingFeature, webFeature } from "./tool-features.js";
 import type { OllamaWebOptions } from "./ollama-web.js";
 import { reservedCommand } from "./commands.js";
 import { expandSkill, expandTemplate, loadResources, type Resources } from "./resources.js";
-import { entriesRequireCodemode, McpManager } from "./mcp.js";
+import { entriesRequireCodemode, type McpManager } from "./mcp.js";
 import type { ProjectReader } from "./project-read.js";
 import { defaultToolNames, isThinkingLevel, type ToolName } from "./preferences.js";
 import { projectIdentity, projectIdentitySync } from "./project-identity.js";
@@ -1075,6 +1075,10 @@ async function openSessionAttempt(
   }
   const writer = owner.writer;
   const useSandbox = writer && !reader && selectedTools.includes("codemode");
+  const useMcp =
+    writer &&
+    !readOnly &&
+    (loadedMcpConfig.servers.length > 0 || loadedMcpConfig.errors.length > 0);
   const features = await assemble(
     [
       promptFeature(cwd, readOnly, resources, selectedTools.includes("read")),
@@ -1102,10 +1106,11 @@ async function openSessionAttempt(
         checkoutProblem,
       }),
     ],
-    useSandbox
+    useSandbox || useMcp
       ? {
-          guard: toolGuard,
-          allowed: () => [...selectedTools, ...extraAllowed],
+          ...(useSandbox
+            ? { codemode: { guard: toolGuard, allowed: () => [...selectedTools, ...extraAllowed] } }
+            : {}),
           retain(close) {
             owner.close = close;
           },
@@ -1235,8 +1240,7 @@ async function openSessionAttempt(
     }),
   );
   if (features.codemode) registry.install(features.codemode);
-  function syncMcpTools() {
-    if (!mcp) return;
+  function syncMcpTools(mcp: McpManager) {
     if (mcp.requiresToolSearch() && !mcpToolSearchInstalled) {
       const raw = createToolSearchExtension();
       mcpToolSearchInstalled = true;
@@ -1714,24 +1718,21 @@ async function openSessionAttempt(
       }
       if (!inspectOnly && checkoutProblem()) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);
       guardOpenCommits = false;
-      if (
-        !readOnly &&
-        !inspectOnly &&
-        (loadedMcpConfig.servers.length > 0 || loadedMcpConfig.errors.length > 0)
-      ) {
-        mcp = new McpManager({
-          loaded: loadedMcpConfig,
-          configPath: options.mcpConfigPath ?? mcpConfigPath(),
-          cwd,
-          authPath: options.mcpAuthPath ?? mcpAuthPath(),
-          ...(options.mcpStartupWaitMs === undefined
-            ? {}
-            : { startupWaitMs: options.mcpStartupWaitMs }),
-          providerToken: (provider) => providerBearerToken(models, provider),
-        });
-        mcp.subscribe(syncMcpTools);
-        syncMcpTools();
-        mcp.start();
+      if (useMcp && !inspectOnly) {
+        if (!features.startMcp) throw Error("Missing MCP service");
+        mcp = features.startMcp(
+          {
+            loaded: loadedMcpConfig,
+            configPath: options.mcpConfigPath ?? mcpConfigPath(),
+            cwd,
+            authPath: options.mcpAuthPath ?? mcpAuthPath(),
+            ...(options.mcpStartupWaitMs === undefined
+              ? {}
+              : { startupWaitMs: options.mcpStartupWaitMs }),
+            providerToken: (provider) => providerBearerToken(models, provider),
+          },
+          syncMcpTools,
+        );
       }
       async function reconcileReview() {
         if (!inspectOnly && (await harness.snapshot(CommandReviewDoc, root.id, ctx))?.active)
@@ -2759,7 +2760,6 @@ async function openSessionAttempt(
             closed = true;
           } finally {
             try {
-              await mcp?.close().catch(() => {});
               await owner.close?.();
               // A fresh session closed without ever admitting input is just
               // scaffolding. Remove its database only if the path still holds
@@ -2802,8 +2802,6 @@ async function openSessionAttempt(
       throw err;
     }
   } catch (err) {
-    await mcp?.close().catch(() => {});
-
     if (inspectionDir) await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
     throw err;
   }

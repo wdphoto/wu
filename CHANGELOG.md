@@ -13,7 +13,7 @@ Versions 0.0.50 through 0.0.53 are development builds, not published releases.
 ### Changed
 
 - Wu now assembles Prompt, Context, Review, Coding and Web together at session open and checks for conflicting names before installing their tools.
-- Chord now manages the Codemode sandbox for each eligible session. Wu keeps it available until Durable stops and waits for it to close before releasing the session writer lock.
+- Chord now manages the MCP manager and Codemode sandbox for each eligible session. After Durable stops, Wu detaches MCP tool updates and waits for the manager and sandbox to close before releasing the session writer lock.
 
 ### Fixed
 

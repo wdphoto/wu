@@ -24,7 +24,7 @@ flowchart TD
 | Wu | Select the session, verify the checkout, hold the writer lock, enforce access, check provider routes and decide what may resume. Wu defines the features, configuration and views. |
 | Pi Durable | Run the agent loop, schedule tasks, execute tools including nested calls, store outcomes and provide recovery machinery. |
 | Pi libraries | Supply model and provider APIs, terminal components, the JavaScript sandbox, MCP transports and OAuth primitives. |
-| Chord today | Compose trusted features, own the Codemode sandbox and supply cancellation contexts, data validation, output limits and storage interfaces. |
+| Chord today | Compose trusted features, own the Codemode sandbox and MCP manager, and supply cancellation contexts, data validation, output limits and storage interfaces. |
 | Rex today (optional) | Host terminal blocks, let you reconnect and show a [read-only review viewer](review-viewer.md) beside the lead. |
 
 Use the pinned packages’ public APIs. One Durable harness runs the work;
@@ -40,8 +40,9 @@ contributions and selects grants. One Durable registry keeps the definitions
 for execution and recovery. MCP still registers directly. Wu doesn’t load
 code from the checkout as plugins.
 
-The host closes after composition unless it owns a live [Codemode](tools.md)
-sandbox. In that case it stays open through Durable shutdown.
+The host closes after composition unless the session needs a [Codemode](tools.md)
+sandbox or an [MCP manager](mcp.md#session-lifetime). These share one local
+service that stays alive through Durable shutdown.
 
 **Design target:** use Chord as Wu’s application framework, not just to
 collect declarations. Compose trusted features, their tools, commands,
