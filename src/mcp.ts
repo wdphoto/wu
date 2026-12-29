@@ -119,6 +119,7 @@ export class McpManager {
   private readonly startupWaitMs: number;
   private entries: McpServerEntry[];
   private readonly connections = new Map<string, McpServerConnection>();
+  private readonly retiring = new Map<string, Promise<void>>();
   private readonly listeners = new Set<() => void>();
   private closing: Promise<void> | undefined;
 
@@ -163,6 +164,7 @@ export class McpManager {
     let connection = this.connections.get(entry.name);
     if (connection) return connection;
     connection = new McpServerConnection({
+      previousClose: this.retiring.get(entry.name),
       entry,
       cwd: this.cwd,
       credentials: this.credentials,
@@ -340,15 +342,27 @@ export class McpManager {
     else this.ensureConnection(entry);
   }
 
+  private retire(name: string): Promise<void> | undefined {
+    const connection = this.connections.get(name);
+    if (!connection) return this.retiring.get(name);
+    this.connections.delete(name);
+    // Publish before close notifies subscribers. A replacement inherits this
+    // barrier, so closing it in turn also joins all earlier retirements.
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    this.retiring.set(name, promise);
+    void connection.close().then(resolve, reject);
+    const forget = () => {
+      if (this.retiring.get(name) === promise) this.retiring.delete(name);
+    };
+    void promise.then(forget, forget);
+    return promise;
+  }
+
   logout(name: string): boolean {
     const entry = this.entry(name);
     if (!entry) throw Error(`Unknown MCP server "${name}".`);
     if (!("url" in entry.config)) return false;
-    const connection = this.connection(name);
-    if (connection) {
-      void connection.close();
-      this.connections.delete(name);
-    }
+    void this.retire(name);
     const removed = this.credentials.remove(entry.name, entry.config.url);
     this.emit();
     return removed;
@@ -361,9 +375,7 @@ export class McpManager {
     if (enabled) delete entry.config.enabled;
     else entry.config.enabled = false;
     if (!enabled) {
-      const connection = this.connections.get(name);
-      this.connections.delete(name);
-      await connection?.close();
+      await this.retire(name);
     } else {
       this.ensureConnection(entry);
     }
@@ -377,10 +389,10 @@ export class McpManager {
     // Publish shutdown before connection.close() can notify subscribers.
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     this.closing = promise;
-    void Promise.all(connections.map((connection) => connection.close())).then(
-      () => resolve(),
-      reject,
-    );
+    void Promise.all([
+      ...this.retiring.values(),
+      ...connections.map((connection) => connection.close()),
+    ]).then(() => resolve(), reject);
     return this.closing;
   }
 }

@@ -213,6 +213,7 @@ export function createDefaultMcpTransport(
 }
 
 export interface McpConnectionOptions {
+  previousClose?: Promise<void>;
   entry: McpServerEntry;
   cwd: string;
   credentials: McpOAuthCredentialStore;
@@ -230,7 +231,7 @@ export class McpServerConnection {
   instructions: string | undefined;
   challenge: OAuthChallenge | undefined;
   private client: McpClient | undefined;
-  private retirement = Promise.resolve();
+  private retirement: Promise<void>;
   private opening: Promise<McpClient> | undefined;
   private readonly shutdown = new AbortController();
   private stderrTail: string | undefined;
@@ -243,6 +244,7 @@ export class McpServerConnection {
   private readyPromise: Promise<void> | undefined;
 
   constructor(options: McpConnectionOptions) {
+    this.retirement = options.previousClose ?? Promise.resolve();
     this.entry = options.entry;
     this.cwd = options.cwd;
     this.createTransport = options.createTransport ?? createDefaultMcpTransport;
@@ -589,7 +591,12 @@ export class McpServerConnection {
   async close() {
     this.shutdown.abort();
     this.state = "closed";
-    this.changed();
+    // A status observer cannot veto teardown or release a replacement early.
+    try {
+      this.changed();
+    } catch {
+      // Close notifications are best effort, like transport shutdown.
+    }
     await Promise.all([this.dropClient(), this.opening?.catch(() => undefined)]);
     await this.authProvider?.settled?.().catch(() => undefined);
   }

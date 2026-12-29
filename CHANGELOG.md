@@ -10,6 +10,7 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ### Fixed
 
+- After `/mcp logout`, Wu waits for the old HTTP client to finish closing before connecting a replacement or releasing the session writer lock.
 - Reopening an interrupted model-requested review without `read` now delivers its committed report or freeform findings instead of an interrupted-tool error. Unstarted queued reviews still report “Review interrupted,” and new calls without `read` remain unavailable.
 - Prepared MCP calls now keep their original raw server and tool target when a server reorders or changes colliding tool names, including across removal, reuse, server rename and reopen; removed or renamed targets fail without sending. Pending calls prepared before the naming change are refused instead of being resolved to a different target.
 

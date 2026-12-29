@@ -613,3 +613,57 @@ test("closed manager cannot replace a client during expiry retirement", {
   assert.equal(opened, 1);
   assert.equal(manager.connection("fake"), undefined);
 });
+
+test("reentrant logout chains a retiring replacement through repeated shutdown", {
+  timeout: 5000,
+}, async (t) => {
+  const cwd = await workspace(t);
+  const held = barrier();
+  const old = new Wire();
+  old.close = () => held.pause();
+  let opened = 0;
+  const manager = new McpManager({
+    cwd,
+    authPath: join(cwd, "auth.json"),
+    loaded: {
+      errors: [],
+      servers: [
+        {
+          name: "fake",
+          scope: "global",
+          source: "fixture",
+          config: { url: "https://fixture.invalid/mcp" },
+        },
+      ],
+    },
+    createTransport: () => (++opened === 1 ? old : new Wire()),
+  });
+  await manager.waitForAll();
+  let replacement: Promise<void> | undefined;
+  const unsubscribe = manager.subscribe(() => {
+    unsubscribe();
+    replacement = manager.reconnect("fake");
+  });
+  try {
+    manager.logout("fake");
+    await held.started;
+    assert.ok(replacement);
+    await nextTurn();
+    assert.equal(opened, 1);
+    manager.logout("fake");
+    const closing = manager.close();
+    assert.equal(manager.close(), closing);
+    let finished = false;
+    const joined = closing.then(() => {
+      finished = true;
+    });
+    await nextTurn();
+    assert.equal(finished, false);
+    held.release();
+    await Promise.all([joined, replacement]);
+    assert.equal(opened, 1);
+  } finally {
+    held.release();
+    await manager.close();
+  }
+});
