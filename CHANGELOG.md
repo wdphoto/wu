@@ -8,14 +8,18 @@ Versions 0.0.41 through 0.0.47 were development snapshots, not published release
 
 ## [Unreleased]
 
+Versions 0.0.50 through 0.0.53 are development builds, not published releases.
+
 ### Changed
 
 - Wu now assembles Prompt, Context, Review, Coding and Web together at session open and checks for conflicting names before installing their tools.
+- Chord now manages the Codemode sandbox for each eligible session. Wu keeps it available until Durable stops and waits for it to close before releasing the session writer lock.
 
 ### Fixed
 
-- Inspect-only sessions no longer create a Codemode sandbox. Concurrent closes now wait for the same shutdown before releasing the writer.
-
+- Inspect-only sessions no longer create a Codemode sandbox. Overlapping close requests now share one shutdown, even when a cancellation listener calls `close()` again.
+- If opening a new session fails, Wu holds the writer lock through cleanup so it cannot remove another writer’s files.
+- Wu rechecks the selected database, access mode and checkout after feature setup and recovery checks. A replacement database can no longer inherit the original selection’s permissions during those steps.
 - After `/mcp logout`, Wu waits for the old HTTP client to finish closing before connecting a replacement or releasing the session writer lock.
 - Reopening an interrupted model-requested review without `read` now delivers its committed report or freeform findings instead of an interrupted-tool error. Unstarted queued reviews still report “Review interrupted,” and new calls without `read` remain unavailable.
 - Prepared MCP calls now keep their original raw server and tool target when a server reorders or changes colliding tool names, including across removal, reuse, server rename and reopen; removed or renamed targets fail without sending. Pending calls prepared before the naming change are refused instead of being resolved to a different target.
