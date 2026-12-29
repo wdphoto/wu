@@ -1,4 +1,5 @@
 /** MCP server policy, tool exposure and session controls. */
+import { createHash } from "node:crypto";
 import { createMcpToolName, mcpNamespace, mcpServerSummary } from "@earendil-works/pi-mcp";
 import type { OAuthChallenge } from "@earendil-works/pi-mcp/oauth";
 import type { ToolNamespace, ToolRegistration } from "@earendil-works/pi-durable";
@@ -30,7 +31,30 @@ export {
   type McpTransportFactory,
 } from "./mcp-connection.js";
 
-const RESERVED_TOOL_NAMES = new Set(["read", "write", "edit", "bash", "codemode", "tool_search"]);
+const MAX_TOOL_NAME_LENGTH = 64;
+
+// Only an unambiguous canonical pair with room left keeps the plain
+// identifier. Every other name gets a deterministic 64-character name in a
+// disjoint namespace keyed by the raw server and tool.
+function plainToolName(server: string, tool: string) {
+  if (!/^[A-Za-z0-9_]+$/.test(server) || !/^[A-Za-z0-9_]+$/.test(tool)) return undefined;
+  if (server.includes("__") || server.endsWith("_") || tool.includes("__") || tool.startsWith("_"))
+    return undefined;
+  const plain = createMcpToolName(server, tool);
+  return plain.length < MAX_TOOL_NAME_LENGTH ? plain : undefined;
+}
+
+function registeredToolName(server: string, tool: string) {
+  const plain = plainToolName(server, tool);
+  if (plain !== undefined) return plain;
+  const base = `mcp__${server}__${tool}`.replace(/[^A-Za-z0-9_]/g, "_");
+  const hash = createHash("sha256")
+    .update(JSON.stringify([server, tool]))
+    .digest("hex")
+    .slice(0, 32);
+  const stemLength = MAX_TOOL_NAME_LENGTH - "__wu_".length - hash.length;
+  return `${base.slice(0, stemLength).padEnd(stemLength, "_")}__wu_${hash}`;
+}
 
 export type McpServerStatus = {
   name: string;
@@ -96,7 +120,6 @@ export class McpManager {
   private entries: McpServerEntry[];
   private readonly connections = new Map<string, McpServerConnection>();
   private readonly listeners = new Set<() => void>();
-  private readonly toolOwners = new Map<string, string>();
   private closing: Promise<void> | undefined;
 
   constructor(options: McpManagerOptions) {
@@ -205,8 +228,6 @@ export class McpManager {
     const declared: ToolNamespace[] = [];
     const registrations: { registration: ToolRegistration; server: string; toolName: string }[] =
       [];
-    const used = new Set<string>(RESERVED_TOOL_NAMES);
-    this.toolOwners.clear();
     for (const entry of this.enabledEntries()) {
       const connection = this.connections.get(entry.name);
       const namespaceName = mcpNamespace(entry.name);
@@ -226,17 +247,13 @@ export class McpManager {
       };
       if (indirect) declared.push(namespace);
       if (connection?.state !== "connected") continue;
+      const seen = new Set<string>();
       for (const tool of connection.tools) {
+        if (seen.has(tool.name)) continue;
+        seen.add(tool.name);
         const exposure = effectiveMcpExposure(entry.config, tool);
         if (exposure === "hidden") continue;
-        const owner = `${entry.name}\0${tool.name}`;
-        const name = createMcpToolName(entry.name, tool.name, (candidate) => {
-          const existing = this.toolOwners.get(candidate);
-          if (existing !== undefined && existing !== owner) return true;
-          return used.has(candidate);
-        });
-        used.add(name);
-        this.toolOwners.set(name, owner);
+        const name = registeredToolName(entry.name, tool.name);
         const deferred = exposure === "deferred";
         const registration = createToolRegistration(this, {
           entry,

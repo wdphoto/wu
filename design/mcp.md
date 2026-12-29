@@ -13,10 +13,29 @@ control startup. Tool exposure controls which callers can use a tool.
 
 Register tools as `mcp__<server>__<tool>`.
 
-**Known limitation:** Different names such as `a-b` and `a_b` can normalize
-to the same identifier. If the server changes the listing order, a prepared
-call can reach the wrong tool even when both tools are permitted. Avoid
-colliding names.
+When the server and raw tool name use only letters, digits and underscores,
+contain no `__`, the server does not end with `_`, the tool does not start
+with `_`, and the full registered name is shorter than the 64-character
+provider limit, keep that plain identifier. Any other name gets a
+deterministic 64-character name ending `__wu_<32 hex>` derived from a
+lossless JSON encoding of the raw server and tool with a 128-bit SHA-256
+digest. Plain and hashed names occupy disjoint namespaces, and the plain
+server/tool split is unambiguous; distinct hashed pairs that share a stem
+would alias only on a SHA-256 collision. Reordering or changing the list,
+removing and reusing a name, reconnecting or reopening therefore keeps a
+prepared name bound to its original raw server and tool; if that target is
+gone or renamed, the call fails without sending. Unrelated plain names are
+unchanged.
+
+Interrupted MCP calls prepared before this naming scheme are refused on open
+or later resume instead of being resolved under the new names. Existing old
+tool tasks and pending generations are tracked by task identity, and old
+taskless MCP slots are marked unavailable before they start; unrelated old
+codemode scripts can still run, while any MCP call they make under an old
+generation is refused. That guard persists across another open or crash and
+does not block calls in a new generation; calls made under an old generation
+remain refused even when they use new names. Discard that interrupted work
+and retry. Stored completed results keep their existing recovery behavior.
 
 | Exposure | How the model reaches the tool |
 | --- | --- |
@@ -41,8 +60,8 @@ the two forms. Reload after changing the list.
 Wu rechecks the caller against the current tool list before sending a call,
 including after a reconnect or an authentication wait and on retries. A
 pending direct call cannot start if its current target is script-only. This
-checks the current target’s exposure, not whether a colliding name still
-points to the original tool. It doesn’t undo a request already sent. If the
+checks the current target's exposure. It doesn't undo a request already sent.
+If the
 tool list keeps changing during a stateless header retry, Wu stops waiting
 at the server’s request timeout without resending the call or cancelling the
 shared refresh.
@@ -71,4 +90,4 @@ and interactive exposure editing are outside this contract.
 
 **Source:** [mcp](../src/mcp.ts) · [mcp-connection](../src/mcp-connection.ts) · [mcp-tool](../src/mcp-tool.ts) · [mcp-oauth](../src/mcp-oauth.ts)
 
-**Tests:** [mcp](../tests/mcp.test.ts) · [mcp-lifecycle](../tests/mcp-lifecycle.test.ts) · [codemode](../tests/codemode.test.ts)
+**Tests:** [mcp](../tests/mcp.test.ts) · [mcp-identity](../tests/mcp-identity.test.ts) · [mcp-lifecycle](../tests/mcp-lifecycle.test.ts) · [codemode](../tests/codemode.test.ts)

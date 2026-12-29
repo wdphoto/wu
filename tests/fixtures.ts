@@ -115,7 +115,14 @@ export async function crash(
   phase:
     | "mcp"
     | "mcp-nested"
+    | "mcp-prepared"
+    | "mcp-prepared-legacy"
+    | "mcp-prepared-legacy-codemode"
+    | "mcp-prepared-legacy-sequential"
+    | "mcp-prepared-legacy-sequential-script"
+    | "mcp-legacy-pending-generation"
     | "mcp-legacy"
+    | "open"
     | "ollama-web"
     | "generation"
     | "model-poll"
@@ -134,11 +141,12 @@ export async function crash(
     | "effect"
     | "discard"
     | "tool-aborted" = "generation",
+  env: NodeJS.ProcessEnv = {},
 ) {
   const script = join(import.meta.dirname, "crash.ts");
   const result = spawnSync(process.execPath, [script, cwd, file, phase], {
     cwd,
-    env: childEnv(cwd),
+    env: { ...childEnv(cwd), ...env },
     timeout: 6000,
     encoding: "utf8",
   });

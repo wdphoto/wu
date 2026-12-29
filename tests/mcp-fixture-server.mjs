@@ -6,10 +6,17 @@ if (process.env.MARKER) writeFileSync(process.env.MARKER, "started");
 
 if (process.env.PID_LOG) appendFileSync(process.env.PID_LOG, `${process.pid}\n`);
 let extraTool = false;
+const customTools = process.env.TOOL_NAMES?.split(",").filter(Boolean);
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=";
 
 function tools() {
+  if (customTools?.length)
+    return customTools.map((name) => ({
+      name,
+      description: "example " + name,
+      inputSchema: { type: "object", properties: {} },
+    }));
   const list = [
     {
       name: "echo",
@@ -90,6 +97,10 @@ function reply(id, result) {
 
 async function call(name, args) {
   if (process.env.CALL_LOG) appendFileSync(process.env.CALL_LOG, `${name}\n`);
+  if (customTools?.length) {
+    if (customTools.includes(name)) return { content: [{ type: "text", text: `receipt ${name}` }] };
+    throw new Error(`Unknown fixture tool ${name}`);
+  }
   if (name === "echo")
     return {
       content: [{ type: "text", text: `echo:${String(args.text ?? "")}` }],

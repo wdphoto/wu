@@ -1,9 +1,13 @@
 // Stop at a committed boundary. No close() runs: the parent must recover
 // from the SQLite journal, not from a graceful shutdown.
+import assert from "node:assert/strict";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+import { createMcpToolName } from "@earendil-works/pi-mcp";
+import { AssistantEntry, Harness, type StorageWrite } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { McpManager, McpServerConnection } from "../dist/mcp.js";
 import { IdentityEnv } from "../dist/identity-env.js";
@@ -25,6 +29,59 @@ const { fake, open } =
         "next",
       ])
     : fauxSession(cwd, file);
+if (
+  phase === "mcp-prepared-legacy" ||
+  phase === "mcp-prepared-legacy-codemode" ||
+  phase === "mcp-prepared-legacy-sequential" ||
+  phase === "mcp-prepared-legacy-sequential-script" ||
+  phase === "mcp-legacy-pending-generation"
+) {
+  const toolsForRegistrations = McpManager.prototype.toolsForRegistrations;
+  McpManager.prototype.toolsForRegistrations = function () {
+    const catalog = toolsForRegistrations.call(this);
+    const used = new Set(["read", "write", "edit", "bash", "codemode", "tool_search"]);
+    for (const item of catalog.tools) {
+      const name = createMcpToolName(item.server, item.toolName, (candidate) =>
+        used.has(candidate),
+      );
+      used.add(name);
+      item.registration = {
+        ...item.registration,
+        name,
+        ...(phase === "mcp-prepared-legacy-sequential" ||
+        phase === "mcp-prepared-legacy-sequential-script"
+          ? { executionMode: "sequential" as const }
+          : {}),
+      };
+    }
+    return { ...catalog, toolNames: catalog.tools.map((item) => item.registration.name) };
+  };
+}
+if (
+  phase === "mcp-prepared-legacy-sequential" ||
+  phase === "mcp-prepared-legacy-sequential-script"
+) {
+  const cutPreparedRound = (write: StorageWrite) =>
+    write.type === "entry" &&
+    AssistantEntry.is(write.value) &&
+    write.value.model?.[0]?.role === "assistant" &&
+    write.value.model[0].stopReason === "toolUse";
+  const openHarness = Harness.open;
+  Harness.open = (storage, options, context) => {
+    const commit = storage.commit.bind(storage);
+    storage.commit = (batches, receive, context) =>
+      commit(
+        batches,
+        (index, seq) => {
+          const batch = batches[index];
+          if (batch?.some(cutPreparedRound)) crash();
+          receive(index, seq);
+        },
+        context,
+      );
+    return openHarness(storage, options, context);
+  };
+}
 if (phase === "mcp-legacy") {
   // Only the crashing child uses the pre-upgrade registration. Durable itself
   // writes the legacy string and reopens it under the new tool definition.
@@ -49,20 +106,24 @@ if (phase === "mcp-legacy") {
 const session = await open(
   undefined,
   false,
-  phase === "codemode" || phase === "codemode-pending"
+  phase === "codemode" || phase === "codemode-pending" || phase === "mcp-prepared-legacy-codemode"
     ? { defaultTools: [...defaultToolNames, "codemode"] }
-    : phase === "ollama-web"
-      ? {
-          ollamaWeb: {
-            key: async () => "offline-crash-fixture",
-            fetch: async () => {
-              appendFileSync(join(cwd, "ollama-web-requests"), "called\n");
-              return crash();
+    : phase === "mcp-prepared-legacy-sequential" ||
+        phase === "mcp-prepared-legacy-sequential-script"
+      ? { defaultTools: [...defaultToolNames, "codemode"] }
+      : phase === "ollama-web"
+        ? {
+            ollamaWeb: {
+              key: async () => "offline-crash-fixture",
+              fetch: async () => {
+                appendFileSync(join(cwd, "ollama-web-requests"), "called\n");
+                return crash();
+              },
             },
-          },
-        }
-      : {},
+          }
+        : {},
 );
+if (phase === "open") crash();
 if (phase === "model-poll" || phase === "model-request" || phase === "model-summary") {
   if (phase === "model-summary") {
     await session.root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
@@ -99,6 +160,62 @@ if (phase === "model-poll" || phase === "model-request" || phase === "model-summ
         });
   fake.setResponses([reply(call, { stopReason: "toolUse" })]);
   await session.send("call once");
+} else if (phase === "mcp-legacy-pending-generation") {
+  fake.setResponses([() => crash()]);
+  await session.send("interrupted generation");
+} else if (
+  phase === "mcp-prepared" ||
+  phase === "mcp-prepared-legacy" ||
+  phase === "mcp-prepared-legacy-codemode" ||
+  phase === "mcp-prepared-legacy-sequential" ||
+  phase === "mcp-prepared-legacy-sequential-script"
+) {
+  session.watch.start(async (call) => {
+    if (call.kind === "value" && live(call.value).tools?.[0]?.status === "pending") crash();
+  });
+  fake.setResponses([
+    ({ messages }) => {
+      if (
+        phase === "mcp-prepared-legacy-sequential" ||
+        phase === "mcp-prepared-legacy-sequential-script"
+      ) {
+        const tools = getCurrentTools(messages);
+        const first = tools.find((item) => item.description === "example a_b");
+        assert.ok(first);
+        if (phase === "mcp-prepared-legacy-sequential-script")
+          return reply(
+            [
+              fauxToolCall(first.name, {}),
+              fauxToolCall("codemode", {
+                code: 'await tools.write({ path: "script-ran.txt", content: "ok" }); return "written";',
+              }),
+            ],
+            { stopReason: "toolUse" },
+          );
+        const second = tools.find((item) => item.description === "example a-b");
+        assert.ok(second);
+        return reply([fauxToolCall(first.name, {}), fauxToolCall(second.name, {})], {
+          stopReason: "toolUse",
+        });
+      }
+      if (phase === "mcp-prepared-legacy-codemode")
+        return reply(
+          fauxToolCall("codemode", {
+            code: "return await tools.mcp__fixture__a_b({});",
+          }),
+          { stopReason: "toolUse" },
+        );
+      const description = process.env.MCP_TARGET_DESCRIPTION ?? "example a-b";
+      const tool = getCurrentTools(messages).find((item) => item.description === description);
+      assert.ok(tool);
+      return reply(
+        fauxToolCall(tool.name, {}, phase === "mcp-prepared-legacy" ? { id: "old-call-id" } : {}),
+        { stopReason: "toolUse" },
+      );
+    },
+    reply("done"),
+  ]);
+  await session.send("prepare the MCP call");
 } else if (phase === "tool-aborted") {
   session.watch.start(async (call) => {
     if (call.kind === "value" && live(call.value).tools?.[0]?.status === "done") crash();

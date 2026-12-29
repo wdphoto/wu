@@ -151,6 +151,9 @@ type ProjectPin = {
   identity?: string;
   cwd?: string;
   readOnly?: boolean;
+  mcpNaming?: number;
+  legacyMcpTasks?: number[];
+  legacyMcpRuns?: number[];
 };
 const ProjectPinDoc = defineDoc({
   kind: "wu.project",
@@ -1091,6 +1094,9 @@ async function openSessionAttempt(
     recoveryReviewToolInstalled = false;
   }
   let mcp: McpManager | undefined;
+  const legacyMcpTaskIds = new Set<number>();
+  const legacyMcpRunIds = new Set<number>();
+  let mcpNamingCurrent = false;
   let mcpToolSearchInstalled = false;
   let registeredMcpToolNames: string[] = [];
   let codemodeSandbox: CodemodeSandbox | undefined;
@@ -1163,6 +1169,24 @@ async function openSessionAttempt(
           },
         }),
         hook(ToolTask, {
+          async beforeTool(call, api, context) {
+            if (!call.name.startsWith("mcp__")) return undefined;
+            const legacyCall =
+              legacyMcpTaskIds.has(api.taskId) ||
+              (call.parent !== undefined && legacyMcpTaskIds.has(call.parent.taskId));
+            if (legacyCall || legacyMcpRunIds.size > 0) {
+              const live =
+                !legacyCall && legacyMcpRunIds.size > 0
+                  ? await api.snapshot(LiveDoc, api.conversationId, context)
+                  : undefined;
+              if (legacyCall || (live?.run !== undefined && legacyMcpRunIds.has(live.run.taskId)))
+                return {
+                  block:
+                    "MCP tool names prepared before the identity-safe naming change cannot be trusted. Discard this interrupted work and retry.",
+                };
+            }
+            return undefined;
+          },
           async afterTool(call, result, api, context) {
             if (call.name !== "codemode" || call.parent !== undefined) return undefined;
             const current = result.details;
@@ -1513,6 +1537,9 @@ async function openSessionAttempt(
             | ProjectPin
             | undefined;
           const recordedIdentity = storedProject?.identity;
+          mcpNamingCurrent = storedProject?.mcpNaming === 2;
+          for (const id of storedProject?.legacyMcpTasks ?? []) legacyMcpTaskIds.add(id);
+          for (const id of storedProject?.legacyMcpRuns ?? []) legacyMcpRunIds.add(id);
           if (recordedIdentity !== undefined) {
             if (recordedIdentity !== openedIdentity) projectState.inspectOnly = "checkout-changed";
           } else {
@@ -1528,7 +1555,9 @@ async function openSessionAttempt(
               doc.identity = openedIdentity;
               doc.cwd = cwd;
               doc.readOnly = readOnly;
+              doc.mcpNaming = 2;
             }, ctx);
+            mcpNamingCurrent = true;
           }
         }
       }
@@ -1741,6 +1770,30 @@ async function openSessionAttempt(
 
       const interrupted = await harness.inspect(ctx);
       const recoveredLive = live(watch.value);
+      if (!inspectOnly && !readOnly && !mcpNamingCurrent) {
+        for (const { record } of interrupted.tasks) {
+          if (record.kind === ToolTask.definition.name) legacyMcpTaskIds.add(record.id);
+          if (record.kind === GenerationTask.definition.name) legacyMcpRunIds.add(record.id);
+        }
+        const legacyMcpTasks = [...legacyMcpTaskIds];
+        const legacyMcpRuns = [...legacyMcpRunIds];
+        const oldSlot = (slot: { name: string; status: string }) =>
+          slot.status !== "done" && slot.name.startsWith("mcp__");
+        const unofferedSlots = (recoveredLive.tools ?? []).some(oldSlot);
+        await root.commit(async (tx) => {
+          const doc = (await tx.doc(ProjectPinDoc, root.id)) as ProjectPin;
+          doc.mcpNaming = 2;
+          doc.legacyMcpTasks = legacyMcpTasks;
+          doc.legacyMcpRuns = legacyMcpRuns;
+          if (unofferedSlots) {
+            const liveDoc = await tx.doc(LiveDoc, root.id);
+            for (const slot of liveDoc.tools ?? []) {
+              if (oldSlot(slot)) slot.unoffered = true;
+            }
+          }
+        }, ctx);
+        mcpNamingCurrent = true;
+      }
       // A committed sequential round has slots for calls without tasks yet.
       // Remember the round's owner, not the task IDs that exist at open.
       if (recoveredLive.tools?.some((slot) => slot.name === reviewName && slot.status !== "done"))
