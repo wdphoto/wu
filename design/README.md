@@ -41,9 +41,17 @@ produced the snapshot. It owns no live resources. One Durable registry
 keeps the definitions for execution and recovery. Other built-ins still
 register directly. Wu doesn’t load code from the checkout as plugins.
 
-**Design target:** use Chord to compose trusted features, including their
-tools, commands, guidance and views. Wu decides what is allowed. Durable
-runs the work. Ordinary helpers don’t need to become plugins.
+**Design target:** use Chord as Wu’s application framework, not just to
+collect declarations. Compose trusted features, their tools, commands,
+guidance and views. Prefer Chord for live objects, reactive state and service
+lifetimes. A host that provides a live service must outlast its consumers,
+including any Durable work that needs the service during shutdown.
+
+Use cross-host references and live reload only where needed. A reference
+isn’t permission, and reloading a feature must not silently replace work in
+flight or expand its access. Wu decides what is allowed. Durable runs and
+saves the work. Ordinary helpers don’t need to become plugins. Today’s
+[session reload](sessions.md#reloading) restarts Wu.
 
 ### Sub-agents
 

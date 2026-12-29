@@ -32,6 +32,11 @@ same database. Wu holds a separate `.writer` transaction across pauses and
 between Durable commits. The operating system releases the lock on process
 exit. Don’t delete the lock file to bypass a busy session.
 
+If a checkout changes while Wu opens a fresh session, Wu keeps the writer
+lock through cleanup. It leaves files alone if it can’t confirm ownership
+or close the database cleanly. A later writer must never lose its files to
+the previous attempt’s cleanup.
+
 **Example:** If the newest session is busy, `wu -c` won’t quietly open an
 older one. Close the other writer or choose another session with `wu -r`.
 

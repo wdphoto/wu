@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fsSync, { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import test from "node:test";
@@ -12,7 +13,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { ConversationTranscript, Harness } from "@earendil-works/pi-durable";
-import { project } from "../dist/storage.js";
+import { createFreshSessionFile, lockSession, project } from "../dist/storage.js";
 import { rows } from "../dist/transcript.js";
 import {
   openTestSession as openSession,
@@ -424,6 +425,324 @@ test("a gated swap in a read open cannot return replacement content", async (t) 
   }
 });
 
+for (const replacement of [
+  "after unlock",
+  "database only",
+  "writer only",
+  "sidecar only",
+  "failed close",
+] as const) {
+  test(`failed fresh open keeps successor files: ${replacement}`, async (t) => {
+    const { home, cwd, moved } = await checkout(t);
+    const file = join(home, "fresh.sqlite");
+    const files = [file, file + "-wal", file + "-shm"];
+    const writer = file + ".writer";
+    const writeSuccessor = () => {
+      for (const path of files) fsSync.writeFileSync(path, "successor");
+    };
+    const close = DatabaseSync.prototype.close;
+    let released = 0;
+    let successor: (() => void) | undefined;
+    let cleanedAtUnlock = false;
+    t.mock.method(DatabaseSync.prototype, "close", function (this: DatabaseSync) {
+      const path = this.location();
+      close.call(this);
+      if (path === file && replacement !== "after unlock") {
+        if (replacement === "failed close") throw Error("close failed");
+        if (replacement === "database only") {
+          fsSync.renameSync(file, file + ".old");
+          fsSync.writeFileSync(file, "successor");
+        } else if (replacement === "writer only") {
+          fsSync.renameSync(writer, writer + ".old");
+          fsSync.writeFileSync(writer, "");
+        } else fsSync.writeFileSync(file + "-wal", "successor");
+      }
+      // Give another Wu writer the earliest possible start, in the same
+      // synchronous turn as the first writer releases its transaction.
+      if (path === writer && !successor) {
+        released++;
+        cleanedAtUnlock = files.every((name) => !existsSync(name));
+        successor = lockSession(file).release;
+        if (replacement === "after unlock") writeSuccessor();
+      }
+    });
+    t.mock.method(Harness, "open", async () => {
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      throw Error("failed open");
+    });
+    try {
+      await assert.rejects(openSession(file, cwd, createModels()), /changed while Wu was opening/);
+      assert.equal(released, 1);
+      if (replacement === "after unlock") {
+        assert.ok(cleanedAtUnlock, "writer released before cleanup");
+        for (const name of files) assert.equal(await readFile(name, "utf8"), "successor");
+      } else {
+        assert.ok(existsSync(file));
+        if (replacement === "database only")
+          assert.equal(await readFile(file, "utf8"), "successor");
+        if (replacement === "sidecar only")
+          assert.equal(await readFile(file + "-wal", "utf8"), "successor");
+      }
+    } finally {
+      successor?.();
+    }
+  });
+}
+
+for (const target of ["writer", "database"])
+  test(`reject a substituted ${target} during fresh SQLite setup`, async (t) => {
+    const { home, cwd, moved } = await checkout(t);
+    const file = join(home, "fresh.sqlite");
+    const path = target === "writer" ? file + ".writer" : file;
+    const exec = DatabaseSync.prototype.exec;
+    let swapped = false;
+    t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+      exec.call(this, sql);
+      if (
+        !swapped &&
+        this.location() === path &&
+        sql === (target === "writer" ? "BEGIN IMMEDIATE" : "PRAGMA wal_autocheckpoint = 1000")
+      ) {
+        swapped = true;
+        fsSync.renameSync(path, path + ".old");
+        fsSync.writeFileSync(path, "successor");
+      }
+    });
+    const open = t.mock.method(Harness, "open", async () => {
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      throw Error("failed open");
+    });
+    await assert.rejects(openSession(file, cwd, createModels()), /Session unavailable or changed/);
+    assert.ok(swapped);
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(await readFile(path, "utf8"), "successor");
+  });
+
+for (const failedClose of [false, true])
+  test(`fresh root fails on checkout change after open (close failure: ${failedClose})`, async (t) => {
+    const { home, cwd, moved } = await checkout(t);
+    const file = join(home, "fresh.sqlite");
+    const realOpen = Harness.open;
+    let closes = 0;
+    t.mock.method(Harness, "open", async (...args: Parameters<typeof realOpen>) => {
+      const harness = await realOpen(...args);
+      const close = harness.close.bind(harness);
+      t.mock.method(harness, "close", async () => {
+        closes++;
+        await close(ctx);
+        if (failedClose) throw Error("close failed");
+      });
+      t.mock.method(harness, "root", async () => {
+        await rename(cwd, moved);
+        await mkdir(cwd);
+        throw Error("root failed");
+      });
+      return harness;
+    });
+    await assert.rejects(openSession(file, cwd, createModels()), /changed while Wu was opening/);
+    assert.equal(closes, 1);
+    assert.equal(existsSync(file), failedClose);
+    lockSession(file).release();
+  });
+
+test("failed fresh open cannot delete a successor writer journal after checkout replacement", async (t) => {
+  const { cwd, moved } = await checkout(t);
+  const file = join(cwd, "fresh.sqlite");
+  let successor: DatabaseSync | undefined;
+  t.mock.method(Harness, "open", async () => {
+    await rename(cwd, moved);
+    await mkdir(cwd);
+    // Simulate a session opened by an older Wu using SQLite's rollback journal.
+    successor = new DatabaseSync(file + ".writer");
+    successor.exec("BEGIN IMMEDIATE");
+    assert.ok(existsSync(file + ".writer-journal"));
+    throw Error("failed open");
+  });
+  try {
+    await assert.rejects(openSession(file, cwd, createModels()), /changed while Wu was opening/);
+    assert.ok(existsSync(file + ".writer-journal"));
+    assert.throws(() => lockSession(file), { code: "ELOCKED" });
+  } finally {
+    successor?.close();
+  }
+  lockSession(file).release();
+});
+
+test("checkout swap during project snapshot preserves an already opened fresh root", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  const file = join(home, "fresh.sqlite");
+  const realOpen = Harness.open;
+  t.mock.method(Harness, "open", async (...args: Parameters<typeof realOpen>) => {
+    const harness = await realOpen(...args);
+    t.mock.method(harness, "snapshot", async () => {
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      throw Error("snapshot failed");
+    });
+    return harness;
+  });
+  await assert.rejects(openSession(file, cwd, createModels()), /changed while Wu was opening/);
+  assert.ok(existsSync(file));
+  lockSession(file).release();
+});
+
+test("a checkout change after committing a fresh root preserves the database", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  const file = join(home, "fresh.sqlite");
+  const realOpen = Harness.open;
+  t.mock.method(Harness, "open", async (...args: Parameters<typeof realOpen>) => {
+    const harness = await realOpen(...args);
+    const root = harness.root.bind(harness);
+    t.mock.method(harness, "root", async (...params: Parameters<typeof root>) => {
+      const result = await root(...params);
+      await rename(cwd, moved);
+      await mkdir(cwd);
+      return result;
+    });
+    return harness;
+  });
+  await assert.rejects(openSession(file, cwd, createModels()), /changed while Wu was opening/);
+  assert.ok(existsSync(file));
+  lockSession(file).release();
+});
+
+test("checkout swap opening an idle existing session retries only for inspection", async (t) => {
+  const { home, cwd, moved } = await checkout(t);
+  const file = join(home, "idle.sqlite");
+  const models = createModels();
+  const first = await openSession(file, cwd, models);
+  await first.close();
+  const realOpen = Harness.open;
+  let opens = 0;
+  t.mock.method(Harness, "open", async (...args: Parameters<typeof realOpen>) => {
+    const harness = await realOpen(...args);
+    if (++opens === 1)
+      t.mock.method(harness, "root", async () => {
+        await rename(cwd, moved);
+        await mkdir(cwd);
+        throw Error("root failed");
+      });
+    return harness;
+  });
+  const inspected = await openSession(file, cwd, models);
+  try {
+    assert.equal(inspected.inspectOnly, "checkout-changed");
+    assert.equal(opens, 2);
+    lockSession(file).release();
+  } finally {
+    await inspected.close();
+  }
+});
+
+test("a stale writer cannot create a fresh database", async (t) => {
+  const { home } = await checkout(t);
+  const file = join(home, "session.sqlite");
+  const writer = lockSession(file);
+  try {
+    await rename(file + ".writer", file + ".old");
+    await writeFile(file + ".writer", "replacement");
+    assert.throws(
+      () => createFreshSessionFile(file, writer.check),
+      /Session unavailable or changed/,
+    );
+    assert.equal(existsSync(file), false);
+    assert.equal(await readFile(file + ".writer", "utf8"), "replacement");
+  } finally {
+    writer.release();
+  }
+});
+
+test("failed fresh cleanup rechecks ownership after checking sidecars", async (t) => {
+  const { home } = await checkout(t);
+  const dir = join(home, "sessions");
+  await mkdir(dir);
+  const file = join(dir, "fresh.sqlite");
+  const writer = lockSession(file);
+  try {
+    const fresh = createFreshSessionFile(file, writer.check);
+    const stat = fsSync.lstatSync;
+    let swapped = false;
+    t.mock.method(fsSync, "lstatSync", (...args: Parameters<typeof stat>) => {
+      const result = stat(...args);
+      if (!swapped && args[0] === file + "-shm") {
+        swapped = true;
+        fsSync.renameSync(dir, dir + ".old");
+        fsSync.mkdirSync(dir);
+        fsSync.writeFileSync(file, "replacement");
+      }
+      return result;
+    });
+    syncBuiltinESMExports();
+    fresh.removeAfterClose();
+    assert.ok(swapped);
+    assert.equal(await readFile(file, "utf8"), "replacement");
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    writer.release();
+  }
+});
+
+for (const boundary of [
+  "before SQLite",
+  "during setup",
+  "during migration",
+  "during migration with failed close",
+])
+  test(`fresh setup checks ownership and close on checkout swap ${boundary}`, async (t) => {
+    const { home, cwd, moved } = await checkout(t);
+    await withHome(home, async () => {
+      const history = await project(cwd);
+      const file = history.fresh();
+      let swapped = false;
+      function swap() {
+        swapped = true;
+        fsSync.renameSync(cwd, moved);
+        fsSync.mkdirSync(cwd);
+      }
+      if (boundary === "before SQLite") {
+        const open = fsSync.openSync;
+        t.mock.method(fsSync, "openSync", (...args: Parameters<typeof open>) => {
+          const fd = open(...args);
+          if (args[0] === file && args[1] === "wx") swap();
+          return fd;
+        });
+        syncBuiltinESMExports();
+        t.after(() => {
+          t.mock.restoreAll();
+          syncBuiltinESMExports();
+        });
+      } else {
+        const exec = DatabaseSync.prototype.exec;
+        t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+          exec.call(this, sql);
+          if (
+            !swapped &&
+            this.location() === file &&
+            sql === (boundary === "during setup" ? "PRAGMA journal_mode = WAL" : "BEGIN IMMEDIATE")
+          )
+            swap();
+        });
+      }
+      const failedClose = boundary === "during migration with failed close";
+      if (failedClose) {
+        const close = DatabaseSync.prototype.close;
+        t.mock.method(DatabaseSync.prototype, "close", function (this: DatabaseSync) {
+          const path = this.location();
+          close.call(this);
+          if (path === file && swapped) throw Error("close failed");
+        });
+      }
+      await assert.rejects(openSession(file, cwd, createModels()), /checkout.*changed/i);
+      assert.ok(swapped);
+      assert.equal(existsSync(file), failedClose);
+      if (!failedClose) assert.equal(history.inspectable.length, 0);
+      lockSession(file).release();
+    });
+  });
+
 test("a swap during Harness.open restores the original session and opens inspect-only", async (t) => {
   const { home, cwd, moved } = await checkout(t);
   await withHome(home, async () => {
@@ -498,7 +817,6 @@ test("the picker can open a checkout-unavailable history row for inspection", as
 test("a rejected write leaves no parent directories in a replacement", async (t) => {
   const { home, cwd, moved } = await checkout(t);
   const cp = await import("node:child_process");
-  const { syncBuiltinESMExports } = await import("node:module");
   const originalSpawn = cp.default.spawn;
   let swapped = false;
   cp.default.spawn = ((...args: Parameters<typeof cp.default.spawn>) => {

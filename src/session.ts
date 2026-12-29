@@ -11,6 +11,7 @@ import {
   checkpointIdle,
   checkpointTruncate,
   classifySession,
+  createFreshSessionFile,
   lockSession,
   openGuardedSqliteStorage,
   sessionHasPendingWork,
@@ -1264,7 +1265,7 @@ async function openSessionAttempt(
     }
   }
 
-  let unlock = () => {};
+  let writer: ReturnType<typeof lockSession> | undefined;
   let inspectionDir: string | undefined;
   let storageFile = file;
   let createdFresh = false;
@@ -1275,7 +1276,7 @@ async function openSessionAttempt(
     | (() => Promise<{ busy: number; log: number; checkpointed: number }>)
     | undefined;
   if (!projectState.inspectOnly) {
-    unlock = lockSession(file);
+    writer = lockSession(file);
     try {
       if (typeof target !== "string") await verifySelection(target);
       await checkExpectedFile();
@@ -1295,13 +1296,13 @@ async function openSessionAttempt(
         lockedAccess === "checkout-changed" ||
         lockedAccess === "checkout-unavailable"
       ) {
-        unlock();
-        unlock = () => {};
+        writer?.release();
+        writer = undefined;
         projectState.inspectOnly = lockedAccess;
       }
     } catch (err) {
-      unlock();
-      unlock = () => {};
+      writer?.release();
+      writer = undefined;
       throw err;
     }
   }
@@ -1394,13 +1395,12 @@ async function openSessionAttempt(
     }
     return undefined;
   });
-  async function openInspectOnlyFromHere(): Promise<never> {
-    unlock();
-    unlock = () => {};
+  let fresh: ReturnType<typeof createFreshSessionFile> | undefined;
+  function openInspectOnlyFromHere(): never {
+    // The outer failure handler releases the writer after all cleanup.
     if (createdFresh) {
-      await rm(file, { force: true }).catch(() => {});
-      await rm(file + "-wal", { force: true }).catch(() => {});
-      await rm(file + "-shm", { force: true }).catch(() => {});
+      // Once root creation succeeded this is no longer an empty failed open.
+      if (!rootConversation) fresh?.removeAfterClose();
       throw Error(CHANGED_OPENING);
     }
     throw new RestartInspectOnly(file);
@@ -1433,8 +1433,8 @@ async function openSessionAttempt(
         throw new RestartInspectOnly(file);
       }
     } catch (err) {
-      unlock();
-      unlock = () => {};
+      writer?.release();
+      writer = undefined;
       if (probeDir) await rm(probeDir, { recursive: true, force: true }).catch(() => {});
       if (err instanceof RestartInspectOnly) throw err;
       throw err;
@@ -1455,8 +1455,17 @@ async function openSessionAttempt(
   try {
     let guardOpenCommits = !inspectOnly;
     let openWrites = 0;
-    const storageGuard = () =>
-      options.expectedFile ? (expectedFileProblem() ?? checkoutProblem()) : checkoutProblem();
+    const storageGuard = () => {
+      fresh?.check();
+      return options.expectedFile
+        ? (expectedFileProblem() ?? checkoutProblem())
+        : checkoutProblem();
+    };
+    if (createdFresh && writer) {
+      const problem = storageGuard();
+      if (problem) throw Error(problem);
+      fresh = createFreshSessionFile(file, writer.check);
+    }
     const storage = inspectOnly
       ? await openNodeSqliteStorage(storageFile)
       : await openGuardedSqliteStorage(
@@ -1468,6 +1477,7 @@ async function openSessionAttempt(
           (database) => {
             checkpointDatabase = () => checkpointTruncate(database);
           },
+          fresh,
         );
     try {
       nextLabel = reviewLabels(storage, options.reviewSeat);
@@ -1495,10 +1505,12 @@ async function openSessionAttempt(
         ctx,
       );
     } catch (err) {
-      await storage.close(ctx).catch(() => {});
+      await storage.close(ctx).catch(() => {
+        fresh = undefined;
+      });
       if (inspectOnly) throw err;
       if (projectState.inspectOnly || checkoutProblem()) {
-        return await openInspectOnlyFromHere();
+        openInspectOnlyFromHere();
       }
       throw err;
     }
@@ -1556,9 +1568,8 @@ async function openSessionAttempt(
         }
       }
       if (projectState.inspectOnly && !inspectOnly) {
-        await harness.close(ctx).catch(() => {});
         if (openWrites > 0) throw new CheckoutChangedDuringOpen(CHANGED_OPENING);
-        return await openInspectOnlyFromHere();
+        throw Error(CHANGED_OPENING);
       }
       inspectMessage = projectState.inspectOnly
         ? projectState.inspectOnly === "legacy"
@@ -2795,7 +2806,7 @@ async function openSessionAttempt(
                   } else if (fileIdentity === baselineIdentity) fileIdentity = undefined;
                 }
               } finally {
-                unlock();
+                writer?.release();
                 if (inspectionDir)
                   await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
               }
@@ -2804,18 +2815,19 @@ async function openSessionAttempt(
         },
       };
     } catch (err) {
-      await harness.close(ctx).catch(() => {});
-      await mcp?.close().catch(() => {});
+      await harness.close(ctx).catch(() => {
+        fresh = undefined;
+      });
       if (err instanceof CheckoutChangedDuringOpen) throw Error(err.message);
       if (projectState.inspectOnly || checkoutProblem()) {
-        return await openInspectOnlyFromHere();
+        openInspectOnlyFromHere();
       }
       throw err;
     }
   } catch (err) {
     await mcp?.close().catch(() => {});
     await closeSandbox();
-    unlock();
+    writer?.release();
     if (inspectionDir) await rm(inspectionDir, { recursive: true, force: true }).catch(() => {});
     throw err;
   }

@@ -1,6 +1,6 @@
 /** A database is one session. The directory groups sessions by canonical
  * project path, not basename: two checkouts called "app" must not mix. */
-import { lstatSync, readdirSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, unlinkSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -22,16 +22,49 @@ function identity(path: string) {
   return `${info.dev}:${info.ino}`;
 }
 
+// A later stat by pathname could describe a replacement rather than the
+// file we created. Pin the original identity before SQLite setup.
+function createExclusive(path: string) {
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    return `${info.dev}:${info.ino}`;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function verifyFile(path: string, expected: string) {
+  if (identity(path) !== expected)
+    throw Error("Session unavailable or changed. Choose again with wu -r.");
+}
+
 // Durable takes short write locks. A scheduler needs exclusive ownership even
 // between commits and while suspended. Hold a transaction on a separate file:
 // the OS releases it on process death. Never unlink it and split the lock.
 export function lockSession(file: string) {
   identity(file);
-  identity(file + ".writer");
-  const owner = new DatabaseSync(file + ".writer");
+  const writer = file + ".writer";
+  let writerId = identity(writer);
+  if (!writerId) {
+    try {
+      writerId = createExclusive(writer);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      writerId = identity(writer);
+      if (!writerId) throw error;
+    }
+  }
+  const owner = new DatabaseSync(writer);
   try {
+    // This connection only holds a lock. A disk rollback journal could be
+    // unlinked by pathname on close after a checkout swap, even if that
+    // journal now belongs to another writer. Keep SQLite file locking.
+    owner.exec("PRAGMA journal_mode = MEMORY");
     owner.exec("BEGIN IMMEDIATE");
-    return () => owner.close();
+    const check = () => verifyFile(writer, writerId);
+    check();
+    return { release: () => owner.close(), check };
   } catch (err) {
     owner.close();
     // SQLITE_BUSY: another connection owns the write transaction.
@@ -42,6 +75,31 @@ export function lockSession(file: string) {
     }
     throw err;
   }
+}
+
+export function createFreshSessionFile(file: string, checkWriter: () => void) {
+  checkWriter();
+  const id = createExclusive(file);
+  function check() {
+    checkWriter();
+    verifyFile(file, id);
+  }
+  return {
+    check,
+    removeAfterClose() {
+      try {
+        // SQLite removes its own sidecars on last close. If any remain, a
+        // reader or a replacement may own them. Leave the whole set alone.
+        if (identity(file + "-wal") || identity(file + "-shm")) return;
+        // Keep the final identity checks and unlink together under the
+        // original writer transaction; no other Wu writer can take over.
+        check();
+        unlinkSync(file);
+      } catch {
+        // Uncertain ownership or failed removal: preserve the opening error.
+      }
+    },
+  };
 }
 
 export type SessionSummary = {
@@ -153,6 +211,7 @@ export async function openGuardedSqliteStorage(
   guard: () => string | undefined,
   onWrite?: () => void,
   onDatabase?: (database: SqliteDatabase) => void,
+  fresh?: ReturnType<typeof createFreshSessionFile>,
 ) {
   const check = () => {
     const problem = guard();
@@ -160,19 +219,23 @@ export async function openGuardedSqliteStorage(
   };
   // Check before opening: DatabaseSync creates a missing file in the path it
   // resolves, and WU_HOME may itself be inside the checkout.
-  check();
-  const database = new DatabaseSync(file, { timeout: 5000 });
+  let opening: DatabaseSync | undefined;
   try {
     check();
-    database.exec("PRAGMA journal_mode = WAL");
+    opening = new DatabaseSync(file, { timeout: 5000 });
     check();
-    database.exec("PRAGMA synchronous = NORMAL");
-    database.exec("PRAGMA wal_autocheckpoint = 1000");
+    opening.exec("PRAGMA journal_mode = WAL");
+    check();
+    opening.exec("PRAGMA synchronous = NORMAL");
+    opening.exec("PRAGMA wal_autocheckpoint = 1000");
     check();
   } catch (error) {
-    database.close();
+    opening?.close();
+    fresh?.removeAfterClose();
     throw error;
   }
+  const database = opening;
+  let closed = false;
   let operationTail = Promise.resolve();
   function serial<T>(action: () => T | Promise<T>): Promise<T> {
     const result = operationTail.then(action);
@@ -263,11 +326,19 @@ export async function openGuardedSqliteStorage(
         } finally {
           database.close();
         }
+        closed = true;
       });
     },
   };
   onDatabase?.(db);
-  return SqliteStorage.open(db);
+  try {
+    return await SqliteStorage.open(db);
+  } catch (error) {
+    // Durable attempts close on migration failure but preserves the original
+    // error even if close failed. Require confirmation before removing files.
+    if (closed) fresh?.removeAfterClose();
+    throw error;
+  }
 }
 
 /** Copy one SQLite session to a fresh path as a single consistent snapshot,

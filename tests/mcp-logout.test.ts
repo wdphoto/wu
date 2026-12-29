@@ -103,7 +103,7 @@ for (const action of ["reconnect", "close", "cancel replacement"])
       held.release();
       await (close ?? session.close());
     }
-    lockSession(file)();
+    lockSession(file).release();
     assert.deepEqual(authenticated, action === "reconnect" ? [true, false] : [true]);
     assert.deepEqual(ended, action === "reconnect" ? ["client-1", "client-2"] : ["client-1"]);
   });
