@@ -2,9 +2,9 @@
 
 [Wu design](../DESIGN.md) · [Quickstart](../docs/quickstart.md)
 
-Wu runs a session in the process you start. The terminal and print mode are
-two ways to use the same session machinery. There’s no Wu account, listening
-server or background worker to start first.
+The interactive terminal is Wu’s primary interface. Print mode uses the same
+session machinery. Wu runs in the process you start, with no Wu account,
+listening server or background worker to start first.
 
 ```mermaid
 flowchart TD
@@ -25,7 +25,7 @@ flowchart TD
 | Pi Durable | Run the agent loop, schedule tasks, execute tools including nested calls, store outcomes and provide recovery machinery. |
 | Pi libraries | Supply model and provider APIs, terminal components, the JavaScript sandbox, MCP transports and OAuth primitives. |
 | Chord today | Compose Context and Review declarations and supply cancellation contexts, data validation, output limits and storage interfaces. |
-| Rex (optional) | Host terminals, arrange panes and let you reconnect. |
+| Rex today (optional) | Host terminal blocks, let you reconnect and show a [read-only review viewer](review-viewer.md) beside the lead. |
 
 Use the pinned packages’ public APIs. One Durable harness runs the work;
 Wu doesn’t need a second loop, queue or session journal. The writer lock
@@ -41,15 +41,25 @@ produced the snapshot. It owns no live resources. One Durable registry
 keeps the definitions for execution and recovery. Other built-ins still
 register directly. Wu doesn’t load code from the checkout as plugins.
 
-**Design target:** give trusted features one way to supply tools, commands,
-guidance and views to their consumers. A declaration can’t authorize itself.
-Keep session policy in Wu and execution in Durable. Ordinary functions stay
-ordinary functions.
+**Design target:** use Chord to compose trusted features, including their
+tools, commands, guidance and views. Wu decides what is allowed. Durable
+runs the work. Ordinary helpers don’t need to become plugins.
 
-Adding a specialist should let its author concentrate on what makes the
-assignment different. A role can shape the request and result. New powers,
-such as running a benchmark, need a separately trusted capability. Neither
-an inherited model setting nor a familiar tool name establishes authority.
+### Sub-agents
+
+Today [Review](review.md) runs a confined child conversation in the lead’s
+session. The target is a shared Sub-agents capability with Code Review as
+one type, not a separate execution system for each specialist.
+
+A type should describe its assignment, requested tools and result. A running
+child is a Durable conversation, not a plugin. Adding a type that uses existing
+capabilities should not require changes to session control or terminal dispatch.
+New powers, such as running a benchmark, need a separate access decision.
+
+Design the terminal interaction with each type: how to ask, follow progress,
+read the answer and revisit it later. The terminal owns focus, input and safe
+rendering. A saved answer must remain readable without running the child again
+or restoring its permissions.
 
 ## Where Rex fits
 
@@ -67,6 +77,17 @@ session](sessions.md) and check what ran.
 Wu treats the session as one person’s workspace. The [reviewer](review.md)
 is a child conversation, not another signed-in user. Sharing control of the
 terminal doesn’t give each person separate permissions or credentials in Wu.
+
+**Design target:** compose Rex integration through Chord. Wu should detect
+which Rex APIs and block types are available and use them for workspace
+context, placement, specialized views and communication between blocks.
+Core work must remain possible in an ordinary terminal. Features specific
+to Rex need not have a terminal substitute.
+
+Detecting Rex grants no permission to read or control neighboring blocks.
+New Rex tools are opt-in. Opening another view of a task does not delegate
+work. Sending an assignment to an independent lead requires the user’s
+approval for that assignment; placing text in a block is not acceptance.
 
 ## What survives exit?
 

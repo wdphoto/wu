@@ -1,7 +1,9 @@
 # Wu
 
 Wu is an experimental terminal coding harness built on
-[Pi](https://github.com/earendil-works/pi) + [Durable](https://github.com/earendil-works/pi/tree/main/packages/durable) with Chord as an application layer. Much like Pi's Roam or the Deepseek harness.
+[Pi](https://github.com/earendil-works/pi). It uses Chord to compose features
+and [Pi Durable](https://github.com/earendil-works/pi/tree/main/packages/durable)
+to run and save work. See [how Wu runs](design/README.md).
 
 **Wu may be for the children but please use under adult supervision.**
 
