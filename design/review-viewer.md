@@ -35,6 +35,11 @@ blocking review.
 - **Display.** Stream scope, model, thinking, text, calls, results, retained
   errors, findings and status, including available live partials. Expand tabs
   and wrap to width. Fold tool output and hide raw JSON by default.
+- **Recent activity.** The interactive split shows up to three recent groups
+  of calls. Consecutive repeated actions fold together. Expand the call count
+  to see the full ordered history below those groups. Failures and truncation
+  stay visible even when older calls are folded. Use ↑/↓ to select a row,
+  Enter to expand it, and R on an individual call to inspect raw JSON.
 - **Completion.** Reconcile the final transcript and release the copy. Keep
   the interactive viewer open. Plain output exits. Closing the viewer doesn’t
   stop review. Show a stopped review as stopped, but keep findings committed

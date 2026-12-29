@@ -1919,6 +1919,7 @@ native("narrow interactive viewer aligns tab stops in prose and disclosed output
     viewer.pty.write("\r");
     await until(() => viewer.output.includes("OUTPUT"), "expanded read");
     const plain = stripVTControlCharacters(viewer.output);
+    assert.match(plain, /Review complete · unstructured/);
     for (const line of [
       "a      PROSE",
       "abcdef PROSE",

@@ -10,7 +10,9 @@ import {
   TuiAltScreen,
   VStack,
   truncateToWidth,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
+import { reviewActivity } from "./review-activity.js";
 import { watchReview, type ViewerRow, type WatchReviewOptions } from "./review-watch.js";
 import { expandTabStops } from "./watch-output.js";
 
@@ -38,13 +40,15 @@ export async function reviewViewer(options: WatchReviewOptions) {
   const raw = new Set<string>();
   let rows: ViewerRow[] = [];
   let selected: string | undefined;
+  let phase = "Live";
   let status = "Opening review…";
+  const fits = (width: number) => visibleWidth(` ${status}…`) <= width;
   const footer = {
     invalidate() {},
     render(width: number) {
       return [
         truncateToWidth(
-          ` ${status} · ↑↓ calls · Enter details · R raw JSON · End follow · Q close`,
+          ` ${fits(width) ? status : phase + " · See status"} · ↑↓ calls · Enter details · R raw JSON · End follow · Q close`,
           width,
           "…",
         ),
@@ -81,12 +85,21 @@ export async function reviewViewer(options: WatchReviewOptions) {
   }
   function draw(reveal = false) {
     body.clear();
-    for (const { text, call } of rows) {
-      if (!call) {
+    const visible = reviewActivity(rows, opened);
+    if (selected && !visible.some((item) => item.key === selected)) selected = undefined;
+    for (const { text, call, key, verdict } of visible) {
+      if (verdict) {
+        const full = viewerText(verdict, 1);
+        body.addChild({
+          invalidate: () => full.invalidate(),
+          render: (width) => (fits(terminal.columns) ? [] : full.render(width)),
+        });
+      }
+      if (!key) {
         if (text) body.addChild(viewerText(text, 1));
         continue;
       }
-      const { key } = call;
+
       if (reveal && selected === key) {
         const top = body.render(scroll.getContentWidth(terminal.columns)).length;
         scroll.scrollTo(top, { disableFollow: true });
@@ -96,7 +109,7 @@ export async function reviewViewer(options: WatchReviewOptions) {
         `\x1b[38;2;169;180;255m${selected === key ? "▶" : " "} ${open ? "▾" : "▸"} ${text}\x1b[0m`,
         () => toggle(key),
       );
-      if (open) {
+      if (open && call) {
         body.addChild(viewerText(call.output, 2));
         button(`  ${raw.has(key) ? "▾" : "▸"} Raw JSON`, () => toggle(key, true));
         if (raw.has(key)) body.addChild(new Text(call.raw, 2, 0));
@@ -117,19 +130,23 @@ export async function reviewViewer(options: WatchReviewOptions) {
       scroll.scrollToEnd();
       draw();
     } else if (matchesKey(data, "up") || matchesKey(data, "down")) {
-      const keys = rows.flatMap((row) => (row.call ? [row.call.key] : []));
+      const keys = reviewActivity(rows, opened).flatMap((row) => (row.key ? [row.key] : []));
       const up = matchesKey(data, "up");
       const index =
         selected === undefined
           ? up
-            ? keys.length - 1
+            ? opened.has("history")
+              ? keys.length - 1
+              : Math.max(0, keys.indexOf("history") - 1)
             : 0
           : keys.indexOf(selected) + (up ? -1 : 1);
       selected = keys[index] ?? selected;
       draw(true);
-    } else if (selected && (matchesKey(data, "enter") || matchesKey(data, "r")))
-      toggle(selected, matchesKey(data, "r"));
-    else return;
+    } else if (selected && (matchesKey(data, "enter") || matchesKey(data, "r"))) {
+      const json = matchesKey(data, "r");
+      if (!json || reviewActivity(rows, opened).some((row) => row.key === selected && row.call))
+        toggle(selected, json);
+    } else return;
     return { consume: true };
   });
   signal.addEventListener("abort", () => quit.resolve(), { once: true });
@@ -141,7 +158,8 @@ export async function reviewViewer(options: WatchReviewOptions) {
       signal,
       onRows(next, label, final) {
         rows = next;
-        status = `${final ? "Recorded" : "Live"} · ${label}`;
+        phase = final ? "Recorded" : "Live";
+        status = `${phase} · ${label.replace(/\s+/g, " ")}`;
         draw();
       },
     });

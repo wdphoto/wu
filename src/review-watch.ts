@@ -613,6 +613,22 @@ function scopeText(task: ReadTask, entries: readonly ReadEntry[]) {
   return "";
 }
 
+// Saved diff inventories carry completeness in the JSON payload, not details.
+// Path patches and arbitrary read output are not inventory records.
+function partialInventory(result: Raw | undefined) {
+  if (result?.toolName !== "diff" || result.isError) return false;
+  const content = result.content;
+  const first = Array.isArray(content) ? content[0] : undefined;
+  const text = isRecord(first) && first.type === "text" ? first.text : content;
+  if (typeof text !== "string" || !text.startsWith("{")) return false;
+  try {
+    const inventory = parseJson(text);
+    return isRecord(inventory) && Array.isArray(inventory.files) && inventory.truncated === true;
+  } catch {
+    return false;
+  }
+}
+
 function toolResultDiagnostics(entry: ReadEntry): Raw[] {
   if (!isRecord(entry.data) || !Array.isArray(entry.data.diagnostics)) return [];
   return entry.data.diagnostics.filter(isRecord);
@@ -768,7 +784,19 @@ function renderLiveTool(lines: string[], slot: Raw) {
   if (droppedLines) block(lines, `[tool output truncated · ${droppedLines} lines dropped]`);
 }
 
-export type ViewerRow = { text: string; call?: { key: string; output: string; raw: string } };
+export type ViewerRow = {
+  text: string;
+  stats?: true;
+  verdict?: string;
+  call?: {
+    action?: string;
+    failed?: boolean;
+    truncated?: boolean;
+    key: string;
+    output: string;
+    raw: string;
+  };
+};
 export type RenderView = {
   rows: ViewerRow[];
   transcript: string;
@@ -859,6 +887,7 @@ export function renderView(
             text: `${start !== undefined && end !== undefined ? elapsed(end - start) + "  " : ""}${reviewAction(name, part.arguments)}`,
             call: {
               key: `${entry.id}:${index}`,
+              action: requested ? reviewAction(name, part.arguments) : undefined,
               output: requested ? "No committed result" : "Not run",
               raw: cleanText(JSON.stringify(part.arguments ?? {}, null, 2)),
             },
@@ -881,9 +910,21 @@ export function renderView(
       const row = typeof id === "string" ? calls.get(id) : undefined;
       const output: string[] = [];
       renderToolResult(output, entry, true);
+      const truncated =
+        partialInventory(result) ||
+        (isRecord(result?.details) && result.details.truncated === true) ||
+        toolResultDiagnostics(entry).some(
+          ({ code }) => code === "truncated" || code === "review_skill_truncated",
+        );
       if (row?.call && result) {
-        row.text += result.isError ? " · failed" : " · ok";
-        if (isRecord(result.details) && result.details.truncated) row.text += " · truncated";
+        if (result.isError) {
+          row.text += " · failed";
+          row.call.failed = true;
+        }
+        if (truncated) {
+          row.call.truncated = true;
+          row.text += " · truncated";
+        }
         row.call.output = output.join("\n");
         if (result.details !== undefined)
           row.call.raw += "\n" + cleanText(JSON.stringify(result.details, null, 2));
@@ -891,9 +932,11 @@ export function renderView(
       } else if (output.length) {
         // Even an orphaned result must not bypass the default disclosure.
         rows.push({
-          text: output[0] ?? "Tool result",
+          text: `Result ${typeof result?.toolName === "string" ? cleanText(result.toolName) : "tool"}${result?.isError ? " · failed" : ""}`,
           call: {
             key: `result:${entry.id}`,
+            failed: !!result?.isError,
+            truncated,
             output: output.join("\n"),
             raw: cleanText(JSON.stringify(result?.details ?? {}, null, 2)),
           },
@@ -937,7 +980,15 @@ export function renderView(
         slots === liveRecord?.tools && typeof slot.callId === "string"
           ? calls.get(slot.callId)
           : undefined;
+      const flags = {
+        failed: slot.status === "failed" || slot.status === "error",
+        truncated:
+          (typeof slot.droppedBytes === "number" && slot.droppedBytes > 0) ||
+          (typeof slot.droppedLines === "number" && slot.droppedLines > 0),
+      };
       if (row?.call) {
+        Object.assign(row.call, flags);
+        row.call.action = undefined;
         row.text += ` · ${typeof slot.status === "string" ? cleanText(slot.status) : "running"}`;
         row.call.output = output;
       } else {
@@ -947,7 +998,12 @@ export function renderView(
             : `pending:${JSON.stringify([entries.at(-1)?.id, slot.callId])}`;
         rows.push({
           text: heading,
-          call: { key, output, raw: cleanText(JSON.stringify(slot.arguments ?? {}, null, 2)) },
+          call: {
+            ...flags,
+            key,
+            output,
+            raw: cleanText(JSON.stringify(slot.arguments ?? {}, null, 2)),
+          },
         });
       }
     }
@@ -977,15 +1033,26 @@ export function renderView(
   const transcript = committed.join("\n");
   const trailing = liveLines.join("\n");
   const text = [transcript, trailing].filter(Boolean).join("\n\n");
-  rows.push({ text: liveLines.slice(liveStart).join("\n") });
+
+  const extra = rows.filter((row) => row.call).length - callCount;
   const stats = [
     `${callCount} call${callCount === 1 ? "" : "s"}`,
+    extra ? `${extra} additional ${extra === 1 ? "entry" : "entries"}` : "",
     start !== undefined && end !== undefined ? elapsed(end - start) : "",
     tokens ? `${tokens} tokens` : "",
   ]
     .filter(Boolean)
     .join(" · ");
-  rows.push({ text: stats });
+  rows.push({ text: stats, stats: true });
+  // Keep the full verdict separate so a narrow viewer can wrap it on resize.
+  const tail = liveLines.slice(liveStart);
+  if (tail[0] === "") tail.shift();
+  if (tail[0] === `Status: ${status}`) tail.shift();
+  if (finding && tail.at(-1) === finding.text.trim() && finding.text.startsWith(`${status}\n\n`)) {
+    tail.pop();
+    tail.push(finding.text.slice(status.length + 2).trim());
+  }
+  rows.push({ verdict: status, text: tail.join("\n") });
   return { rows, transcript, trailing, text, status, ...(finding ? { finding } : {}) };
 }
 
