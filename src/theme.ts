@@ -157,9 +157,9 @@ export function codeColors(name: Theme, colorFgBg = process.env.COLORFGBG) {
   };
 }
 
-export function promptBand(name: Theme, colorFgBg = process.env.COLORFGBG) {
-  // Pair ink with the band even when the terminal's own colors are unknown.
-  const palette = paletteFor(name, colorFgBg);
+export function promptBand(name: Theme) {
+  if (name === "terminal") return style(7);
+  const palette = palettes[name];
   const start = `\x1b[48;2;${palette.prompt}m` + rgb(palette.ink);
   return (line: string) => start + line + "\x1b[0m";
 }

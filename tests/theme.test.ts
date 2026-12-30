@@ -200,10 +200,14 @@ test("oversized combining clusters wrap inside the band without dropping trailin
   }
 });
 
-test("terminal prompt bands pair the text and background for the terminal palette", () => {
+test("terminal prompt bands reverse the terminal colors on every row, including padding", () => {
+  const blank = "\x1b[7m        \x1b[0m";
+  assert.deepEqual(sentPrompt("abc", "terminal").render(8), [
+    blank,
+    "\x1b[7m  abc   \x1b[0m",
+    blank,
+  ]);
   assert.equal(promptBand("light")("abc"), "\x1b[48;2;223;236;223m\x1b[38;2;8;7;4mabc\x1b[0m");
-  assert.equal(promptBand("terminal", "15;0")("abc"), promptBand("dark")("abc"));
-  assert.equal(promptBand("terminal", "0;15")("abc"), promptBand("light")("abc"));
 });
 
 test("sent prompts use a full-width padded band and keep literal text distinct from quotes", async (t) => {

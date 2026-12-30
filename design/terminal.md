@@ -8,7 +8,7 @@ For example, `wu -p '/review Check the rounding rule'` runs an explicit [review]
 
 ## Transcript
 
-Sent prompts wrap as literal text in a full-width highlighted band with one highlighted blank row above and below. There is no speaker label or gutter. Assistant quotes keep their rail.
+Sent prompts wrap as literal text in a full-width highlighted band with one highlighted blank row above and below. The default terminal theme uses reverse video for the entire band, swapping the terminal’s foreground and background without choosing colors. There is no speaker label or gutter. Assistant quotes keep their rail.
 
 [Assistant output](../src/assistant-output.ts) keeps ordinary prose unframed. Pi parses and wraps Markdown. Wu shades code blocks, shows the supplied language and highlights supported languages without guessing. Live and saved thinking starts folded behind a line count. Ctrl+T toggles the text in place. Redacted thinking stays hidden, and failure or interruption notices remain separate from the fold.
 
