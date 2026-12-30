@@ -10,6 +10,8 @@ Versions 0.0.50 through 0.0.54 are development builds, not published releases.
 
 ### Changed
 
+- The [design overview](DESIGN.md) now maps how Wu, Chord and Pi Durable work together. The [quickstart](docs/quickstart.md) groups commands and shortcuts, and the [credits](CREDITS.md) explain what Wu uses from Pi.
+- The AWS SDK dependency update keeps Wu’s Bedrock credential checks and the SDK’s profile reader on the same cache. A new regression test catches dependency changes that would split those reads across two caches.
 - Coding and Review now format their own saved tool results. Reopening a session can show those summaries even when the tool is unavailable, without granting permission to run it.
 - The Rex review pane keeps recent activity above an expandable call history and flags failures and truncation even when folded.
 - Code Review now uses shared sub-agent setup. `/review` and the model’s `review` tool keep their existing permissions and saved results.
