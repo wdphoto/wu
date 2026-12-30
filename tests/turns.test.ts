@@ -84,7 +84,7 @@ test("withdrawn follow-ups are durable, ordered and keep the primary failure", a
       reopened.root.entries(q, n, undefined, c),
     );
     const merged = transcript.merge(reopened.watch.value);
-    const { output } = rows(merged);
+    const { output } = rows(merged, reopened.resultViews);
     const notes = output.filter((row) => row.kind === "withdrawn");
     assert.equal(notes.length, 2);
     assert.equal(
@@ -193,7 +193,7 @@ test("partial failed replies and not-run calls are marked in history", async (t)
       { type: "text", text: "partial text" },
       call("read", { path: "never.txt" }, { id: "never-run" }),
     ];
-    const { output } = rows(withPartial);
+    const { output } = rows(withPartial, session.resultViews);
     assert.ok(output.some((row) => row.kind === "answer" && row.text === "partial text"));
     assert.ok(output.some((row) => row.kind === "tool" && /not run/.test(row.text)));
     assert.ok(
@@ -213,7 +213,7 @@ test("partial failed replies and not-run calls are marked in history", async (t)
   try {
     // Durable accepts a length stop as terminal and never executes its calls.
     await lengthSession.send("truncate").catch(() => "");
-    const { output } = rows(await viewOf(lengthSession));
+    const { output } = rows(await viewOf(lengthSession), lengthSession.resultViews);
     assert.ok(
       output.some(
         (row) => row.kind === "tool" && /echo no/.test(row.text) && /not run/.test(row.text),
@@ -255,7 +255,7 @@ test("reset entries are boundaries for rows and turn usage", async (t) => {
     await session.root.reset("handoff text", ctx);
     await session.root.waitForIdle(ctx);
     view = await viewOf(session);
-    const { output } = rows(view);
+    const { output } = rows(view, session.resultViews);
     assert.ok(
       output.some((row) => row.kind === "note" && /Context reset.*handoff text/.test(row.text)),
     );
@@ -449,7 +449,7 @@ test("withdrawn notes stay compact and dismiss durably without rewriting history
     await assert.rejects(second, /run_failed/);
     await assert.rejects(third, /run_failed/);
     const view = await viewOf(session);
-    const notes = rows(view).output.filter((row) => row.kind === "withdrawn");
+    const notes = rows(view, session.resultViews).output.filter((row) => row.kind === "withdrawn");
     assert.equal(notes.length, 2);
     assert.equal(
       notes[0]?.text,
@@ -466,13 +466,17 @@ test("withdrawn notes stay compact and dismiss durably without rewriting history
     const firstItem = items[0];
     if (!firstItem) throw Error("missing withdrawn prompt");
     await session.dismiss([firstItem.id]);
-    const afterOne = rows(await viewOf(session)).output.filter((row) => row.kind === "withdrawn");
+    const afterOne = rows(await viewOf(session), session.resultViews).output.filter(
+      (row) => row.kind === "withdrawn",
+    );
     assert.equal(afterOne.length, 1);
     assert.match(afterOne[0]?.text ?? "", /^Withdrawn #3 /);
     await session.dismiss(items.map((item) => item.id));
     assert.deepEqual(withdrawn(await viewOf(session)), []);
     assert.equal(
-      rows(await viewOf(session)).output.filter((row) => row.kind === "withdrawn").length,
+      rows(await viewOf(session), session.resultViews).output.filter(
+        (row) => row.kind === "withdrawn",
+      ).length,
       0,
     );
   } finally {
@@ -482,7 +486,9 @@ test("withdrawn notes stay compact and dismiss durably without rewriting history
   try {
     assert.deepEqual(withdrawn(await viewOf(reopened)), []);
     assert.equal(
-      rows(await viewOf(reopened)).output.filter((row) => row.kind === "withdrawn").length,
+      rows(await viewOf(reopened), reopened.resultViews).output.filter(
+        (row) => row.kind === "withdrawn",
+      ).length,
       0,
     );
   } finally {

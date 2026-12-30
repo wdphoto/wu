@@ -1,3 +1,4 @@
+import { reviewResult } from "./review-results.js";
 import { ToolResultEntry, type EntryRecord } from "@earendil-works/pi-durable";
 import type { Feature } from "./features.js";
 import { reviewCommand } from "./review-command.js";
@@ -64,6 +65,7 @@ export function reviewFeature(options: Parameters<typeof reviewer>[0]): Feature 
       const review = definitions(options);
       return {
         order: 10,
+        results: [{ tool: reviewName, present: reviewResult }],
         tools: [],
         sections: [],
         review,

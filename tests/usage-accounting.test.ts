@@ -257,7 +257,7 @@ test("usage study: summary attempts, reset, same-version reopen and WAL-aware co
     await observe(t, "failed length-limited summary", session, ledger(6), breakdown(2));
     assert.equal(await session.compact(), "Compacted");
     assert.match(
-      JSON.stringify(rows(await viewOf(session.root)).output),
+      JSON.stringify(rows(await viewOf(session.root), session.resultViews).output),
       /placed checkpoint summary/,
     );
     await observe(t, "placed summary", session, ledger(10), breakdown(2));
@@ -292,7 +292,10 @@ test("usage study: summary attempts, reset, same-version reopen and WAL-aware co
   const reopened = await open();
   try {
     await observe(t, "same-version reopen of the original", reopened, ledger(21), breakdown(6));
-    assert.match(JSON.stringify(rows(await viewOf(reopened.root)).output), /first question/);
+    assert.match(
+      JSON.stringify(rows(await viewOf(reopened.root), reopened.resultViews).output),
+      /first question/,
+    );
   } finally {
     await reopened.close();
   }

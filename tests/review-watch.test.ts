@@ -1459,7 +1459,9 @@ native(
           const view = new ConversationTranscript((query, limit, context) =>
             session.root.entries(query, limit, undefined, context),
           ).merge(snapshot.value);
-          const reviews = rows(view).tools.filter((row) => row.name === "review");
+          const reviews = rows(view, session.resultViews).tools.filter(
+            (row) => row.name === "review",
+          );
           const [row] = reviews;
           assert.equal(reviews.length, 1);
           assert.ok(row);

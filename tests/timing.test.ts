@@ -333,12 +333,12 @@ test("a streamed answer finalizes once and clears the turn clock", async (t) => 
         },
       },
     };
-    const live = rows(streaming).output.filter((row) => row.kind === "answer");
+    const live = rows(streaming, session.resultViews).output.filter((row) => row.kind === "answer");
     assert.deepEqual(
       live.map((row) => row.text),
       ["Hello from the stream."],
     );
-    const committed = rows(view).output.filter((row) => row.kind === "answer");
+    const committed = rows(view, session.resultViews).output.filter((row) => row.kind === "answer");
     assert.deepEqual(
       committed.map((row) => row.text),
       ["Hello from the stream."],

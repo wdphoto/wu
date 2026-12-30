@@ -223,11 +223,14 @@ test("/more preserves a scrolled answer when a folded tool above it expands", as
 test("reopening at a result then loading /earlier keeps the selected page", async (t) => {
   const { cwd, open, fake } = await fixture(t);
   await writeFile(join(cwd, "first.txt"), "first output");
-  await writeFile(join(cwd, "second.txt"), "page one\n" + "line\n".repeat(60) + "page two");
+  await writeFile(
+    join(cwd, "second.txt"),
+    "before\n".repeat(100) + "page one\n" + "line\n".repeat(60) + "page two",
+  );
   fake.setResponses([
     // Use separate rounds so the paged result always commits last.
     reply(call("read", { path: "first.txt" }), { stopReason: "toolUse" }),
-    reply(call("read", { path: "second.txt" }), { stopReason: "toolUse" }),
+    reply(call("read", { path: "second.txt", offset: "101" }), { stopReason: "toolUse" }),
     reply("Done."),
   ]);
   const session = await open();
@@ -256,6 +259,10 @@ test("reopening at a result then loading /earlier keeps the selected page", asyn
       await expect("page one");
       tty.write("\x1b[<0;7;8m");
       await new Promise((r) => setTimeout(r, 120));
+      tty.write("/more 2\r");
+      await expect("page 2/2 · /more 2");
+      await expect("lines 161–162");
+      await expect("page two");
       tty.write("/fold 2\r");
       tty.resize(99, 90);
       await expect("\x1b[2J");
@@ -378,9 +385,10 @@ test("a repeated call ID across a gap cannot overwrite a completed tool", async 
     assert.ok(first?.kind === "entry" && second?.kind === "entry");
     const upto = view.items.slice(0, view.items.indexOf(first) + 1);
     const gap = { kind: "gap" as const, after: first.entry.id, upTo: second.entry.id };
-    const tools = rows({ ...view, items: [...upto, gap, second] }).output.filter(
-      (r) => r.kind === "tool",
-    );
+    const tools = rows(
+      { ...view, items: [...upto, gap, second] },
+      restored.resultViews,
+    ).output.filter((r) => r.kind === "tool");
     assert.deepEqual(
       tools.map((r) => r.pages?.join("\n").trim()),
       ["$ echo old\nold", "new"],
@@ -415,7 +423,7 @@ test("restored shell errors report exit status, not harness markup", async (t) =
       restored.root.entries(query, limit, undefined, context),
     );
     const view = transcript.merge(restored.watch.value);
-    const tools = rows(view).output.filter((row) => row.kind === "tool");
+    const tools = rows(view, restored.resultViews).output.filter((row) => row.kind === "tool");
     assert.match(tools[0]?.text ?? "", /exit 7$/);
     assert.ok(tools[0]?.pages?.join("").includes("broken"));
     assert.equal(tools[0]?.failed, true);
@@ -426,32 +434,54 @@ test("restored shell errors report exit status, not harness markup", async (t) =
       assert.ok(!tool.text.includes("\x1b"));
       assert.ok(!tool.text.includes("\n"));
     }
-    const interrupted = rows({
-      ...view,
-      items: view.items.map((item) =>
-        item.kind === "entry" && item.entry.kind === "pi.tool-result"
-          ? {
-              ...item,
-              entry: {
-                ...item.entry,
-                data: {
-                  diagnostics: [
-                    { severity: "error", code: "earlier", message: "earlier error" },
-                    { severity: "error", code: "aborted", message: "stopped" },
-                  ],
-                },
-              },
-            }
-          : item,
-      ),
+    const custom = rows(view, () => ({ codes, ...rest }) => {
+      assert.deepEqual(Object.keys(rest), ["details"]);
+      assert.deepEqual(codes, []);
+      return { kind: "summary", text: "\x1b[31mcustom\nsummary" };
     });
-    assert.ok(
-      interrupted.output.some((row) => row.text.includes("aborted: check for partial effects")),
+    assert.equal(custom.tools[0]?.text, tools[0]?.text);
+    assert.match(custom.tools[1]?.text ?? "", /custom summary$/);
+    assert.deepEqual(custom.tools[2]?.pages, tools[2]?.pages);
+    assert.doesNotMatch(JSON.stringify(custom.tools), /\\u001b/);
+    const interrupted = rows(
+      {
+        ...view,
+        items: view.items.map((item) =>
+          item.kind === "entry" && item.entry.kind === "pi.tool-result"
+            ? {
+                ...item,
+                entry: {
+                  ...item.entry,
+                  data: {
+                    diagnostics: [
+                      { severity: "error", code: "earlier", message: "earlier error" },
+                      { severity: "warn", code: "truncated", message: "output shortened" },
+                      { severity: "error", code: "aborted", message: "stopped" },
+                    ],
+                  },
+                },
+              }
+            : item,
+        ),
+      },
+      () => assert.fail("failed and interrupted results must bypass success views"),
     );
-    const results = rows({
-      ...view,
-      items: view.items.filter((i) => i.kind === "entry" && i.entry.kind === "pi.tool-result"),
-    }).output;
+    assert.ok(
+      interrupted.tools.every(
+        (row) =>
+          row.failed &&
+          row.text.includes("aborted: check for partial effects") &&
+          row.text.includes("truncated") &&
+          row.pages?.join("").includes("output shortened"),
+      ),
+    );
+    const results = rows(
+      {
+        ...view,
+        items: view.items.filter((i) => i.kind === "entry" && i.entry.kind === "pi.tool-result"),
+      },
+      restored.resultViews,
+    ).output;
     assert.ok(results.some((r) => r.text.startsWith("evil name")));
   } finally {
     await restored.close();
@@ -563,3 +593,56 @@ for (const mouse of [true, false])
       );
     },
   );
+
+test("unrecognized exit diagnostics survive without a guessed success", async (t) => {
+  const { open, fake } = await fixture(t);
+  fake.setResponses([
+    reply(call("bash", { command: "echo preserved" }), { stopReason: "toolUse" }),
+    reply("Done."),
+  ]);
+  const first = await open();
+  try {
+    await first.send("run");
+  } finally {
+    await first.close();
+  }
+  const session = await open();
+  try {
+    const view = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    ).merge(session.watch.value);
+    for (const severity of ["error", "warn"]) {
+      const message = "Command exited with code 7.";
+      const changed = {
+        ...view,
+        items: view.items.map((item) =>
+          item.kind === "entry" && item.entry.kind === "pi.tool-result"
+            ? {
+                ...item,
+                entry: {
+                  ...item.entry,
+                  data: { diagnostics: [{ severity, code: "exit_code", message }] },
+                  model: item.entry.model?.map((m) =>
+                    m.role === "toolResult"
+                      ? {
+                          ...m,
+                          content: [...m.content, { type: "text" as const, text: "harness" }],
+                        }
+                      : m,
+                  ),
+                },
+              }
+            : item,
+        ),
+      };
+      const tool = rows(changed, session.resultViews).tools[0];
+      assert.ok(tool);
+      assert.doesNotMatch(tool.text, /exit 0/);
+      assert.ok(tool.pages?.join("").includes(message));
+      assert.ok(tool.pages?.join("").includes("preserved"));
+      if (severity === "error") assert.equal(tool.failed, true);
+    }
+  } finally {
+    await session.close();
+  }
+});

@@ -1,5 +1,7 @@
 /** Translate Durable entries into presentation rows. A tool's arguments and
  * result arrive separately; matching their IDs gives us one foldable row. */
+import { compile, num, obj, opt } from "@earendil-works/pi-schema";
+import type { ResultViews } from "./result-view.js";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -15,7 +17,7 @@ import {
   type ToolDiagnostic,
   type TranscriptView,
 } from "@earendil-works/pi-durable";
-import { live, textOf, withdrawn } from "./session.js";
+import { live, textOf, withdrawn } from "./conversation-view.js";
 import { findingsProblem, ReviewEntry, reviewName, reviewStatus } from "./review.js";
 import { reportLabel } from "./review-report.js";
 
@@ -60,6 +62,7 @@ type ToolRow = {
   reviewScope?: string;
   code?: string;
   readOffset?: number;
+  readPages?: { line: number; length: number }[];
   fileTarget?: string;
   text: string;
   pages?: string[];
@@ -405,25 +408,83 @@ function codemodeFullOutput(details: unknown) {
 
 // Bound each repaint, not the saved result. Keep every retained character
 // reachable and never split the two halves of a Unicode code point.
-export function pages(text: string) {
+export function pages(text: string, diff = false) {
   const output: string[] = [];
   let start = 0,
     end = 0,
     lines = 0;
+  let prefix = "",
+    sign = "";
   for (const char of text) {
-    if (lines >= 60 || end - start + char.length > 6000) {
-      output.push(text.slice(start, end));
+    if (lines >= 60 || prefix.length + end - start + char.length > 6000) {
+      output.push(prefix + text.slice(start, end));
       start = end;
       lines = 0;
+      // Only a split inside a diff line needs a sign. A separator exactly
+      // at the boundary finishes the previous row, not a new change.
+      prefix = sign && char !== "\n" ? sign + "↳ " : "";
+      if (sign && char === "\n") {
+        sign = "";
+        end++;
+        start = end;
+        continue;
+      }
     }
     end += char.length;
-    if (char === "\n") lines++;
+    if (char === "\n") {
+      lines++;
+      sign = "";
+    } else if (diff && !sign) sign = char;
   }
-  if (end > start) output.push(text.slice(start));
+  if (end > start) output.push(prefix + text.slice(start));
   return output;
 }
 
-function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly ToolDiagnostic[]) {
+// Durable validates/coerces arguments before execution. The transcript still
+// holds the original call, and a result outside its call window has no origin.
+const readOrigin = compile(obj({ offset: opt(num()) }), { coerce: true });
+function readStart(offset: unknown) {
+  const parsed = readOrigin.parse({ offset });
+  if (!parsed.ok) return;
+  const line = Math.max(1, Math.trunc(parsed.value.offset ?? 1));
+  return Number.isSafeInteger(line) ? line : undefined;
+}
+
+// Keep source and diagnostics in the same page budget. The boundary is a
+// display offset, never a guess based on words in the file or a diagnostic.
+function pageRead(row: ToolRow, content: string, notes: string) {
+  let line = row.readOffset;
+  const source = content && notes && !content.endsWith("\n") ? content + "\n" : content;
+  const parts: string[] = [];
+  const origins: { line: number; length: number }[] = [];
+  let remaining = source.length;
+  for (let part of pages(source + notes)) {
+    // LF just beyond a full page ends the previous line. Consume it once,
+    // preserving subsequent blank lines but never showing a separator-only page.
+    if (remaining > 0 && part.startsWith("\n") && parts.length && !parts.at(-1)?.endsWith("\n")) {
+      part = part.slice(1);
+      remaining--;
+      if (line !== undefined) line++;
+      if (!part) continue;
+    }
+    const length = Math.min(remaining, part.length);
+    parts.push(part);
+    remaining -= length;
+    if (line !== undefined) {
+      origins.push({ line, length });
+      line += part.slice(0, length).match(/\n/g)?.length ?? 0;
+    }
+  }
+  row.pages = parts;
+  if (origins.length) row.readPages = origins;
+}
+
+function finishTool(
+  row: ToolRow,
+  msg: ToolResultMessage,
+  diagnostics: readonly ToolDiagnostic[],
+  views: ResultViews,
+) {
   delete row.pending;
   if (typeof msg.durationMs === "number" && Number.isFinite(msg.durationMs) && msg.durationMs >= 0)
     row.durationMs = msg.durationMs;
@@ -431,80 +492,40 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
   // Use its structured counterpart; never parse tags in shell text.
   const outputText = textOf(diagnostics.length ? msg.content.slice(0, -1) : msg.content);
   const details = msg.details;
-  if (
-    (msg.toolName === "grep" || msg.toolName === "find") &&
-    !msg.isError &&
-    details &&
-    typeof details === "object" &&
-    "count" in details &&
-    typeof details.count === "number" &&
-    "truncated" in details &&
-    typeof details.truncated === "boolean"
-  ) {
-    addMeta(
-      row,
-      details.count +
-        (details.count === 1 ? " match" : " matches") +
-        (details.truncated ? " (partial)" : ""),
-    );
-  }
-  const diff =
-    msg.toolName === "edit" &&
-    !msg.isError &&
-    details &&
-    typeof details === "object" &&
-    "diff" in details &&
-    typeof details.diff === "string"
-      ? details.diff
-      : "";
+  // Only replace a single recognized exit diagnostic with a numeric label.
+  // Keep unfamiliar or conflicting saved messages; never infer success from them.
+  const exits = diagnostics.filter((d) => d.code === "exit_code");
+  const exit =
+    exits.length === 1
+      ? exits[0]?.message.match(/^Command exited with code (-?\d+)$/)?.[1]
+      : undefined;
+  const error =
+    diagnostics.find((d) => d.code === "aborted" || d.code === "interrupted") ??
+    diagnostics.find((d) => d.severity === "error" && !(d.code === "exit_code" && exit));
+  const failed = msg.isError || Boolean(error) || (exit !== undefined && exit !== "0");
+  const present = failed || exits.length ? undefined : views(msg.toolName);
+  const presentation = present?.({
+    details,
+    codes: diagnostics.flatMap((d) => (d.code === undefined ? [] : [d.code])),
+  });
   const nested = msg.toolName === "codemode" ? codemodeCalls(details) : undefined;
   if (nested?.length) addMeta(row, nestedSummary(nested));
-  const content = clean(diff || outputText);
-  if (diff) {
-    // Pi joins display rows with LF. Other Unicode separators are file content.
-    const added = diff.match(/(?:^|\n)\+/g)?.length ?? 0;
-    const removed = diff.match(/(?:^|\n)-/g)?.length ?? 0;
+  const content = clean(presentation?.kind === "diff" ? presentation.text : outputText);
+  row.failed = failed;
+  if (presentation?.kind === "diff") {
+    const { added, removed, firstChangedLine } = presentation;
+    row.diff = true;
     addMeta(row, `+${added} −${removed}`);
     if (row.completed?.kind === "edit" && added + removed > 0)
       row.completed.changes = { added, removed };
+    if (firstChangedLine) addMeta(row, "line " + firstChangedLine);
+  } else if (presentation) {
+    addMeta(row, label(presentation.text));
+    if (presentation.incomplete) row.failed = true;
   }
-  if (diff && details && typeof details === "object") {
-    row.diff = true;
-    if (
-      "firstChangedLine" in details &&
-      typeof details.firstChangedLine === "number" &&
-      Number.isSafeInteger(details.firstChangedLine) &&
-      details.firstChangedLine > 0
-    )
-      addMeta(row, "line " + details.firstChangedLine);
-  }
-  const error =
-    diagnostics.find((d) => d.code === "aborted" || d.code === "interrupted") ??
-    diagnostics.find((d) => d.severity === "error" && d.code !== "exit_code");
-  const exit = diagnostics
-    .find((d) => d.code === "exit_code")
-    ?.message.match(/^Command exited with code (-?\d+)$/)?.[1];
-  row.failed = msg.isError;
+  if (row.failed) delete row.completed;
   if (exit) addMeta(row, "exit " + exit);
-  else if (!msg.isError && msg.toolName === "bash") addMeta(row, "exit 0");
-  else if (!msg.isError && msg.toolName === reviewName) {
-    // Partial findings still succeed as a tool result so the caller can use them.
-    const incomplete = diagnostics.some(
-      ({ code }) =>
-        code === "review_incomplete" || code === "review_truncated" || code === "truncated",
-    );
-    const unstructured = diagnostics.some(({ code }) => code === "review_unstructured");
-    if (incomplete) row.failed = true;
-    addMeta(
-      row,
-      incomplete
-        ? "Review incomplete"
-        : unstructured
-          ? "Review complete · unstructured"
-          : "Review complete",
-    );
-  }
-  if (msg.isError) {
+  if (failed) {
     if (row.name === reviewName && error?.code === "interrupted")
       addMeta(row, "Review interrupted");
     else if (row.name === reviewName && error?.code === "aborted") addMeta(row, "Review stopped");
@@ -523,31 +544,24 @@ function finishTool(row: ToolRow, msg: ToolResultMessage, diagnostics: readonly 
   if (fullOutput) row.spill = "Full output: " + fullOutput;
   const truncated =
     diagnostics.some(
-      (d) =>
-        d.code === "truncated" ||
-        d.code === "review_truncated" ||
-        (msg.toolName === "codemode" && d.code === "nested_output_truncated"),
+      ({ code }) =>
+        code === "truncated" ||
+        code === "review_truncated" ||
+        (msg.toolName === "codemode" && code === "nested_output_truncated"),
     ) || Boolean(fullOutput);
   if (truncated) addMeta(row, "truncated");
   const notes = diagnostics
-    .filter((d) => d.code !== "full_output" && d.code !== "exit_code")
+    .filter((d) => d.code !== "full_output" && !(d.code === "exit_code" && exit))
     .map((d) => clean(d.message));
+  if (msg.toolName === "read" && !row.failed && !row.diff) {
+    pageRead(row, content, notes.filter(Boolean).join("\n"));
+    return;
+  }
   const action = row.name === "bash" && row.command ? "$ " + row.command : "";
   const calls = nested?.length ? "Calls:\n" + nested.map(nestedCallText).join("\n") : "";
   const script = row.name === "codemode" && row.code ? "Script:\n" + row.code : "";
   const output = row.name === "codemode" && content ? "Output:\n" + content : content;
-  row.pages = pages([action, calls, script, output, ...notes].filter(Boolean).join("\n"));
-  // A 6000-character boundary may cut through one changed line.
-  if (row.diff) {
-    let continuation = "";
-    row.pages = row.pages.map((part) => {
-      // A leading separator finishes the previous page, not a new change.
-      const page = continuation && part.startsWith("\n") ? part.slice(1) : continuation + part;
-      const tail = page.slice(page.lastIndexOf("\n") + 1);
-      continuation = tail ? (tail[0] ?? " ") + "↳ " : "";
-      return page;
-    });
-  }
+  row.pages = pages([action, calls, script, output, ...notes].filter(Boolean).join("\n"), row.diff);
 }
 
 // A user turn can include several generations separated by tool results.
@@ -628,7 +642,7 @@ function reviewRow(taskId: number, scope: string): ToolRow {
   };
 }
 
-export function rows(view: TranscriptView) {
+export function rows(view: TranscriptView, views: ResultViews) {
   const output: Row[] = [];
   const tools = new Map<string, { row: ToolRow; name: string; target: unknown }>();
   const notRunIds = new Set<string>();
@@ -742,11 +756,7 @@ export function rows(view: TranscriptView) {
                 ? clean(target)
                 : label(target));
           const preview = [label(part.name) || "tool", display].filter(Boolean).join(" ");
-          const rawOffset = part.name === "read" ? part.arguments?.offset : undefined;
-          const readOffset =
-            typeof rawOffset === "number" && Number.isSafeInteger(rawOffset) && rawOffset > 0
-              ? rawOffset
-              : undefined;
+          const readOffset = part.name === "read" ? readStart(part.arguments?.offset) : undefined;
           const fileTarget = fileToolTarget(part.name, part.arguments);
           const row: ToolRow = {
             kind: "tool",
@@ -832,7 +842,7 @@ export function rows(view: TranscriptView) {
             };
           }
         }
-        finishTool(row, msg, diagnostics);
+        finishTool(row, msg, diagnostics, views);
       }
     }
   }

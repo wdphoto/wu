@@ -31,7 +31,8 @@ import {
   type TuiMouseEvent,
   type TuiStopOptions,
 } from "@earendil-works/pi-tui";
-import { type CodingSession, hasQueuedWrite, live } from "./session.js";
+import type { CodingSession } from "./session.js";
+import { hasQueuedWrite, live } from "./conversation-view.js";
 import { elapsed, type ReviewTimeline } from "./review-timeline.js";
 import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
@@ -55,13 +56,14 @@ export function reconcileFolds(
   offsets: Map<string, number>,
   expanded: Set<string>,
 ) {
-  for (const { key, resultKey } of tools) {
+  for (const { key, resultKey, pages } of tools) {
     if (!resultKey || resultKey === key) continue;
     if (expanded.delete(resultKey)) expanded.add(key);
     const offset = offsets.get(resultKey);
     if (offset !== undefined) {
       offsets.delete(resultKey);
-      offsets.set(key, offset);
+      // History can change the page count when the call supplies context.
+      offsets.set(key, Math.max(0, Math.min(offset, (pages?.length ?? 0) - 1)));
     }
   }
 }
@@ -1167,23 +1169,13 @@ class BottomDock implements Component {
   }
 }
 
-type BodyRow = {
-  name: string;
-  pages?: string[];
-  diff?: boolean;
-  spill?: string;
-  command?: string;
-  code?: string;
-  readOffset?: number;
-  failed?: boolean;
-};
+type BodyRow = ReturnType<typeof rows>["tools"][number];
 
 class QuietTreeBody implements Component {
   constructor(
     private readonly row: BodyRow,
     private readonly pageText: string,
     private readonly pageIndex: number,
-    private readonly priorLines: number,
   ) {}
   invalidate() {}
   render(width: number) {
@@ -1194,15 +1186,23 @@ class QuietTreeBody implements Component {
         ...new EditDiff(this.pageText).render(width),
       ];
     }
-    if (this.row.name === "read" && !this.row.failed) {
-      const lines = this.pageText.split("\n");
-      if (lines.length > 1 && lines.at(-1) === "") lines.pop();
-      const start = (this.row.readOffset ?? 1) + this.priorLines;
-      const numbered = lines
-        .map((line, offset) => dim(String(start + offset).padStart(4) + "  ") + line)
-        .join("\n");
-      const range = lines.length > 0 ? `lines ${start}–${start + lines.length - 1}` : "lines";
-      return new Text(dim(range) + "\n" + numbered, 4, 0).render(width);
+    const read = this.row.readPages?.[this.pageIndex];
+    if (read) {
+      const start = read.line;
+      const source = this.pageText.slice(0, read.length);
+      const notes = this.pageText.slice(read.length);
+      const output: string[] = [];
+      if (source) {
+        const lines = source.split("\n");
+        if (lines.at(-1) === "") lines.pop();
+        const range = `lines ${start}–${start + lines.length - 1}`;
+        const numbered = lines.map(
+          (line, offset) => dim(String(start + offset).padStart(4) + "  ") + line,
+        );
+        output.push(...new Text([dim(range), ...numbered].join("\n"), 4, 0).render(width));
+      }
+      if (notes) output.push(...new Text(dim(notes), 4, 0).render(width));
+      return output;
     }
     if (this.row.name === "bash" && this.row.command) {
       const lines = this.pageText.split("\n");
@@ -1619,7 +1619,7 @@ export function screen(
       ? []
       : (state.tools ?? []).filter((slot) => slot.status !== "pending" && slot.status !== "done");
     const activeCallIds = new Set(activeSlots.map((slot) => slot.callId));
-    const { tools, blocks, usage: measured, compaction } = rows(view);
+    const { tools, blocks, usage: measured, compaction } = rows(view, session.resultViews);
     reconcileFolds(tools, offsets, expanded);
     if (
       hoveredKey &&
@@ -1789,12 +1789,7 @@ export function screen(
         );
       }
       const details = row.pages?.[page - 1];
-      if (open && details) {
-        const priorLines = (row.pages ?? [])
-          .slice(0, page - 1)
-          .reduce((sum, part) => sum + part.split("\n").length, 0);
-        body.addChild(new QuietTreeBody(row, details, page - 1, priorLines));
-      }
+      if (open && details) body.addChild(new QuietTreeBody(row, details, page - 1));
       if (open && row.spill) body.addChild(new Text(dim(row.spill), 4, 0));
       toolEnds.set(row.key, body.children.length);
     }

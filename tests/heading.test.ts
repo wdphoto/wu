@@ -44,7 +44,7 @@ test("a single-line command with a tab wraps its heading at 43 columns without c
     const view = new ConversationTranscript((q, n, c) =>
       session.root.entries(q, n, undefined, c),
     ).merge(session.watch.value);
-    const tool = rows(view).tools[0];
+    const tool = rows(view, session.resultViews).tools[0];
     assert.ok(tool);
     assert.equal(tool.command, command);
     panel.ui.requestRender = () => {};
@@ -110,7 +110,7 @@ test("multiline heredoc commands get a compact preview and exact expand", async 
     const view = new ConversationTranscript((q, n, c) =>
       session.root.entries(q, n, undefined, c),
     ).merge(session.watch.value);
-    const [bash] = rows(view).tools;
+    const [bash] = rows(view, session.resultViews).tools;
     assert.ok(bash);
     assert.equal(bash.preview, "bash cat <<'EOF' (+3 lines, heredoc)");
     assert.ok((bash.pages?.join("\n") ?? "").includes("$ " + command));

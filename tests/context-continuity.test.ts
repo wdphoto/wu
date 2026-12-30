@@ -192,7 +192,7 @@ test("handoff resets model context without a user entry or prompt count", {
       session.root.entries(query, limit, undefined, context),
     ).merge(watch.value);
     await watch.stop();
-    const transcript = rows(transcriptView);
+    const transcript = rows(transcriptView, session.resultViews);
     assert.ok(
       transcript.output.some(
         (row) => row.kind === "note" && /Context reset.*handoff sentinel/.test(row.text),

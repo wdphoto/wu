@@ -1,3 +1,4 @@
+import { codingResults } from "./coding-results.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { Feature } from "./features.js";
 import type { ProjectReader } from "./project-read.js";
@@ -14,6 +15,7 @@ export function codingFeature(
     name: "coding",
     build: () => ({
       order: 30,
+      results: codingResults,
       sections: [],
       tools: [],
       coding: (context: readonly ToolRegistration[], web: readonly ToolRegistration[]) =>

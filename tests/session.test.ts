@@ -40,7 +40,7 @@ test("malformed tool arguments cannot break transcript rendering", async (t) => 
       session.root.entries(query, limit, undefined, context),
     );
     const watch = await session.root.watch(ctx);
-    const { output } = rows(transcript.merge(watch.value));
+    const { output } = rows(transcript.merge(watch.value), session.resultViews);
     await watch.stop();
     assert.ok(output.some((row) => row.kind === "tool" && row.text.includes("read")));
   } finally {
@@ -101,7 +101,7 @@ test("edit a fixture, run a check and reconstruct folded rows after restart", as
       reopened.root.entries(q, n, undefined, c),
     );
     const view = transcript.merge(reopened.watch.value);
-    const { output } = rows(view);
+    const { output } = rows(view, reopened.resultViews);
     assert.equal(output.filter((row) => row.kind === "user").length, 1);
     const tools = output.filter((row) => row.kind === "tool");
     assert.equal(tools.length, 2);
@@ -201,7 +201,7 @@ test("simultaneous sends preserve order across slow admission", {
     const transcript = new ConversationTranscript((q, n, c) =>
       reopened.root.entries(q, n, undefined, c),
     );
-    const { output } = rows(transcript.merge(reopened.watch.value));
+    const { output } = rows(transcript.merge(reopened.watch.value), reopened.resultViews);
     assert.deepEqual(
       output.filter((r) => r.kind === "user").map((r) => r.text),
       ["first", "second"],

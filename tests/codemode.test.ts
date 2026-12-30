@@ -29,7 +29,7 @@ async function transcriptRows(file: string, cwd: string) {
     const transcript = new ConversationTranscript((q, n, c) =>
       session.root.entries(q, n, undefined, c),
     );
-    return rows(transcript.merge(session.watch.value));
+    return rows(transcript.merge(session.watch.value), session.resultViews);
   } finally {
     await session.close();
   }

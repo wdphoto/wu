@@ -280,12 +280,12 @@ native(
         assert.equal(await readFile(join(cwd, "subject.txt"), "utf8"), "count = input");
       }
       const view = await currentView(session);
-      const reviews = rows(view).output.filter(
+      const reviews = rows(view, session.resultViews).output.filter(
         (row) => row.kind === "tool" && row.name === "review",
       );
       assert.equal(reviews.length, 2);
       const timelines = await session.reviewTimelines(
-        rows(view)
+        rows(view, session.resultViews)
           .tools.filter((row) => row.name === "review")
           .map((row) => row.key),
       );
@@ -513,7 +513,7 @@ native("a reviewer can submit its report in the last tool round", async (t) => {
     assert.equal(await session.review(scope), undefined);
     assert.equal(fake.state.callCount, reviewRoundLimit);
     assert.equal(fake.getPendingResponseCount(), 1);
-    const review = rows(await currentView(session)).output.find(
+    const review = rows(await currentView(session), session.resultViews).output.find(
       (row) => row.kind === "tool" && row.name === "review",
     );
     assert.ok(review?.kind === "tool");
@@ -622,7 +622,7 @@ native("model-started rows distinguish partial and unstructured review results",
       "Parent continued after partial findings.",
     );
     assert.equal(await session.send("Review another count."), "Parent continued after prose.");
-    const [partial, legacy] = rows(await currentView(session)).output.filter(
+    const [partial, legacy] = rows(await currentView(session), session.resultViews).output.filter(
       (row) => row.kind === "tool" && row.name === "review",
     );
     assert.ok(partial?.kind === "tool" && legacy?.kind === "tool");
@@ -703,7 +703,11 @@ native("malformed and oversized reports cannot become a clean result", async (t)
       assert.equal(await session.review(scope), "Review returned no findings text.");
     }
     const view = await currentView(session);
-    assert.equal(rows(view).output.filter((row) => row.kind === "tool" && row.failed).length, 9);
+    assert.equal(
+      rows(view, session.resultViews).output.filter((row) => row.kind === "tool" && row.failed)
+        .length,
+      9,
+    );
     assert.doesNotMatch(JSON.stringify(view), /No issues found/);
   } finally {
     await session.close();
@@ -828,7 +832,7 @@ for (const source of ["tool", "command"] as const) {
           if (source === "tool") assert.ok(parentResults[0]?.includes(expected));
           if (phase === "sequential") assert.match(parentResults[0] ?? "", /preceding read marker/);
           const view = await currentView(session);
-          const review = rows(view).output.find(
+          const review = rows(view, session.resultViews).output.find(
             (row) => row.kind === "tool" && row.name === "review",
           );
           assert.ok(review?.kind === "tool");
@@ -918,7 +922,7 @@ for (const phase of ["answered", "answered-report"] as const) {
         if (phase === "answered-report") assert.ok(parent.includes("No issues found"), parent);
         else assert.match(parent, /Review returned unstructured text/);
         assert.doesNotMatch(parent, /interrupted|not available/i);
-        const review = rows(await currentView(session)).output.find(
+        const review = rows(await currentView(session), session.resultViews).output.find(
           (row) => row.kind === "tool" && row.name === "review",
         );
         assert.ok(review?.kind === "tool");
@@ -933,7 +937,9 @@ for (const phase of ["answered", "answered-report"] as const) {
             ? [`${finding}\n${unstructured}`]
             : [`No issues found\n\n${finding}`],
         );
-        const toolRow = rows(await currentView(session)).tools.find((row) => row.name === "review");
+        const toolRow = rows(await currentView(session), session.resultViews).tools.find(
+          (row) => row.name === "review",
+        );
         assert.ok(toolRow);
         const timeline = (await session.reviewTimelines([toolRow.key])).get(toolRow.key);
         assert.ok(timeline?.terminal);
@@ -988,7 +994,7 @@ for (const phase of ["sequential", "tool-intent", "in-flight"] as const) {
         const parent = parentResults[0] ?? "";
         assert.match(parent, /Review interrupted/);
         assert.doesNotMatch(parent, /not available|may have partially run/i);
-        const review = rows(await currentView(session)).output.find(
+        const review = rows(await currentView(session), session.resultViews).output.find(
           (row) => row.kind === "tool" && row.name === "review",
         );
         assert.ok(review?.kind === "tool");
@@ -1021,7 +1027,7 @@ native(
       assert.equal(session.recovery, undefined);
       assert.equal(fake.state.callCount, 0);
       assert.equal(viewers, 0);
-      const review = rows(await currentView(session)).output.find(
+      const review = rows(await currentView(session), session.resultViews).output.find(
         (row) => row.kind === "tool" && row.name === "review",
       );
       assert.ok(review?.kind === "tool");
@@ -1079,7 +1085,7 @@ native(
       assert.deepEqual(requests, ["recovered", "fresh-unavailable"]);
       assert.equal(fake.state.callCount, 2);
       assert.equal(viewers, 0);
-      const reviews = rows(await currentView(session)).output.filter(
+      const reviews = rows(await currentView(session), session.resultViews).output.filter(
         (row) => row.kind === "tool" && row.name === "review",
       );
       assert.equal(reviews.length, 2);
@@ -1125,7 +1131,7 @@ native(
     try {
       await session.resume();
       assert.equal(fake.state.callCount, 3);
-      const reviews = rows(await currentView(session)).output.filter(
+      const reviews = rows(await currentView(session), session.resultViews).output.filter(
         (row) => row.kind === "tool" && row.name === "review",
       );
       assert.equal(reviews.length, 2);
@@ -1200,7 +1206,9 @@ native("review uses the active route guard before dispatching the child", async 
       "neither the child nor the root continuation changed route",
     );
     const view = await currentView(session);
-    const review = rows(view).output.find((row) => row.kind === "tool" && row.name === "review");
+    const review = rows(view, session.resultViews).output.find(
+      (row) => row.kind === "tool" && row.name === "review",
+    );
     assert.ok(review?.kind === "tool" && review.failed);
   } finally {
     await session.close();
@@ -1564,7 +1572,7 @@ native("expanded review details show the full sanitized scope for both entry poi
     await session.review(longScope);
     await session.send("Review it");
     const view = await currentView(session);
-    const keys = rows(view)
+    const keys = rows(view, session.resultViews)
       .tools.filter((row) => row.name === "review")
       .map((row) => row.key);
     assert.equal(keys.length, 2);
@@ -1605,7 +1613,7 @@ native("live and resumed review details reopen the same task without dispatch", 
   const run = session.review(scope);
   try {
     await started.promise;
-    const row = rows(await currentView(session)).tools[0];
+    const row = rows(await currentView(session), session.resultViews).tools[0];
     assert.ok(row);
     const live = (await session.reviewTimelines([row.key])).get(row.key);
     assert.ok(live);
@@ -1626,7 +1634,7 @@ native("live and resumed review details reopen the same task without dispatch", 
   }
   const resumed = await open(undefined, false, { ...options, reviewSeat: async () => "b" });
   try {
-    const row = rows(await currentView(resumed)).tools[0];
+    const row = rows(await currentView(resumed), resumed.resultViews).tools[0];
     assert.ok(row);
     const saved = (await resumed.reviewTimelines([row.key])).get(row.key);
     assert.ok(saved?.terminal);

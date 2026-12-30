@@ -47,6 +47,6 @@ blocking review.
 
 ---
 
-**Source:** [review-timeline](../src/review-timeline.ts) · [rex-watch](../src/rex-watch.ts) · [review-watch](../src/review-watch.ts)
+**Source:** [timeline](../src/review-timeline.ts) · [Rex launch](../src/rex-watch.ts) · [observer](../src/review-watch.ts) · [activity groups](../src/review-activity.ts) · [controls](../src/review-viewer.ts)
 
-**Tests:** [review-watch](../tests/review-watch.test.ts) · [review-surface](../tests/review-surface.test.ts)
+**Tests:** [review-activity](../tests/review-activity.test.ts) · [review-watch](../tests/review-watch.test.ts) · [review-surface](../tests/review-surface.test.ts)

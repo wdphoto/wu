@@ -119,7 +119,7 @@ test("old history is inspect-only in a replacement checkout", async (t) => {
         );
         const watch = await session.root.watch(ctx);
         try {
-          const { output } = rows(transcript.merge(watch.value));
+          const { output } = rows(transcript.merge(watch.value), session.resultViews);
           assert.ok(output.some((row) => row.kind === "user" && row.text === "original prompt"));
           assert.ok(output.some((row) => row.kind === "answer" && row.text === "original answer"));
         } finally {

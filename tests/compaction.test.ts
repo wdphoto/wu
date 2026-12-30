@@ -184,7 +184,7 @@ async function checkSummary(session: CodingSession) {
   );
   const watch = await session.root.watch(ctx);
   const view = transcript.merge(watch.value);
-  const { output, usage, compaction } = rows(view);
+  const { output, usage, compaction } = rows(view, session.resultViews);
   assert.equal(usage, undefined);
   assert.match(compaction, /Latest loaded compaction summary: \d{4}-\d\d-\d\dT/);
   await watch.stop();

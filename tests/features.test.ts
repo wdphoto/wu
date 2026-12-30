@@ -293,3 +293,59 @@ test("retired session services cannot start an MCP manager", async () => {
   const options = { cwd: ".", loaded: { servers: [], errors: [] } };
   assert.throws(() => startMcp(options, () => {}), /services closed/);
 });
+
+test("result views reserve historical tools without granting execution", async () => {
+  const web = await webFeature(undefined, []);
+  const present = () => undefined;
+  const view = (tool: string) => ({ tool, present });
+  const feature = (...names: string[]) => ({
+    ...web,
+    build: () => ({ ...web.build(), results: names.map(view) }),
+  });
+  const linked = await assemble([
+    feature("web_fetch"),
+    review,
+    codingFeature(
+      undefined,
+      async () => undefined,
+      [],
+      () => [],
+    ),
+  ]);
+  assert.equal(linked.resultViews("web_fetch"), present);
+  for (const name of ["grep", "edit", "review"])
+    assert.equal(typeof linked.resultViews(name), "function");
+  assert.equal(linked.resultViews("unknown"), undefined);
+  assert.deepEqual(
+    linked.coding?.tools?.map((t) => t.name),
+    [],
+  );
+  assert.equal(linked.review?.child, undefined);
+  for (const name of ["read", "grep", "review", "handoff", "unknown", "codemode"])
+    await assert.rejects(assemble([feature(name)]), /No result view grant/);
+  await assert.rejects(
+    assemble([feature("web_fetch", "web_fetch")]),
+    /result view web_fetch claimed by both/,
+  );
+});
+
+test("a historical Review identity does not authorize a root extra", async () => {
+  const tool = context.build().tools[0];
+  assert.ok(tool);
+  const savedOnly = {
+    name: "review",
+    build: () => ({ order: 10, tools: [], sections: [], results: review.build().results }),
+  };
+  const { resultViews, tools } = await assemble([savedOnly]);
+  assert.equal(typeof resultViews("review"), "function");
+  assert.equal(tools.length, 0);
+  await assert.rejects(
+    assemble([
+      {
+        ...savedOnly,
+        build: () => ({ ...savedOnly.build(), tools: [{ ...tool, name: "review" }] }),
+      },
+    ]),
+    /No root grant for review tool review/,
+  );
+});

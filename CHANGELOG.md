@@ -19,6 +19,8 @@ Versions 0.0.50 through 0.0.53 are development builds, not published releases.
 
 ### Fixed
 
+- Long edit diffs now count continuation markers toward the 6,000-unit page limit without changing saved results.
+- Paged reads keep their source line numbers. Unrecognized command exit messages remain visible instead of showing an inferred success.
 - Inspect-only sessions no longer create a Codemode sandbox. Overlapping close requests now share one shutdown, even when a cancellation listener calls `close()` again.
 - If opening a new session fails, Wu holds the writer lock through cleanup so it cannot remove another writer’s files.
 - Wu rechecks the selected database, access mode and checkout after feature setup and recovery checks. A replacement database can no longer inherit the original selection’s permissions during those steps.

@@ -205,7 +205,9 @@ native("grep agrees with Bash fixed-string locations, without sending excerpts",
     session.root.entries(q, n, undefined, c),
   );
   const watch = await session.root.watch(ctx);
-  const tool = rows(transcript.merge(watch.value)).output.find((row) => row.kind === "tool");
+  const tool = rows(transcript.merge(watch.value), session.resultViews).output.find(
+    (row) => row.kind === "tool",
+  );
   await watch.stop();
   assert.match(tool?.text ?? "", /grep hit\.\* +3 matches/);
 });

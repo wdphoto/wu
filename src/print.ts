@@ -3,7 +3,8 @@ import type { Writable } from "node:stream";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { ConversationView, Cursor, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { commandName } from "./commands.js";
-import { type CodingSession, live, textOf } from "./session.js";
+import type { CodingSession } from "./session.js";
+import { live, textOf } from "./conversation-view.js";
 import { clean } from "./transcript.js";
 
 async function stream(

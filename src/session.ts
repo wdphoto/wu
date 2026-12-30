@@ -5,6 +5,7 @@ import { lstatSync } from "node:fs";
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
+import { DismissedEntry, WithdrawnEntry, live, textOf } from "./conversation-view.js";
 import { reviewFeature } from "./review-feature.js";
 import { inspectRecovery, preparedModel } from "./recovery.js";
 import {
@@ -51,7 +52,6 @@ import {
   configure,
   createRegistry,
   defineDoc,
-  defineEntry,
   defineExtension,
   GenerationTask,
   Harness,
@@ -60,13 +60,10 @@ import {
   LiveDoc,
   ToolTask,
   type AgentState,
-  type LiveState,
   type Conversation,
   type ConversationId,
-  type ConversationView,
   type SubmissionId,
   type TaskId,
-  type TranscriptView,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
@@ -110,6 +107,16 @@ import {
 } from "./review.js";
 
 export { defaultModel } from "./names.js";
+
+export {
+  DismissedEntry,
+  WithdrawnEntry,
+  live,
+  textOf,
+  hasQueuedWrite,
+  withdrawn,
+  type WithdrawnPrompt,
+} from "./conversation-view.js";
 
 const MODEL_UNAVAILABLE_DETAIL = "Model unavailable for this account.";
 const ROUTE_CHANGED_ACTIVE =
@@ -169,48 +176,6 @@ const PendingPromptsDoc = defineDoc({
   initial: (): PendingPrompts => ({ nextSeq: 1, prompts: [], withdrawn: [], dismissed: [] }),
   checkpointWhen: () => true,
 });
-
-type WithdrawnData = {
-  seq: number;
-  id: number;
-  text: string;
-  reason: string;
-  detail: string;
-};
-export type WithdrawnPrompt = {
-  seq: number;
-  id: SubmissionId;
-  text: string;
-  reason: string;
-  detail?: string;
-};
-type DismissedData = { ids: number[] };
-export const WithdrawnEntry = defineEntry<WithdrawnData>("wu.withdrawn");
-export const DismissedEntry = defineEntry<DismissedData>("wu.dismissed");
-
-export const withdrawn = (view: Pick<TranscriptView, "items">): WithdrawnPrompt[] => {
-  const dismissed = new Set<number>();
-  for (const item of view.items) {
-    if (item.kind !== "entry" || !DismissedEntry.is(item.entry)) continue;
-    const data = item.entry.data;
-    if (Array.isArray(data.ids))
-      for (const id of data.ids) if (typeof id === "number") dismissed.add(id);
-  }
-  const prompts: WithdrawnPrompt[] = [];
-  for (const item of view.items) {
-    if (item.kind !== "entry" || !WithdrawnEntry.is(item.entry)) continue;
-    const data = item.entry.data;
-    if (dismissed.has(data.id)) continue;
-    prompts.push({
-      seq: data.seq,
-      id: data.id as SubmissionId,
-      text: data.text,
-      reason: data.reason,
-      ...(data.detail ? { detail: data.detail } : {}),
-    });
-  }
-  return prompts.sort((a, b) => a.seq - b.seq);
-};
 
 /** An admission cancelled by Escape, or queued input returned to the editor. */
 export class Cancelled extends Error {
@@ -838,19 +803,6 @@ function catalogRejection(provider: string, detail: unknown) {
   } catch {
     return false;
   }
-}
-
-export const live = (view: Pick<ConversationView, "docs">) =>
-  (view.docs["pi.live"] ?? {}) as LiveState;
-
-export function hasQueuedWrite(inbox: unknown) {
-  return (
-    !!inbox &&
-    typeof inbox === "object" &&
-    "items" in inbox &&
-    Array.isArray(inbox.items) &&
-    inbox.items.some((item) => item?.mode === "write")
-  );
 }
 
 interface SessionOwner {
@@ -2276,6 +2228,7 @@ async function openSessionAttempt(
         watch,
         reviewTimelines: review.timelines(storage),
         foregroundCommand: review.command,
+        resultViews: features.resultViews,
         describeResult: review.describe,
         reopenReview:
           !readOnly && !inspectOnly && options.watchReview
@@ -2808,11 +2761,3 @@ async function openSessionAttempt(
 }
 
 export type CodingSession = Awaited<ReturnType<typeof openSession>>;
-export function textOf(parts: readonly { type: string; text?: string }[] | string) {
-  return typeof parts === "string"
-    ? parts
-    : parts
-        .filter((p) => p.type === "text")
-        .map((p) => p.text)
-        .join("");
-}

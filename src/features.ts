@@ -1,3 +1,4 @@
+import type { PresentResult, ResultView, ResultViews } from "./result-view.js";
 import { privateProfiles, type SubAgent } from "./sub-agents.js";
 import type { ReviewDefinitions } from "./review-feature.js";
 import type { ToolRegistration, PromptSection } from "@earendil-works/pi-durable";
@@ -13,6 +14,7 @@ export interface Contribution {
     context: readonly ToolRegistration[],
     web: readonly ToolRegistration[],
   ) => ReturnType<typeof codingToolsFor | typeof readOnlyTools>;
+  results?: readonly ResultView[];
   order: number;
   review?: ReviewDefinitions;
   agents?: readonly SubAgent[];
@@ -48,8 +50,25 @@ export async function assemble(features: readonly Feature[], services?: SessionS
     if (value !== reviewCommand.name) claim("core", `command ${value}`);
   for (const name of ["wu", "coding-tools", "mcp", "codemode", "tool-search"])
     claim("core", `extension ${name}`);
-  for (const name of ["read", "write", "edit", "bash", "find", "grep", "codemode", "tool_search"])
-    claim("core", `root tool ${name}`);
+  // Historical identities do not depend on the selected executable tools.
+  function reserveTool(owner: string, name: string) {
+    claim(owner, `tool identity ${name}`);
+  }
+  for (const name of ["read", "write", "edit", "bash", "find", "grep"]) {
+    claim("coding", `root tool ${name}`);
+    reserveTool("coding", name);
+  }
+  for (const name of ["codemode", "tool_search"]) claim("core", `root tool ${name}`);
+  // Only these extras can enter the root tool list. Context extras also
+  // enter the fixed read-only profile. A historical reservation alone must
+  // never authorize an implementation.
+  function allowExtra(owner: "context" | "web", name: string) {
+    reserveTool(owner, name);
+    claim(owner, `root extra ${name}`);
+  }
+  for (const name of [historyReadName, historySearchName, handoffName]) allowExtra("context", name);
+  for (const name of ["web_search", "web_fetch"]) allowExtra("web", name);
+  reserveTool("review", reviewName);
 
   // Only root tools share a name table. The private reader has its own read/find/grep.
   for (const { plugin, value } of rows) {
@@ -78,18 +97,22 @@ export async function assemble(features: readonly Feature[], services?: SessionS
       claim(plugin, `wu section ${section.key}`);
     }
   }
-  // The fixed read-only profile admits these extras without consulting user
-  // preferences. A new declaration alone must never grow that grant.
-  const contextNames = new Set([historyReadName, historySearchName, handoffName]);
+  const views = new Map<string, PresentResult>();
   for (const { plugin, value } of rows) {
     for (const tool of value.tools) {
-      if (plugin === "web" && (tool.name === "web_search" || tool.name === "web_fetch")) continue;
-      if (plugin !== "context" || !contextNames.has(tool.name))
+      if (owners.get(`root extra ${tool.name}`) !== plugin)
         throw Error(`No root grant for ${plugin} tool ${tool.name}`);
       if (tool.name === handoffName) requireModelOnly(tool);
     }
     if (value.review && plugin !== "review") throw Error(`No review grant for ${plugin}`);
+    for (const { tool, present } of value.results ?? []) {
+      claim(plugin, `result view ${tool}`);
+      if (owners.get(`tool identity ${tool}`) !== plugin || typeof present !== "function")
+        throw Error(`No result view grant for ${plugin} tool ${tool}`);
+      views.set(tool, present);
+    }
   }
+  const resultViews: ResultViews = (name) => views.get(name);
   const profiles = privateProfiles(
     rows,
     review?.child ? [{ plugin: "review", task: reviewTaskName, extension: review.child }] : [],
@@ -100,6 +123,7 @@ export async function assemble(features: readonly Feature[], services?: SessionS
   return {
     review,
     profiles,
+    resultViews,
     tools,
     codemode,
     startMcp,

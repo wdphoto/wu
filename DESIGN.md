@@ -17,6 +17,10 @@ likely causes before anyone edits a file. The goal is for Wu to help you
 design, implement, test and maintain that specialist. Writing the code
 doesn’t give it permission to run.
 
+You should be able to improve one feature without understanding the whole
+application. For example, changing how Wu shows an edit shouldn’t change
+who can edit the file, what gets saved or how interrupted work resumes.
+
 Every change needs a purpose. Start with the problem, say who benefits and
 choose a way to tell whether the change helped.
 
@@ -26,4 +30,4 @@ A usable alpha needs everyday coding, deliberate permissions, reliable
 recovery, clear context management and a polished terminal. We must be able
 to develop Wu with Wu. Passing tests alone doesn’t establish readiness.
 
-[Architecture and feature guides](design/README.md) · [Quickstart](docs/quickstart.md) · [Release history](CHANGELOG.md)
+[Architecture and feature guides](design/README.md) · [Where Rex fits](design/README.md#where-rex-fits) · [Quickstart](docs/quickstart.md) · [Release history](CHANGELOG.md)

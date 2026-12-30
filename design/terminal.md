@@ -34,6 +34,25 @@ summaries and tool rows or advance pages.
   Opening the count restores the original order around them. Hidden thinking
   leaves no placeholder under a count. Ctrl+T reveals it in order.
 
+### Saved results
+
+[Review](review.md#results-and-interruptions) can show a committed answer
+without permission to run the reviewer again. The [Rex viewer](review-viewer.md)
+shows the same task. Its activity layout is separate from the main transcript.
+
+Coding and Review contribute [result views](../src/result-view.ts) through
+Chord. Wu checks each view against the tool’s owner, not the current session’s
+grants. Reopening without a tool still shows its saved result. Unrecognized
+results fall back to sanitized text. Failed or interrupted calls bypass success
+formatters. The terminal keeps diagnostics and truncation visible.
+
+Each tool page is limited to 60 lines and 6,000 UTF-16 units, including any
+diff continuation marker. Number only file text in paged reads, not the
+diagnostics that follow it. When the original call is outside loaded history,
+show the text without guessing its line numbers. Paging changes neither saved
+nor model-facing data.
+See [reopened edits](../tests/edit-diff.test.ts) and [result views](../tests/result-views.test.ts).
+
 ## Footer
 
 With room for three rows, show:
@@ -73,4 +92,4 @@ light, prioritize alerts and add only complete notices or quota readings.
 
 **Source:** [tui](../src/tui.ts) · [screen](../src/screen.ts) · [print](../src/print.ts) · [transcript](../src/transcript.ts)
 
-**Tests:** [print](../tests/print.test.ts) · [folds](../tests/folds.test.ts) · [footer](../tests/footer.test.ts) · [timing](../tests/timing.test.ts) · [terminal](../tests/terminal.test.ts)
+**Tests:** [print](../tests/print.test.ts) · [folds](../tests/folds.test.ts) · [edit diffs](../tests/edit-diff.test.ts) · [output](../tests/output.test.ts) · [footer](../tests/footer.test.ts) · [timing](../tests/timing.test.ts) · [terminal](../tests/terminal.test.ts)

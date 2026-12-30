@@ -107,7 +107,7 @@ test("an aborted tool can have effects even after its abort result commits", asy
     const transcript = new ConversationTranscript((q, n, c) =>
       reopened.root.entries(q, n, undefined, c),
     );
-    const { output } = rows(transcript.merge(reopened.watch.value));
+    const { output } = rows(transcript.merge(reopened.watch.value), reopened.resultViews);
     assert.match(
       output.find((row) => row.kind === "tool")?.text ?? "",
       /aborted: check for partial effects/,

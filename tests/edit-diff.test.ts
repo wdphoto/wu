@@ -6,8 +6,18 @@ import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { fixture } from "./fixtures.ts";
-import { rows } from "../dist/transcript.js";
+import { pages, rows } from "../dist/transcript.js";
 import { EditDiff } from "../dist/screen.js";
+
+test("diff continuations count toward page limits without splitting Unicode or repeating a sign at LF", () => {
+  const first = "+1 " + "x".repeat(5997);
+  const second = "y".repeat(5996);
+  const tail = "😀" + "z".repeat(5995);
+  const more = "-2 old\n".repeat(61);
+  const parts = pages(first + second + tail + "\n" + more, true);
+  assert.deepEqual(parts, [first, "+↳ " + second, "+↳ " + tail, "-2 old\n".repeat(60), "-2 old\n"]);
+  assert.ok(parts.every((part) => part.isWellFormed() && part.length <= 6000));
+});
 
 test("combining marks next to the gutter are measured with the prefix", () => {
   for (const text of ["\u0301" + "\u093e".repeat(111), "क\u0301" + "\u093e".repeat(111)]) {
@@ -49,7 +59,7 @@ test("a page break just before a newline does not invent a removed line", async 
     const transcript = new ConversationTranscript((q, n, c) =>
       reopened.root.entries(q, n, undefined, c),
     );
-    const tool = rows(transcript.merge(reopened.watch.value)).output.find(
+    const tool = rows(transcript.merge(reopened.watch.value), reopened.resultViews).output.find(
       (row) => row.kind === "tool",
     );
     assert.equal(tool?.pages?.[0], "-1 " + oldText);
@@ -62,7 +72,7 @@ test("a page break just before a newline does not invent a removed line", async 
 test("stored edits retain signs when wrapped, failed edits keep their reason", async (t) => {
   const { cwd, open, fake } = await fixture(t);
   const file = join(cwd, "demo.txt");
-  const oldText = "red".repeat(2100);
+  const oldText = "red".repeat(4300);
   const newText = "青".repeat(80);
   await writeFile(file, "start\n" + oldText + "\nend\n");
   const change = () =>
@@ -78,20 +88,28 @@ test("stored edits retain signs when wrapped, failed edits keep their reason", a
   }
   assert.equal(await readFile(file, "utf8"), "start\n" + newText + "\nend\n");
   await unlink(file);
-  const reopened = await open();
+  const reopened = await open(undefined, false, { defaultTools: [] });
   try {
     const transcript = new ConversationTranscript((q, n, c) =>
       reopened.root.entries(q, n, undefined, c),
     );
-    const [success, failure] = rows(transcript.merge(reopened.watch.value)).output.filter(
-      (row) => row.kind === "tool",
-    );
+    const view = transcript.merge(reopened.watch.value);
+    const original = JSON.stringify(view.items);
+    const [success, failure] = rows(view, reopened.resultViews).tools;
+    const generic = rows(view, () => undefined).tools[0];
+    assert.ok(generic?.pages?.join("").includes("demo.txt"));
+    assert.equal(generic?.diff, undefined);
+    assert.equal(JSON.stringify(view.items), original);
     assert.match(success?.text ?? "", /edit demo\.txt\s+\+1 −1.*line 2/);
     assert.match(failure?.text ?? "", /failed/);
     assert.ok(failure?.pages?.join("").trim());
     assert.ok(!failure?.diff);
     const parts = success?.pages ?? [];
-    assert.ok(parts.length > 1);
+    assert.ok(parts.length >= 3);
+    assert.ok(
+      parts.every((part) => part.length <= 6000),
+      parts.map((part) => part.length).join(", "),
+    );
     assert.match(parts[1] ?? "", /^-↳ /);
     for (const width of [40, 100]) {
       const lines = parts.flatMap((part) => new EditDiff(part).render(width));
