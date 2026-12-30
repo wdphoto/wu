@@ -40,8 +40,4 @@ Wu is an experimental coding harness for the terminal that is built on [Pi](http
 
 [Code Review](design/review.md) is the current built-in sub-agent. Longer term, Wu should help users build and maintain specialists without automatically granting them permission to run.
 
-## Alpha readiness
-
-A usable alpha needs everyday coding, deliberate permissions, reliable recovery, clear context management and a polished terminal. We must be able to develop Wu with Wu. Passing tests alone doesn’t establish readiness.
-
 [Architecture and feature guides](design/README.md) · [Credits](CREDITS.md) · [Release history](CHANGELOG.md)
