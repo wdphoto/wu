@@ -37,7 +37,7 @@ import {
   withdrawn,
   WithdrawnPromptError,
 } from "./session.js";
-import { isTheme, loadTheme, saveTheme, type Theme } from "./theme.js";
+import { accent, dim, isTheme, loadTheme, saveTheme, type Theme } from "./theme.js";
 import { clean, turnUsage } from "./transcript.js";
 import {
   formatRadiusFooter,
@@ -47,7 +47,7 @@ import {
 } from "./radius-usage.js";
 import { loadPlanUsage, planProvider, PlanUsageError, type UsageDisplay } from "./plan-usage.js";
 import type { Tokometer } from "./tokometer.js";
-import { accent, dim, screen, visibleDraft } from "./screen.js";
+import { screen, visibleDraft } from "./screen.js";
 import { spawn } from "node:child_process";
 import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";

@@ -31,11 +31,13 @@
     "@earendil-works/pi-tui": "1.12.0",
     "@smithy/core": "3.44.0",
     "diff": "8.0.4",
+    "lowlight": "3.3.0",
     "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
     "@lydell/node-pty": "1.2.0-beta.18",
+    "@types/hast": "3.0.4",
     "@types/node": "24.19.5",
     "typescript": "7.0.2"
   }

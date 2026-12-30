@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { TextContent, ThinkingContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
   UserEntry,
@@ -644,6 +644,12 @@ function reviewRow(taskId: number, scope: string): ToolRow {
 
 export function rows(view: TranscriptView, views: ResultViews) {
   const output: Row[] = [];
+  function assistantPart(part: TextContent | ThinkingContent) {
+    if (part.type === "thinking" && part.redacted) return;
+    const text = clean(part.type === "text" ? part.text : part.thinking);
+    // Empty content is neither visible prose nor a work boundary.
+    if (text.trim()) output.push({ kind: part.type === "text" ? "answer" : "thinking", text });
+  }
   const tools = new Map<string, { row: ToolRow; name: string; target: unknown }>();
   const notRunIds = new Set<string>();
   const commands = new Map<number, ToolRow>();
@@ -722,17 +728,10 @@ export function rows(view: TranscriptView, views: ResultViews) {
         const executedCalls = msg.stopReason === "toolUse";
         const incomplete = msg.stopReason !== "stop" && msg.stopReason !== "toolUse";
         for (const part of msg.content) {
-          if (part.type === "text") {
-            const text = clean(part.text);
-            // An empty Markdown block isn't visible prose or a work boundary.
-            if (text.trim()) output.push({ kind: "answer", text });
-          }
-          if (part.type === "thinking") {
-            if (!part.redacted && part.thinking.trim())
-              output.push({ kind: "thinking", text: clean(part.thinking) });
+          if (part.type !== "toolCall") {
+            assistantPart(part);
             continue;
           }
-          if (part.type !== "toolCall") continue;
           const file = part.name === "read" || part.name === "edit" || part.name === "write";
           const target = file
             ? part.arguments?.path
@@ -848,8 +847,9 @@ export function rows(view: TranscriptView, views: ResultViews) {
   }
   const partial = live(view).generation?.message;
   if (partial) {
-    const text = clean(textOf(partial.content));
-    if (text.trim()) output.push({ kind: "answer", text });
+    for (const part of partial.content) {
+      if (part.type !== "toolCall") assistantPart(part);
+    }
   }
   for (const prompt of withdrawn(view)) {
     const lines = prompt.text

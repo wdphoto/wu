@@ -17,7 +17,6 @@ import {
   CURSOR_MARKER,
   truncateToWidth,
   visibleWidth,
-  Markdown,
   ProcessTerminal,
   Text,
   TuiAltScreen,
@@ -38,7 +37,19 @@ import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { commandChoices, commandMatches, commandName, type CommandChoice } from "./commands.js";
-import { paintAccent, paintLine, paintRate, promptBand, type Theme } from "./theme.js";
+import { answerSlot, thinking, compactionSummary } from "./assistant-output.js";
+import {
+  style,
+  dim,
+  accent,
+  bold,
+  red,
+  paintAccent,
+  paintLine,
+  paintRate,
+  promptBand,
+  type Theme,
+} from "./theme.js";
 import {
   StatusLight,
   lightTerm,
@@ -102,30 +113,6 @@ export function readSummary(paths: readonly string[], start: number, width: numb
   }
   return lines;
 }
-
-const style = (code: number) => (s: string) => "\x1b[" + code + "m" + s + "\x1b[0m";
-export const dim = style(2),
-  accent = style(36),
-  bold = style(1),
-  tag = style(34),
-  red = style(31),
-  plain = (s: string) => s;
-const theme = {
-  heading: bold,
-  bold,
-  italic: style(3),
-  underline: style(4),
-  strikethrough: style(9),
-  link: accent,
-  linkUrl: dim,
-  code: accent,
-  codeBlock: plain,
-  codeBlockBorder: dim,
-  quote: dim,
-  quoteBorder: dim,
-  hr: dim,
-  listBullet: dim,
-};
 
 // Combining marks can change width next to padding or a gutter. Only split
 // by code point if ordinary grapheme wrapping overflowed the physical row.
@@ -1384,6 +1371,7 @@ export function screen(
   reloadQueued = () => false,
 ) {
   let colors: Theme = "terminal";
+  const answers: ReturnType<typeof answerSlot>[] = [];
   const { models } = session;
   const terminal = new ProcessTerminal();
   const ui = new Screen(terminal, fail);
@@ -1620,6 +1608,10 @@ export function screen(
     onPage?: (index: number) => void,
     timelines?: ReadonlyMap<string, ReviewTimeline>,
   ) {
+    // Reuse Pi's parsed blocks and highlighting across watch updates. Slots
+    // carry no identity or disclosure state; refresh text even after /earlier.
+    if (colors !== selected) answers.length = 0;
+    let answerIndex = 0;
     colors = selected;
     sessionState ??= session.recovery
       ? "interrupted session"
@@ -1837,8 +1829,11 @@ export function screen(
     let index = 0;
     type Block = (typeof blocks)[number];
     function addBlock(row: Block, hidden?: ReadonlySet<Tool>) {
-      if (row.kind === "answer") body.addChild(new Markdown(row.text, 1, 1, theme));
-      else if (row.kind === "tool") {
+      if (row.kind === "answer") {
+        const answer = answers[answerIndex] ?? answerSlot(colors);
+        answers[answerIndex++] = answer;
+        body.addChild(answer(row.text));
+      } else if (row.kind === "tool") {
         index++;
         // Keep an anchor for every hidden call. The last member of a
         // growing group is not stable from one watch update to the next.
@@ -1960,10 +1955,7 @@ export function screen(
             },
           ),
         );
-        if (open)
-          body.addChild(
-            new Markdown(row.text, 3, 1, { ...theme, heading: (s) => accent(bold(s)) }),
-          );
+        if (open) body.addChild(compactionSummary(row.text));
       } else if (row.kind === "withdrawn") {
         body.addChild({
           invalidate() {},
@@ -1984,21 +1976,12 @@ export function screen(
           },
         });
       } else if (row.kind === "thinking") {
-        if (hidden && !showThinking) return;
-        const count = row.text.split("\n").length;
-        body.addChild(
-          new Text(
-            showThinking
-              ? dim(row.text)
-              : dim(`thinking (${count} ${count === 1 ? "line" : "lines"})`),
-            showThinking ? 2 : 1,
-            0,
-          ),
-        );
+        if (!hidden || showThinking) body.addChild(thinking(row.text, showThinking));
       } else if (row.kind === "user") body.addChild(sentPrompt(row.text, colors));
       else body.addChild(new Text(dim(row.text), 1, 1));
     }
     for (const block of blocks) addBlock(block);
+    answers.length = answerIndex;
     // Live updates can remove every target. Retain the inspection guard
     // until Esc, even while there is nothing for Enter to activate.
     if (selection && !targets.some((t) => t.key === selection))

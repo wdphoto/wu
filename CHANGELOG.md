@@ -10,6 +10,7 @@ Versions 0.0.50 through 0.0.54 are development builds, not published releases.
 
 ### Changed
 
+- Assistant code blocks now have a shaded background, language labels and syntax highlighting. Thinking shows a folded line count while replies stream, not just after they finish.
 - Sent prompts now appear in a full-width highlighted band instead of a `>` gutter. Prompt text stays literal, including Markdown.
 - The [design overview](DESIGN.md) now maps how Wu, Chord and Pi Durable work together. The [quickstart](docs/quickstart.md) groups commands and shortcuts, and the [credits](CREDITS.md) explain what Wu uses from Pi.
 - The AWS SDK dependency update keeps Wu’s Bedrock credential checks and the SDK’s profile reader on the same cache. A new regression test catches dependency changes that would split those reads across two caches.

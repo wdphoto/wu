@@ -56,11 +56,19 @@ export function saveTheme(name: Theme) {
   }
 }
 
+export const style = (code: number) => (s: string) => "\x1b[" + code + "m" + s + "\x1b[0m";
+export const dim = style(2),
+  accent = style(36),
+  bold = style(1),
+  red = style(31);
+
 const rgb = (value: string) => `\x1b[38;2;${value}m`;
 const palettes = {
   dark: {
     paper: "21;19;18",
     prompt: "43;64;58",
+    code: "34;43;43",
+    link: "155;218;230",
     ink: "232;231;231",
     muted: "173;172;172",
     accent: "255;221;51",
@@ -70,6 +78,8 @@ const palettes = {
   light: {
     paper: "255;241;171",
     prompt: "223;236;223",
+    code: "238;241;235",
+    link: "17;101;121",
     ink: "8;7;4",
     muted: "75;72;59",
     accent: "181;26;0",
@@ -125,10 +135,31 @@ function lightTerminal(colorFgBg: string | undefined) {
   return /^(?:0?[79]|1[0-5])$/.test(background);
 }
 
+function paletteFor(name: Theme, colorFgBg: string | undefined) {
+  const light = name === "terminal" ? lightTerminal(colorFgBg) : name === "light";
+  return light ? palettes.light : palettes.dark;
+}
+
+export function codeColors(name: Theme, colorFgBg = process.env.COLORFGBG) {
+  const palette = paletteFor(name, colorFgBg);
+  const paper = `\x1b[48;2;${palette.code}m`;
+  // Pi can combine foreground and background in a single SGR on wrap.
+  const background = new RegExp(`\x1b\\[(?:[0-9]+;)*48;2;${palette.code}m`);
+  return {
+    paper,
+    shade: (row: string) =>
+      background.test(row) ? paper + row.replaceAll("\x1b[0m", "\x1b[0m" + paper) + "\x1b[0m" : row,
+    ink: rgb(palette.ink),
+    muted: rgb(palette.muted),
+    keyword: rgb(palette.tag),
+    title: rgb(palette.link),
+    literal: rgb(palette.accent),
+  };
+}
+
 export function promptBand(name: Theme, colorFgBg = process.env.COLORFGBG) {
   // Pair ink with the band even when the terminal's own colors are unknown.
-  const light = name === "terminal" ? lightTerminal(colorFgBg) : name === "light";
-  const palette = light ? palettes.light : palettes.dark;
+  const palette = paletteFor(name, colorFgBg);
   const start = `\x1b[48;2;${palette.prompt}m` + rgb(palette.ink);
   return (line: string) => start + line + "\x1b[0m";
 }

@@ -242,7 +242,7 @@ test("a growing counter keeps exceptions, numbered order, draft and paging", asy
       }
       await repaint(43);
       assert.match(painted(), /4 commands · bash/);
-      assert.doesNotMatch(painted(), /1–6|thinking \(|bash echo first|bash echo last/);
+      assert.doesNotMatch(painted(), /1–6|Thinking ·|bash echo first|bash echo last/);
       assert.match(painted(), /3\s+bash exit 7\s+exit 7/);
       assert.match(painted(), /4\s+write fixture\.txt/);
 
@@ -264,7 +264,7 @@ test("a growing counter keeps exceptions, numbered order, draft and paging", asy
         [...painted().matchAll(/(\d+)\s+(?:bash |write )/g)].map((m) => Number(m[1])),
         [1, 2, 3, 4, 5, 6],
       );
-      assert.doesNotMatch(painted(), /thinking \(|Check the initial state\.|batch-72-end/);
+      assert.doesNotMatch(painted(), /Thinking ·|Check the initial state\.|batch-72-end/);
       tty.write("\x1b");
       await expect("4 commands · bash");
       tty.write("\x14");

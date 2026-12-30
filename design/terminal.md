@@ -8,7 +8,11 @@ For example, `wu -p '/review Check the rounding rule'` runs an explicit [review]
 
 ## Transcript
 
-Sent prompts wrap as literal text in a full-width highlighted band with one highlighted blank row above and below. There is no speaker label or gutter. Assistant quotes keep their rail. Live calls show their number when known and elapsed time since observation began. Wu doesn’t invent earlier timing.
+Sent prompts wrap as literal text in a full-width highlighted band with one highlighted blank row above and below. There is no speaker label or gutter. Assistant quotes keep their rail.
+
+[Assistant output](../src/assistant-output.ts) keeps ordinary prose unframed. Pi parses and wraps Markdown. Wu shades code blocks, shows the supplied language and highlights supported languages without guessing. Live and saved thinking starts folded behind a line count. Ctrl+T toggles the text in place. Redacted thinking stays hidden, and failure or interruption notices remain separate from the fold.
+
+Live calls show their number when known and elapsed time since observation began. Wu doesn’t invent earlier timing.
 
 Ctrl+R inspects summaries, groups, calls and page controls. Up and Down move, Enter activates and Esc returns to the untouched draft. Clicks also toggle summaries and tool rows or advance pages.
 
