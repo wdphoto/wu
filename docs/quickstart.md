@@ -1,6 +1,6 @@
 # Wu quickstart
 
-[Build Wu from source](../README.md#get-started), then open a terminal in a project you trust. Wu can read and edit files and run shell commands as you. Start with a clean working tree so you can see what changes.
+[Build Wu from source](../README.md#basics), then open a terminal in a project you trust. Wu can read and edit files and run shell commands as you. Start with a clean working tree so you can see what changes.
 
 ## Commands and shortcuts
 

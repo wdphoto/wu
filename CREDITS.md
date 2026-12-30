@@ -10,7 +10,7 @@ Wu builds on [Pi](https://github.com/earendil-works/pi) from Mario Zechner, Eare
 
 ## Other projects and inspiration
 
-- [Code Mode](https://blog.cloudflare.com/code-mode) just a good link to know about in all this.
+- [Code Mode](https://blog.cloudflare.com/code-mode) just a good link.
 - [Hugging Face’s Tau](https://github.com/huggingface/tau) inspired the idea of a coding agent small enough to read and learn from.
 - Fragmented’s [Understanding Pi Durable with Mario & Armin of Earendil](https://www.youtube.com/watch?v=7mBQknCnovM) was an inspiring conversation about explicit tasks, recovery and the primitives behind durable agents. It took me three watches to understand it.
 - [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) by DeepSeek AI inspired our thinking on composable features. Its Cordis-based architecture makes the agent loop, tools and system prompt plugins. Hugging Face’s [DSH explainer](https://www.youtube.com/watch?v=9F9x3MufdMQ) is a helpful walkthrough.

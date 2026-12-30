@@ -8,7 +8,7 @@ Wu is an experimental coding harness for the terminal that is built on [Pi](http
 
 ![In a scripted C.R.E.A.M. demo, Wu uses codemode to compare two royalty ledgers and finds $36 still owed: $12 to GZA and $24 to Ghostface.](docs/images/wu-dark.png)
 
-## Get started
+## Basics
 
 You’ll need Node.js 24+, npm, Bash and a [model login](docs/quickstart.md#choose-a-model). Wu is developed on macOS. Linux is untested. Native Windows isn’t supported because nobody has time for that shit.
 
