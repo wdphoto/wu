@@ -130,18 +130,19 @@ function blendInk(text: string, ink: string, paper: string, level: number) {
   return rgb(mixed.join(";")) + text + "\x1b[0m";
 }
 
-function lightTerminal(colorFgBg: string | undefined) {
-  const background = colorFgBg?.split(";").at(-1)?.trim() ?? "";
-  return /^(?:0?[79]|1[0-5])$/.test(background);
-}
-
-function paletteFor(name: Theme, colorFgBg: string | undefined) {
-  const light = name === "terminal" ? lightTerminal(colorFgBg) : name === "light";
-  return light ? palettes.light : palettes.dark;
-}
-
-export function codeColors(name: Theme, colorFgBg = process.env.COLORFGBG) {
-  const palette = paletteFor(name, colorFgBg);
+export function codeColors(name: Theme) {
+  if (name === "terminal") {
+    return {
+      paper: "",
+      shade: (row: string) => row,
+      ink: "\x1b[39m",
+      muted: "\x1b[90m",
+      keyword: "\x1b[35m",
+      title: "\x1b[36m",
+      literal: "\x1b[33m",
+    };
+  }
+  const palette = palettes[name];
   const paper = `\x1b[48;2;${palette.code}m`;
   // Pi can combine foreground and background in a single SGR on wrap.
   const background = new RegExp(`\x1b\\[(?:[0-9]+;)*48;2;${palette.code}m`);
@@ -164,23 +165,10 @@ export function promptBand(name: Theme) {
   return (line: string) => start + line + "\x1b[0m";
 }
 
-/** Do not solicit OSC replies on the editor's input stream: Pi 1.11 can
- * interpret a delayed partial header as keystrokes. Estimate terminal colors
- * from the same background indices as Pi's COLORFGBG fallback. */
-export function paintRate(
-  text: string,
-  opacity: number,
-  name: Theme,
-  colorFgBg = process.env.COLORFGBG,
-) {
-  if (name !== "terminal") {
-    const { muted, paper } = palettes[name];
-    return blendInk(text, muted, paper, opacity);
-  }
-  // ANSI dim has no fixed RGB value. Approximate the day and night footer palettes.
-  return lightTerminal(colorFgBg)
-    ? blendInk(text, "96;102;123", "242;243;247", opacity)
-    : blendInk(text, "147;154;178", "45;49;64", opacity);
+export function paintRate(text: string, opacity: number, name: Theme) {
+  if (name === "terminal") return dim(text);
+  const { muted, paper } = palettes[name];
+  return blendInk(text, muted, paper, opacity);
 }
 
 /** Paint transient status output in the accent ink, blended toward paper for

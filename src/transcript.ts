@@ -80,7 +80,7 @@ type ToolRow = {
 type ReadGroup = { kind: "reads"; start: number; members: ToolRow[]; paths: string[] };
 type EditTotal = { kind: "edit-total"; text: string };
 type WorkBlock = Row | ReadGroup | EditTotal;
-type CommandGroup = {
+export type CommandGroup = {
   kind: "commands";
   start: number;
   end: number;
@@ -611,10 +611,9 @@ export function turnUsage(view: TranscriptView) {
   return "Usage unavailable for the last turn.";
 }
 
-// Mirror Pi's normalizeToolPath and NodeExecutionEnv.absolutePath without
-// touching the filesystem. Count resolved paths, not inodes or display names.
-function editPath(path: string, agent: unknown) {
-  let target = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
+// Count the paths requested, not inodes. Pi tries the literal spelling first,
+// including @ and Unicode spaces. Don't guess a fallback from today's files.
+function toolPath(target: string, agent: unknown) {
   if (target.startsWith("~/") || target === "~") target = homedir() + target.slice(1);
   else if (target.startsWith("file://")) {
     try {
@@ -836,8 +835,7 @@ export function rows(view: TranscriptView, views: ResultViews) {
           else {
             row.completed = {
               kind: call.name,
-              path:
-                call.name === "edit" ? editPath(call.target, view.docs["pi.agent"]) : call.target,
+              path: toolPath(call.target, view.docs["pi.agent"]),
             };
           }
         }

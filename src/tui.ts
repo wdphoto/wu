@@ -47,7 +47,8 @@ import {
 } from "./radius-usage.js";
 import { loadPlanUsage, planProvider, PlanUsageError, type UsageDisplay } from "./plan-usage.js";
 import type { Tokometer } from "./tokometer.js";
-import { screen, visibleDraft } from "./screen.js";
+import { screen } from "./screen.js";
+import { draftDisplay, editorText, normalizedDraft, promptDraft } from "./draft.js";
 import { spawn } from "node:child_process";
 import { copyToClipboard } from "./clipboard.js";
 import { editInExternalEditor, type ExternalEditorResult } from "./external-editor.js";
@@ -334,23 +335,6 @@ async function edit(
   function statusNote(text: string) {
     note = "";
     setStatus(text);
-  }
-  // History and /restore contain prose, including prompts from print mode or
-  // older sessions. Quote the prefix so Enter cannot turn them into actions.
-  function promptDraft(text: string) {
-    return text.replace(/^(\s*)(\\*!)/, "$1\\$2");
-  }
-  /** Normalized draft text used for history, literal restores and submission. */
-  function normalizedDraft(value: string) {
-    return value.trim().replace(/^\\(?=\\*!)/, "");
-  }
-  /** Pi's editor normalization: CRLF/CR to LF and tabs to four spaces. */
-  function editorText(text: string) {
-    return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\t/g, "    ");
-  }
-  /** Restored draft shown in the editor: normalized and visible-only, then quoted. */
-  function draftDisplay(raw: string) {
-    return promptDraft(visibleDraft(editorText(raw)));
   }
   /** Mark the draft the editor holds as restored literal text. */
   function markLiteral(raw: string) {
@@ -660,7 +644,7 @@ async function edit(
   }
   let picker: PickerState | undefined;
   let pickerNotice = "";
-  let pickerRowVisible = false;
+  let pickerViewport: { columns: number; rows: number } | undefined;
   let pickerRowBlocked = "";
 
   function currentRef() {
@@ -723,7 +707,7 @@ async function edit(
 
   function filterPicker(keepKey?: string, catalogUpdate = false) {
     if (!picker) return;
-    pickerRowVisible = false;
+    pickerViewport = undefined;
     const query = picker.query.trim();
     if (query) {
       const ranked = fuzzySearch(picker.all, query, pickerSearchText, pickerSearchPenalty);
@@ -755,7 +739,7 @@ async function edit(
   function closePicker() {
     picker = undefined;
     pickerNotice = "";
-    pickerRowVisible = false;
+    pickerViewport = undefined;
     render();
   }
 
@@ -770,7 +754,7 @@ async function edit(
       if (entry && !entry.unavailable && !entry.disabled) {
         picker.index = index;
         pickerNotice = "";
-        pickerRowVisible = false;
+        pickerViewport = undefined;
         render();
         return;
       }
@@ -916,7 +900,7 @@ async function edit(
     if (pendingModel) return;
     editor.dismissMenu();
     pickerNotice = "";
-    pickerRowVisible = false;
+    pickerViewport = undefined;
     const state: PickerState = {
       kind,
       ...(provider === undefined ? {} : { provider }),
@@ -1042,7 +1026,12 @@ async function edit(
       closePicker();
       return;
     }
-    if (!pickerRowVisible) {
+    // A resize and Enter may arrive in the same turn. Never commit based
+    // on a selection painted for a different terminal size.
+    if (
+      pickerViewport?.columns !== ui.terminal.columns ||
+      pickerViewport.rows !== ui.terminal.rows
+    ) {
       // Width-derived blocks stay tied to layout and clear when the row
       // becomes selectable again; only unrelated layout blocks need a notice.
       if (!pickerRowBlocked) pickerNotice = pickerResizeNotice;
@@ -1224,7 +1213,7 @@ async function edit(
   function pickerPanelLines(width: number, available: number) {
     const pal = pickerPalette(colors);
     if (!picker || available < 1) {
-      pickerRowVisible = false;
+      pickerViewport = undefined;
       return [];
     }
     const state = picker;
@@ -1265,7 +1254,7 @@ async function edit(
     }
     const loadingText = state.loading ? "loading…" : `${state.entries.length} matches`;
     if (available === 1) {
-      pickerRowVisible = false;
+      pickerViewport = undefined;
       const status = pickerNotice
         ? pickerNotice
         : `${title} · filter › ${state.query} · ${loadingText}`;
@@ -1310,7 +1299,7 @@ async function edit(
         return canvas.finish();
       });
     if (available === 2) {
-      pickerRowVisible = false;
+      pickerViewport = undefined;
       const canvas = pickerCanvas(width, pal.panelBg);
       canvas.add(" ");
       const content =
@@ -1348,9 +1337,10 @@ async function edit(
             return canvas.finish();
           })(),
         ];
-    pickerRowVisible = Boolean(
-      highlighted && visibleEntries.includes(highlighted) && !pickerRowBlocked,
-    );
+    pickerViewport =
+      highlighted && visibleEntries.includes(highlighted) && !pickerRowBlocked
+        ? { columns: width, rows: ui.terminal.rows }
+        : undefined;
     if (cells) {
       return [
         borderLine(pal.panelBg),
@@ -1366,9 +1356,7 @@ async function edit(
     }
     if (available === 3) {
       const selected =
-        highlighted && pickerRowVisible
-          ? pickerRow(highlighted, true, width, pal)
-          : (rows[0] ?? "");
+        highlighted && pickerViewport ? pickerRow(highlighted, true, width, pal) : (rows[0] ?? "");
       return [headerLine(pal.panelBg), truncateToWidth(searchLine(pal.searchBg), width), selected];
     }
     const header = pickerColumns(
@@ -1827,7 +1815,7 @@ async function edit(
   // for that control. A user clearing a different draft loses the old owner.
   let retryOwner: symbol | undefined;
   let ownerBeforeSubmit: symbol | undefined;
-  editor.onChange = (value) => {
+  editor.onDraftChange = (value) => {
     revision++;
     if (!value) retryOwner = undefined;
     // The literal marker belongs to one restored draft. Any edit that changes
@@ -2199,7 +2187,7 @@ async function edit(
     if (matchesKey(data, "alt+enter")) {
       // Alt+Enter accepts a menu selection but never submits, even when the
       // accepted text is an exact command.
-      if (editor.menu) editor.acceptMenu();
+      if (editor.acceptMenu()) ui.requestRender();
       else {
         const draft = editor.getExpandedText();
         const input = draft.trim();

@@ -12,7 +12,8 @@ import { LIGHT_INKS, StatusLight, reducedMotion, speedBand } from "../dist/statu
 import { runTerminal } from "./terminal.ts";
 import { fixture, workspace } from "./fixtures.ts";
 import { ConversationTranscript, type JsonObject } from "@earendil-works/pi-durable";
-import { Footer, screen } from "../dist/screen.js";
+import { Footer } from "../dist/footer.js";
+import { screen } from "../dist/screen.js";
 import { paintLine } from "../dist/theme.js";
 
 function luminance(rgb: readonly number[]) {

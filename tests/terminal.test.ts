@@ -97,23 +97,25 @@ test("the footer refreshes the working branch when the queue drains", async (t) 
   );
 });
 
-test("streaming shows the current speed and completion keeps a marked average", async (t) => {
+test("dark theme streams current speed and fades the marked average", async (t) => {
   await runTerminal(
     await workspace(t),
     join(import.meta.dirname, "interactive.ts"),
-    { METER_TEST: "1", WU_REDUCED_MOTION: "0", COLORFGBG: "15;0" },
+    { METER_TEST: "1", WU_REDUCED_MOTION: "0" },
     async (tty, expect) => {
       let data = "";
       tty.onData((chunk) => {
         data += chunk;
       });
       await expect("faux-1");
+      tty.write("/theme dark\r");
+      await expect("theme: dark");
       tty.resize(40, 12);
       await expect("faux-1");
       tty.write("stream\r");
       await expect("Streaming.");
       await expect("Finished.");
-      await expect("\x1b[38;2;81;86;104m");
+      await expect("\x1b[38;2;74;73;72m");
       // The PTY must receive actual color frames, not just the final number.
       const frames = [
         ...data.slice(data.lastIndexOf("Finished.")).matchAll(/38;2;(\d+;\d+;\d+)m *~(\d+)t\/s/g),

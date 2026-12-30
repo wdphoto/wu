@@ -10,13 +10,15 @@ For example, `wu -p '/review Check the rounding rule'` runs an explicit [review]
 
 Sent prompts wrap as literal text in a full-width highlighted band with one highlighted blank row above and below. The default terminal theme uses reverse video for the entire band, swapping the terminal’s foreground and background without choosing colors. There is no speaker label or gutter. Assistant quotes keep their rail.
 
-[Assistant output](../src/assistant-output.ts) keeps ordinary prose unframed. Pi parses and wraps Markdown. Wu shades code blocks, shows the supplied language and highlights supported languages without guessing. Live and saved thinking starts folded behind a line count. Ctrl+T toggles the text in place. Redacted thinking stays hidden, and failure or interruption notices remain separate from the fold.
+[Assistant output](../src/assistant-output.ts) keeps ordinary prose unframed. Pi parses and wraps Markdown. Wu shows the supplied code language and highlights supported languages without guessing. The terminal theme keeps the terminal background and uses ANSI syntax colors. Explicit dark and light themes shade the block. Live and saved thinking starts folded behind a line count. Ctrl+T toggles the text in place. Redacted thinking stays hidden, and failure or interruption notices remain separate from the fold.
 
 Live calls show their number when known and elapsed time since observation began. Wu doesn’t invent earlier timing.
 
+The [composer](../src/composer.ts) keeps the draft between horizontal rules with a two-cell inset when space permits. Pi owns wrapping and cursor movement. If a single glyph and the cursor cannot fit even without the inset, Wu keeps one screen row per Pi row and slides the view to follow the cursor. A glyph too wide to display appears as an ellipsis; the draft stays intact. Command and model pickers stay inline above the draft. Small panes prioritize the cursor and visible choices over decoration. The saved-session browser stays separate.
+
 Ctrl+R inspects summaries, groups, calls and page controls. Up and Down move, Enter activates and Esc returns to the untouched draft. Clicks also toggle summaries and tool rows or advance pages.
 
-- Expand a group of successful reads or shell calls to see numbered calls before output. Each call owns its expansion and page. Paging confirms the selection without jumping to the call or breaking its group.
+- Consecutive successful reads share a one-line call range and file count. Repeated reads distinguish calls from distinct requested paths. Expand a group of successful reads or shell calls to see numbered calls before output. Each call owns its expansion and page. Paging confirms the selection without jumping to the call or breaking its group.
 - Wrap long single-line shell commands before status and page hints. Expand tabs for display only.
 - Repeated confirmed shell commands share a count across thinking and visible exceptions. End the group at a prompt, assistant prose, a history gap or a context or recovery marker. Don’t count results past an unsettled sibling.
 - Failures, edits, writes, uncertain outcomes and diagnostics stay visible. Opening the count restores the original order around them. Hidden thinking leaves no placeholder under a count. Ctrl+T reveals it in order.
@@ -43,7 +45,7 @@ Show the running tool’s name in a steady color. It doesn’t signal safety. On
 
 **Output rate.** Live `t/s` estimates recent observed output, not provider usage. Match the dim context stats and smooth changes every 250 ms. When output stops, immediately show the turn average prefixed by `~`. Count generation spans only, excluding tools, backoff and deferred waits. Keep the average until new output. Never reconstruct it from saved usage.
 
-Only the color fades, over 700 ms to 35% footer grey over the background. Reduced motion skips the transition. New output restores the dim style. The light runs independently. Terminal theme uses `COLORFGBG` or defaults to dark without asking for color replies on stdin.
+The terminal theme keeps the average dim without estimating RGB colors or querying the terminal. In dark and light themes only the color fades, over 700 ms to 35% footer grey over the background. Reduced motion skips the transition. New output restores the dim style. The light runs independently.
 
 **Limited space.** Shorten or omit details. Lead recovery alerts with the action. An alert and acknowledgement share the bottom row if both fit. Otherwise the acknowledgement uses the stats area. With one row, keep the light, prioritize alerts and add only complete notices or quota readings.
 

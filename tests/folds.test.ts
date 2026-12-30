@@ -12,7 +12,8 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { rows } from "../dist/transcript.js";
-import { readSummary, reconcileFolds, screen } from "../dist/screen.js";
+import { readSummary } from "../dist/tool-rows.js";
+import { reconcileFolds, screen } from "../dist/screen.js";
 import { fixture } from "./fixtures.ts";
 
 function batch(
@@ -280,7 +281,7 @@ test("opening one hidden read exposes sibling headings but only its own output",
   await writeFile(join(cwd, "a.txt"), "text");
   fake.setResponses([
     reply(
-      Array.from({ length: 8 }, () => call("read", { path: "a.txt" })),
+      Array.from({ length: 8 }, (_, i) => call("read", { path: i === 1 ? "./a.txt" : "a.txt" })),
       { stopReason: "toolUse" },
     ),
     reply("Done."),
@@ -300,8 +301,15 @@ test("opening one hidden read exposes sibling headings but only its own output",
     Object.defineProperty(panel.ui.terminal, "rows", { value: 40 });
     useExpanded(panel, view, new Set());
     const collapsed = stripVTControlCharacters(panel.ui.render(60).join("\n"));
-    assert.match(collapsed, /Read · 1 a\.txt/);
-    assert.match(collapsed, /8 a\.txt/);
+    assert.match(collapsed, /1–8 {2}8 reads · 1 path/);
+    assert.doesNotMatch(collapsed, /a\.txt/);
+    // Loading an earlier call changes the first member of a disclosed group.
+    const [first, second] = rows(view, restored.resultViews).tools;
+    assert.ok(first && second);
+    const expanded = new Set(["group:" + second.key]);
+    useExpanded(panel, view, expanded);
+    assert.deepEqual([...expanded], ["group:" + first.key]);
+    assert.match(stripVTControlCharacters(panel.ui.render(60).join("\n")), /1\s+read a\.txt/);
     const last = rows(view, restored.resultViews).tools.at(-1);
     assert.ok(last);
     useExpanded(panel, view, new Set([last.key]));
@@ -323,41 +331,13 @@ function useExpanded(
   panel.render(view, "", keys, new Map());
 }
 
-test("a filename cannot imitate a second numbered call", () => {
-  assert.match(readSummary(["a, 2 b", "c"], 1, 80).join(" "), /1 "a, 2 b", 2 c/);
-});
-
-test("read labels keep duplicate paths distinct and omit only a numbered suffix", () => {
-  const paths = [
-    "a/index.ts",
-    "b/index.ts",
-    "a/index.ts",
-    "lib/青.ts",
-    "long/" + "x".repeat(100),
-    "z.ts",
-  ];
-  for (let width = 1; width <= 100; width++) {
-    assert.ok(
-      readSummary(["x"], 1, width).every((line) => visibleWidth(line) <= width),
-      `single ${width}`,
-    );
-    assert.ok(
-      readSummary(["a", "b"], 1, width).every((line) => visibleWidth(line) <= width),
-      `short ${width}`,
-    );
-    const fitted = readSummary(paths, 7, width);
-    assert.ok(
-      fitted.length <= 2 && fitted.every((line) => visibleWidth(line) <= width),
-      `width ${width}`,
-    );
-  }
-  const lines = readSummary(paths, 7, 40);
-  assert.ok(lines.length <= 2 && lines.every((l) => visibleWidth(l) <= 40));
-  assert.match(
-    lines.join(" "),
-    /7 a\/index.ts.*8 b\/index.ts.*9 a\/index.ts.*10 青.ts.*\+2 \(11–12\)/,
-  );
-  assert.match(readSummary(["a.ts", "b.ts"], 1, 100).join(" "), /1 a.ts, 2 b.ts/);
+test("read summaries keep the call range, count repeated paths and never show filename text", () => {
+  const paths = ["a/index.ts", "b/index.ts", "a/index.ts", "lib/青.ts", "a, 2 b", "z.ts"];
+  const summary = readSummary(paths, 7, false);
+  assert.equal(summary(36), "▸ 7–12  6 reads · 5 paths");
+  assert.equal(readSummary(["a/index.ts", "b/index.ts"], 1, true)(80), "▾ 1–2  Read 2 files");
+  assert.equal(summary(10), "7–12");
+  for (let width = 1; width <= 120; width++) assert.ok(visibleWidth(summary(width)) <= width);
 });
 
 test("edit totals count repeated operations, never conceal writes or shell commands", async (t) => {
@@ -558,3 +538,27 @@ for (const { label, content, range, offset, limit, orphan, count } of [
     }
   });
 }
+
+test("read counts preserve literal at signs and Unicode spaces in successful paths", async (t) => {
+  const { cwd, open, fake } = await fixture(t);
+  const paths = ["a.txt", "@a.txt", "a b", "a\u00a0b"];
+  for (const path of paths) await writeFile(join(cwd, path), path);
+  fake.setResponses([batch(...paths.map((path) => call("read", { path }))), reply("Done.")]);
+  const first = await open();
+  try {
+    await first.send("read");
+  } finally {
+    await first.close();
+  }
+  const session = await open();
+  try {
+    const view = new ConversationTranscript((q, n, c) =>
+      session.root.entries(q, n, undefined, c),
+    ).merge(session.watch.value);
+    const group = rows(view, session.resultViews).blocks.find((row) => row.kind === "reads");
+    assert.ok(group?.kind === "reads");
+    assert.equal(new Set(group.paths).size, 4);
+  } finally {
+    await session.close();
+  }
+});

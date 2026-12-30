@@ -7,7 +7,9 @@ import {
   fauxAssistantMessage as reply,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
-import { screen, ToolHeading } from "../dist/screen.js";
+import { screen } from "../dist/screen.js";
+import { WorkTimer } from "../dist/timing.js";
+import { LiveRows, ToolHeading } from "../dist/tool-rows.js";
 import { rows } from "../dist/transcript.js";
 import { fixture } from "./fixtures.ts";
 
@@ -117,4 +119,78 @@ test("multiline heredoc commands get a compact preview and exact expand", async 
   } finally {
     await session.close();
   }
+});
+
+test("tiny tool headings keep call numbers, command text and failure metadata within the pane", () => {
+  for (const layout of ["command", "path"] as const) {
+    const preview = layout === "command" ? "bash echo 青" : "read demo";
+    const heading = new ToolHeading("123  ", preview, "failed  exit 7", (s) => s, layout);
+    for (let width = 1; width <= 36; width++) {
+      const lines = heading.render(width);
+      assert.ok(
+        lines.every((line) => visibleWidth(line) <= width),
+        `${width}: ${lines}`,
+      );
+      const text = lines.join("").replaceAll(" ", "");
+      assert.ok(text.includes("123") && text.includes("failedexit7"));
+      if (layout === "command" && width > 1) assert.ok(text.includes("bashecho青"));
+    }
+  }
+});
+
+test("a wide command cluster stays readable across a narrow hanging indent", () => {
+  const heading = new ToolHeading("12  ", "bash echo स्त्री", "exit 0", (s) => s, "command");
+  for (const width of [8, 9, 10, 36]) {
+    const lines = heading.render(width);
+    assert.ok(lines.every((line) => visibleWidth(line) <= width));
+    assert.equal(lines.join("").replaceAll(" ", ""), "12bashechoस्त्रीexit0");
+  }
+});
+
+test("tiny command continuations measure combining marks with their actual gutter", () => {
+  const text = "bash echo क" + "\u093e".repeat(5) + "\u093c";
+  const heading = new ToolHeading("12  ", text, "exit 0", (s) => s, "command");
+  for (let width = 3; width <= 36; width++) {
+    const lines = heading.render(width);
+    assert.ok(lines.every((line) => visibleWidth(line) <= width));
+    assert.equal(lines.join("").replaceAll(" ", ""), "12" + text.replaceAll(" ", "") + "exit0");
+  }
+});
+
+test("read headings distinguish files under a long shared prefix", () => {
+  for (const file of ["one.ts", "two.ts"]) {
+    const path = "read " + "directory/".repeat(6) + file;
+    const heading = new ToolHeading("1  ", path, "", (s) => s, "path");
+    assert.ok(
+      heading
+        .render(36)
+        .map((s) => s.trimStart())
+        .join("")
+        .endsWith(file),
+    );
+  }
+});
+
+test("wrapped path headings cannot inject physical newlines", () => {
+  const heading = new ToolHeading(
+    "1  ",
+    "read " + "directory/".repeat(6) + "first\nsecond.ts",
+    "",
+    (s) => s,
+    "path",
+  );
+  for (const width of [3, 36, 120])
+    assert.ok(heading.render(width).every((row) => !row.includes("\n")));
+});
+
+test("pending and completed reads escape filename newlines and tabs alike", () => {
+  const text = "read first\nsecond\tfile.ts";
+  const pending = new LiveRows(
+    [{ number: "1", text, slot: { name: "read", callId: "read1", status: "running" }, nested: [] }],
+    new WorkTimer(),
+    (s) => s,
+  );
+  const completed = new ToolHeading("1  ", text, "", (s) => s, "path");
+  for (const component of [pending, completed])
+    assert.deepEqual(component.render(80), [" 1  read first\\nsecond   file.ts"]);
 });

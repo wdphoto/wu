@@ -11,7 +11,7 @@ import {
   Footer,
   footerThinkingLabel,
   statusNoteOpacity,
-} from "../dist/screen.js";
+} from "../dist/footer.js";
 import { modelAbbreviation, modelChoices, shortName } from "../dist/names.js";
 import { fileToolTarget } from "../dist/transcript.js";
 import { paintRate } from "../dist/theme.js";
@@ -624,31 +624,20 @@ test("rate display samples at 250 ms without smoothing the light or held average
   assert.ok(f.render(60, false, 1550)[0]?.includes("\x1b[2m  10t/s"));
 });
 
-test("terminal rate fades over 700 ms to a static 35% blend, with instant reduced motion", () => {
+test("terminal rate stays dim without RGB approximation or fade timers", () => {
   const f = new Footer();
   const row = (now: number) => f.render(80, false, now)[0] ?? "";
   f.meter.observe("one", 400, 0, true);
   assert.ok(row(0).includes("\x1b[2m 100t/s"));
   f.meter.observe(undefined, 0, 100);
-  assert.ok(row(100).includes("\x1b[2m~100t/s"));
-  assert.match(row(450), /38;2;(?:97;103;122|167;171;183)m\s*~100t\/s/);
-  assert.equal(f.nextDelay(799), 1);
-  assert.match(row(800), /38;2;(?:81;86;104|191;194;204)m\s*~100t\/s/);
-  assert.equal(row(800), row(2000));
-  assert.equal(f.nextDelay(2000), undefined);
-  f.still = true;
-  f.meter.observe("new", 40, 2100, true);
-  assert.ok(row(2100).includes("\x1b[2m  10t/s"));
-  f.meter.observe(undefined, 0, 2150);
-  assert.match(row(2150), /38;2;(?:81;86;104|191;194;204)m\s*~10t\/s/);
-  assert.equal(f.nextDelay(2150), undefined);
+  for (const now of [100, 450, 800, 2000]) {
+    assert.ok(row(now).includes("\x1b[2m~100t/s"));
+    assert.doesNotMatch(row(now), /(?:38|48);[25];/);
+    assert.equal(f.nextDelay(now), undefined);
+  }
 });
 
-test("terminal fallback estimates day and night footer colors without querying stdin", () => {
-  for (const hint of ["0;15", "0;xpm;7", "0;9"])
-    assert.match(paintRate("~1t/s", 0.35, "terminal", hint), /38;2;191;194;204m/);
-  for (const hint of ["15;0", "7;8", "", "invalid"])
-    assert.match(paintRate("~1t/s", 0.35, "terminal", hint), /38;2;81;86;104m/);
+test("the light theme still blends its own footer colors", () => {
   assert.match(paintRate("~1t/s", 0.35, "light"), /38;2;192;182;132m/);
 });
 
@@ -664,4 +653,14 @@ test("a fresh window bypasses smoothing even without an idle frame", () => {
   f.meter.observe("retry", 180, 1150);
   assert.match(row(1150), / 25t\/s$/);
   assert.match(row(2150), / ~55t\/s$/);
+});
+
+test("compact footer keeps activity rather than truncating an acknowledgement", () => {
+  const f = new Footer();
+  const row = (width: number) => stripVTControlCharacters(f.render(width, true)[0] ?? "").trim();
+  f.setStatus("copied last answer");
+  assert.equal(row(16), "■ idle");
+  f.setStatus({ page: "page 2/3", type: "command output" });
+  assert.match(row(16), /^■ +page 2\/3$/);
+  assert.equal(row(10), "■ idle");
 });

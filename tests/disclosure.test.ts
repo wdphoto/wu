@@ -142,7 +142,7 @@ test("a read summary opens to calls first and closes their results together", as
       await expect("Reads done.");
       assert.ok(!segment.includes("payload-4"));
       click();
-      await expect("Read · 1 example-file-1.txt");
+      await expect("▸ 1–8  Read 8 files");
       await expect("Reads done.");
       segment = "";
       click();
@@ -386,3 +386,256 @@ for (const method of ["mouse", "mixed mouse/keyboard"]) {
     );
   });
 }
+
+test("opening a tall read group keeps its heading and first file visible", async (t) => {
+  const cwd = await workspace(t);
+  for (let i = 1; i <= 32; i++) await writeFile(join(cwd, `example-file-${i}.txt`), `payload-${i}`);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FOLD_TEST: "tall" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Reads done.");
+      tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+      await expect("▾ 1–32  Read 32 files");
+      await expect("1  read example-file-1.txt");
+      tty.write("/quit\r");
+      await expect("cooked");
+    },
+  );
+});
+
+test("a read summary on the last viewport row reveals the first file on click", async (t) => {
+  const cwd = await workspace(t);
+  for (let i = 1; i <= 8; i++) await writeFile(join(cwd, `example-file-${i}.txt`), `payload-${i}`);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FOLD_TEST: "paused" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("[reads waiting]");
+      tty.resize(99, 13);
+      await expect("\x1b[2J");
+      await expect("▸ 1–8  Read 8 files");
+      tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+      await expect("▾ 1–8  Read 8 files");
+      await expect("1  read example-file-1.txt");
+      process.kill(tty.pid, "SIGUSR2");
+      tty.resize(100, 30);
+      await expect("Reads done.");
+      tty.write("/quit\r");
+      await expect("cooked");
+    },
+  );
+});
+
+for (const [input, height] of [
+  ["Enter", 2],
+  ["Ctrl+R", 2],
+  ["mouse release", 2],
+  ["mouse release", 8],
+] as const) {
+  test(`${input} cannot activate controls hidden by a resize to ${height} rows`, async (t) => {
+    await runTerminal(
+      await workspace(t),
+      join(import.meta.dirname, "interactive.ts"),
+      { TYPE_TEST: "1" },
+      async (tty, expect) => {
+        await expect("faux-1");
+        tty.write("run\r");
+        await expect("Both done.");
+        if (input === "Enter") {
+          tty.write("\x12");
+          await expect("▶");
+        } else if (input === "mouse release") {
+          tty.write("\x1b[<0;6;7M");
+          // Observe a repaint while keeping the pressed region.
+          tty.write("hold");
+          await expect("hold");
+        }
+        tty.resize(99, height);
+        await expect("\x1b[2J");
+        if (input === "Enter") {
+          tty.write("\r\x1b");
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        } else tty.write(input === "Ctrl+R" ? "\x12" : "\x1b[<0;6;7m");
+        tty.write("draft");
+        await expect("draft");
+        let frame = "";
+        tty.onData((chunk) => {
+          frame += chunk;
+        });
+        tty.resize(99, 29);
+        await expect("\x1b[2J");
+        await expect("Both done.");
+        assert.ok(!frame.includes("1  bash echo one"));
+        tty.write("\x15/quit\r");
+        await expect("cooked");
+      },
+    );
+  });
+}
+
+test("a growing completion menu cancels a press on a now-hidden read", async (t) => {
+  const cwd = await workspace(t);
+  for (let i = 1; i <= 32; i++) await writeFile(join(cwd, `example-file-${i}.txt`), `payload-${i}`);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FOLD_TEST: "tall" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Reads done.");
+      tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+      await expect("17  read example-file-17.txt");
+      tty.write("\x1b[<0;6;24M/instruct");
+      await expect("/instructions");
+      tty.write("\x1b[<0;6;24m\x15");
+      await expect("17  read example-file-17.txt");
+      let frame = "";
+      tty.onData((chunk) => {
+        frame += chunk;
+      });
+      tty.resize(99, 52);
+      await expect("\x1b[2J");
+      await expect("Reads done.");
+      assert.ok(!frame.includes("payload-17"));
+      tty.write("/quit\r");
+      await expect("cooked");
+    },
+  );
+});
+
+for (const gesture of ["press", "inspect"]) {
+  test(`a hidden page or shortened read heading cannot take a stale ${gesture}`, async (t) => {
+    const cwd = await workspace(t);
+    await writeFile(
+      join(cwd, "x"),
+      Array.from({ length: 590 }, (_, i) => `sample-${i + 1}`).join("\n"),
+    );
+    await runTerminal(
+      cwd,
+      join(import.meta.dirname, "interactive.ts"),
+      { PAGE_CONTROL_TEST: "1" },
+      async (tty, expect) => {
+        await expect("faux-1");
+        tty.write("run\r");
+        await expect("Read done.");
+        tty.write("/fold 1\r");
+        await expect("Earlier page");
+        await expect("sample-590");
+        if (gesture === "press") {
+          tty.resize(32, 110);
+          await expect("\x1b[2J");
+          await expect("page 10/10");
+          await expect("Earlier page");
+          tty.write("\x1b[<0;6;7M/more 1\r");
+          await expect("page 9/10");
+          await expect("sample-540");
+          tty.write("\x1b[<0;6;7m");
+        } else {
+          tty.write("\x12");
+          await expect("▶");
+          tty.resize(1, 110);
+          await expect("\x1b[2J");
+          tty.write("\r\x1b");
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+        if (gesture === "press") {
+          tty.write("q");
+          await expect("q");
+        }
+        tty.resize(100, 111);
+        await expect("\x1b[2J");
+        await expect(gesture === "press" ? "page 9/10" : "page 10/10");
+        await expect("Earlier page");
+        tty.write("\x15/quit\r");
+        await expect("cooked");
+      },
+      [],
+      0,
+      { cols: 100, rows: 110 },
+    );
+  });
+}
+
+for (const input of ["Enter", "click", "start", "start-hidden", "start-narrow", "restore"]) {
+  test(`${input} cannot toggle a group before the resize repaint`, async (t) => {
+    await runTerminal(
+      await workspace(t),
+      join(import.meta.dirname, "interactive.ts"),
+      { TYPE_TEST: "1", CONTROL_RESIZE_TEST: input },
+      async (tty, expect) => {
+        await expect("faux-1");
+        tty.write("run\r");
+        await expect("Both done.");
+        if (input.startsWith("start")) {
+          tty.write("draft");
+          await expect("draft");
+        } else if (input !== "click") {
+          tty.write("\x12");
+          await expect("▶");
+          if (input === "restore") {
+            tty.resize(100, 2);
+            await expect("\x1b[2J");
+          }
+        }
+        process.kill(tty.pid, "SIGUSR2");
+        await expect("\x1b[2J");
+        let frame = "";
+        tty.onData((chunk) => {
+          frame += chunk;
+        });
+        tty.resize(99, 29);
+        await expect("\x1b[2J");
+        await expect("Both done.");
+        assert.ok(!frame.includes("1  bash echo one"));
+        if (input.startsWith("start")) {
+          await expect("draft");
+          assert.ok(frame.includes("▶"));
+        }
+        tty.write("\x1b");
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        tty.write("\x15/quit\r");
+        await expect("cooked");
+      },
+    );
+  });
+}
+
+test("inspection starts on the last painted read across a pending height change", async (t) => {
+  const cwd = await workspace(t);
+  for (let i = 1; i <= 32; i++) await writeFile(join(cwd, `example-file-${i}.txt`), `payload-${i}`);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { FOLD_TEST: "tall", CONTROL_RESIZE_TEST: "start-hidden" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("run\r");
+      await expect("Reads done.");
+      tty.write("\x1b[<0;6;7M\x1b[<0;6;7m");
+      await expect("17  read example-file-17.txt");
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("\x1b[2J");
+      let frame = "";
+      tty.onData((chunk) => {
+        frame += chunk;
+      });
+      tty.resize(99, 30);
+      await expect("\x1b[2J");
+      await expect("▶");
+      await expect("[1/1]");
+      assert.match(stripVTControlCharacters(frame), /▶17 {2}read example-file-17\.txt/);
+      tty.write("\x1b");
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      tty.write("/quit\r");
+      await expect("cooked");
+    },
+  );
+});

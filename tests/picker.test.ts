@@ -1339,3 +1339,28 @@ test("colliding truncated labels block Enter until widening separates them", asy
   });
   assert.match(stripVTControlCharacters(output), /Model: local\/shared-prefix-model-generation-a/);
 });
+
+test("picker Enter cannot accept a selection hidden by a resize before repaint", async (t) => {
+  await runTerminal(
+    await workspace(t),
+    script,
+    { PICKER_RESIZE_TEST: "1", THINK_QUEUE_TEST: "model" },
+    async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("\x0c");
+      await expect("Model picker");
+      tty.write("faux-2");
+      await expect("filter › faux-2");
+      await expect("faux/faux-2");
+      tty.write("\r");
+      await expect("Resize terminal");
+      tty.resize(99, 29);
+      await expect("Model picker");
+      await expect("faux/faux-2");
+      tty.write("\r");
+      await expect("Model set: faux/faux-2");
+      tty.write("/quit\r");
+      await expect(leave);
+    },
+  );
+});

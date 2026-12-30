@@ -31,15 +31,14 @@ test("hidden read numbers open directly, page, and collapse back to the summary"
       tty.resize(40, 30);
       await expect("\x1b[2J");
       tty.write("run\r");
-      await expect("Read · 1 example-file-1.txt");
-      await expect("+6 (3–8)");
+      await expect("1–8  Read 8 files");
       await expect("Reads done.");
       tty.resize(100, 30);
       await expect("\x1b[2J");
-      await expect("7 example-file-7.txt, 8 example-file-8.txt");
+      await expect("1–8  Read 8 files");
       tty.resize(40, 30);
       await expect("\x1b[2J");
-      await expect("+6 (3–8)");
+      await expect("1–8  Read 8 files");
       tty.resize(100, 80);
       await expect("\x1b[2J");
       tty.write("/fold 8\r");
@@ -48,7 +47,7 @@ test("hidden read numbers open directly, page, and collapse back to the summary"
       tty.write("/fold 8\r");
       tty.resize(40, 30);
       await expect("\x1b[2J");
-      await expect("+6 (3–8)");
+      await expect("1–8  Read 8 files");
       tty.resize(100, 80);
       await expect("\x1b[2J");
       tty.write("/fold 7\r");
@@ -59,7 +58,7 @@ test("hidden read numbers open directly, page, and collapse back to the summary"
       tty.write("/fold 7\r");
       tty.resize(40, 30);
       await expect("\x1b[2J");
-      await expect("+6 (3–8)");
+      await expect("1–8  Read 8 files");
       tty.resize(100, 140);
       await expect("\x1b[2J");
       tty.write("\x0f");
@@ -67,7 +66,7 @@ test("hidden read numbers open directly, page, and collapse back to the summary"
       tty.resize(40, 30);
       await expect("\x1b[2J");
       tty.write("\x0f");
-      await expect("+6 (3–8)");
+      await expect("1–8  Read 8 files");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
     },
@@ -91,7 +90,7 @@ test("a failed read splits duplicate names; the following command takes one step
       for (const width of [40, 100]) {
         tty.resize(width, 30);
         await expect("\x1b[2J");
-        await expect("1 a/demo, 2 b/demo");
+        await expect("1–2  Read 2 files");
         await expect("3  read missing");
         await expect("failed");
         await expect("4–5  2 commands · read, bash");
@@ -266,7 +265,7 @@ test("reopening at a result then loading /earlier keeps the selected page", asyn
       tty.write("/fold 2\r");
       tty.resize(99, 90);
       await expect("\x1b[2J");
-      await expect("Read · 1 first.txt, 2 second.txt");
+      await expect("1–2  Read 2 files");
       tty.write("/quit\r");
       await expect("\x1b[?2004l");
     },

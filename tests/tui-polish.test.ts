@@ -13,7 +13,7 @@ import { crash, fauxSession } from "./fixtures.ts";
 import { barrier } from "./gates.ts";
 import { copyToClipboard } from "../dist/clipboard.js";
 import { editInExternalEditor } from "../dist/external-editor.js";
-import { visibleDraft } from "../dist/screen.js";
+import { visibleDraft } from "../dist/draft.js";
 import { workspace } from "./fixtures.ts";
 
 const hasHelper = existsSync(join(import.meta.dirname, "../dist/wu-entries"));
@@ -992,7 +992,9 @@ test("Up across wrapped rows of a restored ANSI draft matches the rendered layou
       .map((message) =>
         typeof message.content === "string" ? message.content : JSON.stringify(message.content),
       );
-    const expected = `abcdefghij${"k".repeat(93)}X${"k".repeat(7)}\ntail`;
+    // The 100-cell frame has two cells of padding per side. Up from the
+    // end of "tail" lands four cells into the second 96-cell visual row.
+    const expected = `abcdefghij${"k".repeat(90)}X${"k".repeat(10)}\ntail`;
     assert.ok(
       prompts.some((text) => text === expected),
       `cursor landed on the wrong row: ${JSON.stringify(prompts)}`,
@@ -1320,3 +1322,27 @@ test("withdrawn notes compact and /dismiss clears them durably", async (t) => {
     await session.close();
   }
 });
+
+for (const [name, key] of [
+  ["Enter", "\r"],
+  ["Alt+Enter", "\x1b[13;3u"],
+] as const) {
+  test(`${name} completes a wrapped draft after resize instead of submitting the prefix`, async (t) => {
+    const cwd = await workspace(t);
+    await runTerminal(cwd, script, {}, async (tty, expect) => {
+      await expect("faux-1");
+      tty.write("/instruct");
+      await expect("/instructions");
+      tty.resize(12, 8);
+      await expect("\x1b[2J");
+      await expect("/instruc");
+      tty.write(key);
+      await expect("tions");
+      tty.resize(80, 24);
+      await expect("\x1b[2J");
+      await expect("  /instructions");
+      tty.write("\x15/quit\r");
+      await expect("\x1b[?2004l");
+    });
+  });
+}

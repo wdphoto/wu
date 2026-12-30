@@ -11,7 +11,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { Markdown } from "@earendil-works/pi-tui";
-import { CommandEditor } from "../dist/screen.js";
+import { CommandEditor } from "../dist/composer.js";
 import { interactive } from "../dist/tui.js";
 import { fauxSession } from "./fixtures.ts";
 
@@ -117,6 +117,12 @@ if (process.env.NATIVE_QUEUE_TEST) {
     },
   ]);
 }
+if (process.env.PAGE_CONTROL_TEST) {
+  fake.setResponses([
+    reply(fauxToolCall("read", { path: "x" }), { stopReason: "toolUse" }),
+    reply("Read done."),
+  ]);
+}
 if (process.env.TYPE_TEST) {
   fake.setResponses([
     reply(
@@ -182,15 +188,26 @@ if (process.env.TOOL_TEST) {
     reply("Tool done."),
   ]);
 }
-if (process.env.FOLD_TEST === "1") {
+if (
+  process.env.FOLD_TEST === "1" ||
+  process.env.FOLD_TEST === "tall" ||
+  process.env.FOLD_TEST === "paused"
+) {
   fake.setResponses([
     reply(
-      Array.from({ length: 8 }, (_, i) =>
+      Array.from({ length: process.env.FOLD_TEST === "tall" ? 32 : 8 }, (_, i) =>
         fauxToolCall("read", { path: "example-file-" + (i + 1) + ".txt" }),
       ),
       { stopReason: "toolUse" },
     ),
-    reply("Reads done."),
+    async () => {
+      if (process.env.FOLD_TEST === "paused") {
+        const release = once(process, "SIGUSR2");
+        process.stderr.write("[reads waiting]");
+        await release;
+      }
+      return reply("Reads done.");
+    },
   ]);
 }
 if (process.env.FOLD_TEST === "mixed") {
@@ -535,6 +552,29 @@ if (session.recovery) {
   } else if (process.env.COPIED_RECOVERY_TEST !== "abort") {
     fake.setResponses([reply("Finished the command."), reply("Follow-up answered.")]);
   }
+}
+if (process.env.CONTROL_RESIZE_TEST) {
+  const gesture = process.env.CONTROL_RESIZE_TEST;
+  const input = gesture.startsWith("start")
+    ? "\x12\r"
+    : gesture === "click"
+      ? "\x1b[<0;6;7M\x1b[<0;6;7m"
+      : "\r";
+  // Inject the whole gesture in the resize turn, independent of PTY chunking.
+  process.once("SIGUSR2", () => {
+    if (gesture === "start-narrow") process.stdout.columns = 2;
+    else process.stdout.rows = gesture === "restore" ? 30 : gesture === "start-hidden" ? 2 : 12;
+    process.stdin.emit("data", input);
+    process.stdout.emit("resize");
+  });
+}
+if (process.env.PICKER_RESIZE_TEST) {
+  // Change the terminal size in the same input turn, before Pi can repaint.
+  process.stdin.prependListener("data", function shrink(data: Buffer | string) {
+    if (data.toString() !== "\r") return;
+    process.stdin.off("data", shrink);
+    process.stdout.rows = 2;
+  });
 }
 try {
   const options = process.env.CLIPBOARD_OUT

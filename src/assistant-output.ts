@@ -34,7 +34,7 @@ export function answerSlot(theme: Theme) {
     {
       ...markdown,
       codeBlockIndent: "",
-      codeBlockBorder: (fence) => colors.paper + colors.muted + fence.slice(3),
+      codeBlockBorder: (fence) => colors.paper + colors.muted + fence.slice(3) + colors.ink,
       highlightCode: (code, language) =>
         highlight(code, language, colors).map((line) => colors.paper + colors.ink + line),
     },

@@ -4,7 +4,6 @@ import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 import { modelAbbreviation, modelRefText } from "./names.js";
-import { Tokometer } from "./tokometer.js";
 import {
   AssistantEntry,
   CompactionEntry,
@@ -12,9 +11,7 @@ import {
   type TranscriptView,
 } from "@earendil-works/pi-durable";
 import {
-  Editor,
   type Component,
-  CURSOR_MARKER,
   truncateToWidth,
   visibleWidth,
   ProcessTerminal,
@@ -24,9 +21,6 @@ import {
   VStack,
   MouseRegion,
   Container,
-  SelectList,
-  matchesKey,
-  type AutocompleteProvider,
   type TuiMouseEvent,
   type TuiStopOptions,
 } from "@earendil-works/pi-tui";
@@ -35,28 +29,19 @@ import { hasQueuedWrite, live } from "./conversation-view.js";
 import { elapsed, type ReviewTimeline } from "./review-timeline.js";
 import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
-import { createCompletionProvider } from "./completion.js";
-import { commandChoices, commandMatches, commandName, type CommandChoice } from "./commands.js";
+import { reflowOverflow, graphemes } from "./terminal-width.js";
+import { BottomDock, composer } from "./composer.js";
+import {
+  Footer,
+  contextWindowLabel,
+  footerThinkingLabel,
+  usedLabel,
+  type StatusNote,
+} from "./footer.js";
+import { LiveRows, ToolHeading, readSummary, commandSummary, type LiveEntry } from "./tool-rows.js";
 import { answerSlot, thinking, compactionSummary } from "./assistant-output.js";
-import {
-  style,
-  dim,
-  accent,
-  bold,
-  red,
-  paintAccent,
-  paintLine,
-  paintRate,
-  promptBand,
-  type Theme,
-} from "./theme.js";
-import {
-  StatusLight,
-  lightTerm,
-  paintTool,
-  reducedMotion,
-  type LightPhase,
-} from "./status-light.js";
+import { style, dim, accent, bold, red, paintLine, promptBand, type Theme } from "./theme.js";
+import { reducedMotion, type LightPhase } from "./status-light.js";
 import { formatDuration, formatElapsed, WorkTimer } from "./timing.js";
 import { rows, clean, fileToolTarget } from "./transcript.js";
 
@@ -77,67 +62,6 @@ export function reconcileFolds(
       offsets.set(key, Math.max(0, Math.min(offset, (pages?.length ?? 0) - 1)));
     }
   }
-}
-
-// The suffix describes exactly the hidden calls, not a command. Never skip a
-// long name to fit a later one. Refit on every resize, not just on new output.
-export function readSummary(paths: readonly string[], start: number, width: number) {
-  const names = new Map<string, string>();
-  const short = paths.map((path) => {
-    const name = path.split("/").at(-1) || path;
-    const previous = names.get(name);
-    names.set(name, previous === undefined || previous === path ? path : "");
-    return name;
-  });
-  const end = start + paths.length - 1;
-  const lines = ["Read ·"];
-  if (width < visibleWidth("Read ·"))
-    return [truncateToWidth(`${start}–${end}`, Math.max(0, width))];
-  let best: string[] = [];
-  // Remember the latest prefix that fits with its suffix. Try one more
-  // even when the suffix doesn't fit: the final name may be shorter.
-  for (const [i, name] of short.entries()) {
-    const last = lines.at(-1) ?? "";
-    const suffix =
-      "+" + (paths.length - i) + " (" + (i + start === end ? end : i + start + "–" + end) + ")";
-    if (visibleWidth(last + " " + suffix) <= width)
-      best = [...lines.slice(0, -1), last + " " + suffix];
-    else if (lines.length === 1 && visibleWidth(suffix) <= width) best = [last, suffix];
-    const raw = (names.get(name) ? name : paths[i]) ?? name;
-    const display = /[,"+\\]|^\s|\s$/.test(raw) ? JSON.stringify(raw) : raw;
-    const item = start + i + " " + display;
-    const next = last + (i ? ", " : " ") + item;
-    if (visibleWidth(next) <= width) lines[lines.length - 1] = next;
-    else if (lines.length === 1 && visibleWidth(item) <= width) lines.push(item);
-    else return best.length ? best : [truncateToWidth("Read " + start + "–" + end, width)];
-  }
-  return lines;
-}
-
-// Combining marks can change width next to padding or a gutter. Only split
-// by code point if ordinary grapheme wrapping overflowed the physical row.
-function* reflowOverflow(
-  row: string,
-  width: number,
-  gutter: string,
-  next: string,
-): Generator<string> {
-  // Bisect on code-point boundaries. Measuring every growing prefix is
-  // quadratic for long runs of marks that occupy no additional cells.
-  const points = Array.from(row.slice(gutter.length));
-  function* fit(prefix: string, start: number, end: number): Generator<string> {
-    const part = prefix + points.slice(start, end).join("");
-    if (visibleWidth(part) <= width) {
-      yield part;
-    } else if (end - start <= 1) {
-      yield prefix + "…";
-    } else {
-      const middle = Math.floor((start + end) / 2);
-      yield* fit(prefix, start, middle);
-      yield* fit(next, middle, end);
-    }
-  }
-  yield* fit(row.slice(0, gutter.length), 0, points.length);
 }
 
 export function sentPrompt(text: string, colors: Theme): Component {
@@ -187,343 +111,13 @@ export function sentPrompt(text: string, colors: Theme): Component {
   };
 }
 
-const selectList = {
-  selectedPrefix: accent,
-  selectedText: bold,
-  description: dim,
-  scrollInfo: dim,
-  noMatch: dim,
-};
-
-// Recognize standard CSI (final byte 0x40-0x7e) and OSC/APC strings, including
-// C1 introducers and terminators, so a sequence never swallows printable text.
-// A failed string scan reports where it stopped: another introducer before that
-// point cannot find a terminator either, so callers avoid rescanning the suffix.
-function scanAnsi(line: string, pos: number): { end: number; failAt?: number } {
-  const first = line.charCodeAt(pos);
-  let kind: "csi" | "string";
-  let start: number;
-  if (first === 0x1b) {
-    const next = line[pos + 1];
-    if (next === "[") {
-      kind = "csi";
-      start = pos + 2;
-    } else if (next === "]" || next === "_") {
-      kind = "string";
-      start = pos + 2;
-    } else return { end: -1 };
-  } else if (first === 0x9b) {
-    kind = "csi";
-    start = pos + 1;
-  } else if (first === 0x9d || first === 0x9f) {
-    kind = "string";
-    start = pos + 1;
-  } else return { end: -1 };
-  if (kind === "csi") {
-    for (let j = start; j < line.length; j++) {
-      const c = line.charCodeAt(j);
-      if (c >= 0x40 && c <= 0x7e) return { end: j + 1 };
-      if (c < 0x20 || c > 0x7e) return { end: -1 };
-    }
-    return { end: -1 };
-  }
-  for (let j = start; j < line.length; j++) {
-    const c = line.charCodeAt(j);
-    if (c === 0x07 || c === 0x9c) return { end: j + 1 };
-    if (c === 0x1b) return line[j + 1] === "\\" ? { end: j + 2 } : { end: -1, failAt: j };
-    if (c < 0x20) return { end: -1, failAt: j };
-  }
-  return { end: -1, failAt: line.length };
-}
-
-/** Visible-only draft text: C0/C1 controls and ANSI sequences are stripped. */
-export function visibleDraft(text: string) {
-  return text
-    .split("\n")
-    .map((line) => {
-      let out = "";
-      let i = 0;
-      // Introducers before this cannot close a string sequence (linear scan).
-      let stringFail = -1;
-      while (i < line.length) {
-        const code = line.charCodeAt(i);
-        if (code === 0x1b || code === 0x9b || code === 0x9d || code === 0x9f) {
-          const next = line[i + 1];
-          const stringIntro =
-            code === 0x9d || code === 0x9f || (code === 0x1b && (next === "]" || next === "_"));
-          if (stringIntro && i < stringFail) {
-            // Unterminated string introducer: strip it and keep the text after it.
-            i++;
-            continue;
-          }
-          const scan = scanAnsi(line, i);
-          if (scan.end > i) {
-            i = scan.end;
-            continue;
-          }
-          if (scan.failAt !== undefined) stringFail = scan.failAt;
-        }
-        if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
-          i++;
-          continue;
-        }
-        out += line[i] ?? "";
-        i++;
-      }
-      return out;
-    })
-    .join("\n");
-}
-
-// Resource menu labels include authored text; strip controls and ANSI so a
-// description cannot drive the terminal. Command values and bodies stay as-is.
-function menuLabel(value: string) {
-  return visibleDraft(value);
-}
-
-// Keep Wu's compact menu synchronous and above the editor; file suggestions
-// come from the bounded provider asynchronously and are inserted as path text.
-export class CommandEditor extends Editor {
-  menu?: SelectList;
-  pickerOpen?: () => boolean;
-  pickerLines?: (width: number, available: number) => string[] | undefined;
-  /** Extra slash names from user templates and skills; Wu commands always win. */
-  choices?: () => readonly CommandChoice[];
-  /** True while the draft is restored literal text that must not complete into a command. */
-  literalActive?: () => boolean;
-  private menuKind: "commands" | "files" = "commands";
-  private menuPrefix = "";
-  private menuLine = 0;
-  private menuCol = 0;
-  private menuAbort?: AbortController;
-  private menuToken = 0;
-
-  constructor(
-    tui: ConstructorParameters<typeof Editor>[0],
-    theme: ConstructorParameters<typeof Editor>[1],
-    options: ConstructorParameters<typeof Editor>[2],
-    private readonly files: AutocompleteProvider,
-  ) {
-    super(tui, theme, options);
-  }
-
-  /** Pi's submit clears its undo stack so a sent prompt cannot be undone back. */
-  clearUndo() {
-    // Pi's Editor keeps its undo stack private with no public clear; this is the
-    // same reset its own submitValue performs before handing a value to onSubmit.
-    const editor = this as unknown as { undoStack?: { clear?: () => void } };
-    editor.undoStack?.clear?.();
-  }
-
-  private cancelMenuRequest() {
-    this.menuToken++;
-    this.menuAbort?.abort();
-    this.menuAbort = undefined;
-  }
-
-  dismissMenu() {
-    this.cancelMenuRequest();
-    this.menu = undefined;
-  }
-
-  override setText(text: string) {
-    this.dismissMenu();
-    // Programmatic drafts (restored prompts, external-editor results) never
-    // carry raw controls or ANSI sequences into the rendered editor buffer.
-    const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\t/g, "    ");
-    super.setText(visibleDraft(normalized));
-  }
-
-  private requestFiles(lines: string[], cursorLine: number, cursorCol: number, force: boolean) {
-    this.cancelMenuRequest();
-    this.menu = undefined;
-    if (!this.files) return;
-    const token = ++this.menuToken;
-    const controller = new AbortController();
-    this.menuAbort = controller;
-    const snapshot = lines.join("\n");
-    void this.files
-      .getSuggestions(lines, cursorLine, cursorCol, { signal: controller.signal, force })
-      .then((suggestions) => {
-        if (token !== this.menuToken) return;
-        this.menuAbort = undefined;
-        const cursor = this.getCursor();
-        if (cursor.line !== cursorLine || cursor.col !== cursorCol || this.getText() !== snapshot)
-          return;
-        if (!suggestions?.items.length) {
-          this.menu = undefined;
-          this.tui.requestRender();
-          return;
-        }
-        this.menuKind = "files";
-        this.menuPrefix = suggestions.prefix;
-        this.menuLine = cursor.line;
-        this.menuCol = cursor.col;
-        this.menu = new SelectList(
-          suggestions.items.map((item) => ({ value: item.value, label: item.label })),
-          5,
-          selectList,
-        );
-        this.tui.requestRender();
-      })
-      .catch(() => {
-        if (token === this.menuToken) this.menuAbort = undefined;
-      });
-  }
-
-  /** Complete the highlighted menu item without submitting; used by Alt+Enter. */
-  acceptMenu(): boolean {
-    if (!this.menu) return false;
-    const item = this.menu.getSelectedItem();
-    const kind = this.menuKind;
-    const prefix = this.menuPrefix;
-    this.dismissMenu();
-    if (!item) return true;
-    if (kind === "commands") this.insertTextAtCursor(item.value.slice(prefix.length));
-    else {
-      const lines = this.getLines();
-      const cursor = this.getCursor();
-      const result = this.files.applyCompletion(lines, cursor.line, cursor.col, item, prefix);
-      const current = lines[cursor.line] ?? "";
-      const before = current.slice(0, cursor.col - prefix.length);
-      const completed = result.lines[cursor.line] ?? "";
-      // Stop at the completion's cursor: text that followed the old cursor is
-      // still in the editor and must not be duplicated by the insertion.
-      const replacement = completed.slice(before.length, result.cursorCol);
-      const count = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(prefix)]
-        .length;
-      for (let i = 0; i < count; i++) super.handleInput("\x7f");
-      this.insertTextAtCursor(replacement);
-    }
-    return true;
-  }
-
-  override handleInput(data: string) {
-    // Inside a terminal-wrapped paste frame, replace DEL/C1 with a C0 byte Pi's
-    // paste filter discards. Changing the payload without deleting bytes keeps
-    // the original frame boundaries and lets Pi's normal input path handle the
-    // paste (cancelling pending editor modes such as character jump).
-    if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
-      const payload = data.slice(6, -6).replace(/[\u007f-\u009f]/g, "\u0001");
-      data = `\x1b[200~${payload}\x1b[201~`;
-    }
-    const before = this.getText();
-    const hadMenu = this.menu !== undefined;
-    const oldLine = this.menuLine;
-    const oldCol = this.menuCol;
-    if (this.menu) {
-      if (matchesKey(data, "escape")) {
-        this.dismissMenu();
-        return;
-      }
-      if (matchesKey(data, "up") || matchesKey(data, "down")) {
-        this.menu.handleInput(data);
-        return;
-      }
-      if (matchesKey(data, "tab")) {
-        this.acceptMenu();
-        return;
-      }
-      if (matchesKey(data, "enter")) {
-        const text = this.getText().trim();
-        // An exact Wu command, template or skill name submits on Enter even when
-        // a longer name shares its prefix and is highlighted in the command
-        // menu. File menus keep completing, since the draft also carries an
-        // argument.
-        const exact =
-          this.menuKind === "commands" &&
-          (commandName(text) === text ||
-            (this.choices?.() ?? []).some((choice) => choice.value === text));
-        if (exact) this.dismissMenu();
-        else {
-          this.acceptMenu();
-          return;
-        }
-      }
-    }
-    // A restored literal draft submits exactly as restored: Pi's Enter treats a
-    // trailing backslash as line continuation and would change the draft.
-    if (this.literalActive?.() && matchesKey(data, "enter")) {
-      // Literal resends keep the editor-normalized draft verbatim, including
-      // meaningful indentation. The visible draft can be blank while the stored
-      // prompt still has controls or ANSI; submit checks the stored text.
-      const value = this.getExpandedText();
-      // Mirror Pi's own submit: empty the editor without leaving the submitted
-      // text on the undo stack, where Ctrl+- could revive it as a command.
-      this.setText("");
-      this.clearUndo();
-      this.onSubmit?.(value);
-      return;
-    }
-    super.handleInput(data);
-    const text = this.getText();
-    const cursor = this.getCursor();
-    const currentLine = text.split("\n")[cursor.line] ?? "";
-    if (this.literalActive?.()) {
-      // A restored literal draft keeps its text: cursor movement must not open
-      // the slash menu or complete the draft into a command.
-      this.dismissMenu();
-      if (matchesKey(data, "tab")) {
-        const lines = text.split("\n");
-        this.requestFiles(lines, cursor.line, cursor.col, true);
-      }
-      return;
-    }
-    if (cursor.col !== currentLine.length) {
-      this.dismissMenu();
-      // The slash menu only opens at the end of a line, but an explicit Tab
-      // still completes a file mention before the cursor.
-      if (matchesKey(data, "tab")) {
-        const lines = text.split("\n");
-        this.requestFiles(lines, cursor.line, cursor.col, true);
-      }
-      return;
-    }
-    if (hadMenu && before === text && (cursor.line !== oldLine || cursor.col !== oldCol)) {
-      this.dismissMenu();
-      return;
-    }
-    const matches = commandMatches(text, [...commandChoices, ...(this.choices?.() ?? [])]);
-    if (matches) {
-      this.cancelMenuRequest();
-      const { prefix, items } = matches;
-      this.menuKind = "commands";
-      this.menuPrefix = prefix;
-      this.menuLine = cursor.line;
-      this.menuCol = cursor.col;
-      this.menu = items.length ? new SelectList(items, 5, selectList) : undefined;
-      return;
-    }
-    if (before !== text || matchesKey(data, "tab")) {
-      const lines = text.split("\n");
-      this.requestFiles(lines, cursor.line, cursor.col, matchesKey(data, "tab"));
-    }
-  }
-
-  menuLines(width: number, available: number) {
-    if (this.pickerLines) {
-      const lines = this.pickerLines(width, available);
-      if (lines !== undefined) return lines;
-    }
-    if (!this.menu) return [];
-    if (available < 1) {
-      this.menu = undefined;
-      return [];
-    }
-    const lines = this.menu.render(width);
-    if (lines.length <= available) return lines;
-    const selected = this.menu.getSelectedItem();
-    return selected ? new SelectList([selected], 1, selectList).render(width) : [];
-  }
-}
-
 class Intro implements Component {
   lines: string[] = [];
   compactLines: string[] = [];
   constructor(private readonly compactNow: () => boolean = () => false) {}
   invalidate() {}
-  render(width: number) {
-    const compact = width < 48 || this.compactNow();
+  render(width: number, short = this.compactNow()) {
+    const compact = width < 48 || short;
     return (compact ? this.compactLines : this.lines).map((line) =>
       truncateToWidth(line, Math.max(0, width)),
     );
@@ -531,7 +125,6 @@ class Intro implements Component {
 }
 
 // Important messages may wrap. Drop optional fields as a group from the right.
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 export class EditDiff {
   constructor(private readonly text: string) {}
   invalidate() {}
@@ -568,513 +161,6 @@ export class EditDiff {
         flush();
         return output;
       });
-  }
-}
-
-type LiveSlot = {
-  callId: string;
-  name: string;
-  status: string;
-  arguments?: unknown;
-  summary?: { isError: boolean; durationMs?: number; error?: string };
-};
-
-type LiveEntry = {
-  number: string;
-  text: string;
-  slot: LiveSlot;
-  nested: LiveSlot[];
-};
-
-const liveArg = (value: unknown, limit = 100) => {
-  if (value === undefined) return "";
-  let raw = "";
-  try {
-    raw = JSON.stringify(value) ?? "";
-  } catch {
-    raw = "";
-  }
-  const text = clean(raw).replace(/\s+/g, " ").trim();
-  return text.length > limit ? text.slice(0, limit).replace(/[\ud800-\udbff]$/, "") + "…" : text;
-};
-
-class LiveRows implements Component {
-  constructor(
-    private readonly entries: LiveEntry[],
-    private readonly timing: WorkTimer,
-    private readonly color: (text: string) => string,
-  ) {}
-
-  invalidate() {}
-
-  render(width: number) {
-    if (width < 1) return [];
-    const now = performance.now();
-    const lines: string[] = [];
-    for (const entry of this.entries) {
-      const elapsed = this.timing.toolElapsed(entry.slot.callId, now);
-      const nestedCount = entry.nested.length;
-      const nestedErrors = entry.nested.filter((slot) => slot.summary?.isError === true).length;
-      const nestedMeta = nestedCount
-        ? `${nestedCount} nested${nestedErrors ? ` · ✗${nestedErrors}` : ""}`
-        : "";
-      const available = width - 1;
-      const prefix = entry.number ? entry.number + "  " : "";
-      // Keep the number and clock ahead of optional nested counts. A summary
-      // should not force the tool name itself out of the preview.
-      const time = elapsed ? "  " + elapsed : "";
-      const summary = nestedMeta ? "  " + nestedMeta : "";
-      const clock = visibleWidth(entry.number + time) <= available ? time : "";
-      const counts =
-        visibleWidth(prefix + entry.slot.name + summary + clock) <= available ? summary : "";
-      const room = available - visibleWidth(counts + clock);
-      // Pi resets styling around the ellipsis. Paint the whole plain row once.
-      const preview =
-        room <= prefix.length
-          ? entry.number.slice(0, room)
-          : prefix +
-            stripVTControlCharacters(truncateToWidth(entry.text, room - prefix.length, "…"));
-      lines.push(" " + this.color(preview + counts + clock));
-      const active = entry.nested.filter(
-        (slot) => slot.status !== "done" || slot.summary?.isError === true,
-      );
-      const shown = active.slice(0, 4);
-      for (const slot of shown) {
-        const summary = slot.summary;
-        const icon = summary ? (summary.isError ? "✗" : "✓") : slot.status === "done" ? "⊘" : "…";
-        const time =
-          summary?.durationMs !== undefined
-            ? formatDuration(summary.durationMs)
-            : (this.timing.toolElapsed(slot.callId, now) ?? "");
-        const args = liveArg(slot.arguments);
-        const rawError = summary?.error ? clean(summary.error).replace(/\s+/g, " ").trim() : "";
-        const error =
-          rawError.length > 80
-            ? rawError.slice(0, 79).replace(/[\ud800-\udbff]$/, "") + "…"
-            : rawError;
-        const base = [icon, slot.name].join(" ");
-        const tail = [time, error].filter(Boolean).join("  ");
-        const indent = "    ";
-        const roomForArgs = Math.max(
-          0,
-          width - visibleWidth(indent) - visibleWidth(base) - (tail ? visibleWidth(tail) + 2 : 0),
-        );
-        const fittedArgs = args ? truncateToWidth(args, roomForArgs, "…") : "";
-        const row = [base, fittedArgs, tail].filter(Boolean).join(" ");
-        const styled = summary?.isError ? red(row) : summary ? dim(row) : accent(row);
-        lines.push(truncateToWidth(indent + styled, width));
-      }
-      if (active.length > shown.length)
-        lines.push(
-          truncateToWidth(
-            "    " + dim(`+${active.length - shown.length} active nested calls`),
-            width,
-          ),
-        );
-    }
-    return lines;
-  }
-}
-
-function wrapPlain(text: string, width: number) {
-  if (width < 1) return [text];
-  const lines: string[] = [];
-  let line = "";
-  let used = 0;
-  for (const { segment } of graphemes.segment(text)) {
-    const size = visibleWidth(segment);
-    if (used + size > width && line) {
-      lines.push(line);
-      line = "";
-      used = 0;
-    }
-    line += segment;
-    used += size;
-  }
-  if (line || !lines.length) lines.push(line);
-  return lines;
-}
-
-/** Wrap literal shell commands, and never truncate the status,
- * failure reason or duration off the end of a narrow heading. */
-export class ToolHeading implements Component {
-  constructor(
-    private readonly prefix: string,
-    private readonly preview: string,
-    private readonly meta: string,
-    private readonly color: (text: string) => string,
-    private readonly layout: "compact" | "path" | "command" = "compact",
-    private readonly hovered: () => boolean = () => false,
-  ) {}
-  invalidate() {}
-  render(width: number) {
-    const available = Math.max(1, width - 2);
-    const prefix = this.prefix;
-    const preview = this.preview;
-    const meta = this.meta;
-    let plain = prefix + preview + (meta ? "  " + meta : "");
-    // Try tighter separators before spending another row in a short viewport.
-    if (this.layout === "command" && meta && visibleWidth(plain) > available) {
-      plain = prefix + preview + " " + meta.replaceAll("  ", " ");
-    }
-    let lines: string[];
-    if (visibleWidth(plain) <= available) lines = [plain];
-    else {
-      const prefixPreview = prefix + preview;
-      const previewFits = visibleWidth(prefixPreview) <= available;
-      const prefixWidth = visibleWidth(prefix);
-      const metaWidth = visibleWidth(meta);
-      const indent = "    ";
-      const wrappedMeta = () =>
-        wrapPlain(meta, Math.max(1, available - visibleWidth(indent))).map((line) => indent + line);
-      if (this.layout === "command") {
-        const room = Math.max(1, available - prefixWidth);
-        lines = wrapPlain(preview, room).map(
-          (part, i) => (i ? " ".repeat(prefixWidth) : prefix) + part,
-        );
-        if (meta) lines.push(...wrappedMeta());
-      } else if (this.layout === "path" && previewFits && meta) {
-        lines = [prefixPreview, ...wrappedMeta()];
-      } else if (meta && prefixWidth + metaWidth + 2 + 8 <= available) {
-        const room = available - prefixWidth - metaWidth - 2;
-        lines = [prefix + truncateToWidth(preview, Math.max(0, room), "…") + "  " + meta];
-      } else if (meta && previewFits) {
-        lines = [prefixPreview, ...wrappedMeta()];
-      } else if (meta) {
-        const first = truncateToWidth(prefixPreview, available, "…");
-        lines = [first, ...wrappedMeta()];
-      } else {
-        lines = [truncateToWidth(plain, available, "…")];
-      }
-    }
-    const paint = this.hovered() ? (line: string) => style(4)(this.color(line)) : this.color;
-    return lines.map((line) => " " + paint(line));
-  }
-}
-
-export function footerThinkingLabel(level: string | null | undefined) {
-  if (!level) return "";
-  return level === "minimal" ? "min" : level === "medium" ? "med" : level;
-}
-
-export const STATUS_NOTE_PULSE_MS = 2000;
-export const STATUS_NOTE_HOLD_MS = 1000;
-export const STATUS_NOTE_FADE_MS = 400;
-export const STATUS_NOTE_TOTAL_MS =
-  STATUS_NOTE_PULSE_MS + STATUS_NOTE_HOLD_MS + STATUS_NOTE_FADE_MS;
-
-/** Opacity of the transient status output: two gentle breaths over 2s, hold
- * for 1s, then a smoothstep fade over 400ms. Reduced motion holds steady and
- * clears when the lifetime ends. */
-export function statusNoteOpacity(age: number, reduced = false) {
-  if (reduced) return age < STATUS_NOTE_TOTAL_MS ? 1 : 0;
-  if (age <= 0) return 1;
-  if (age < STATUS_NOTE_PULSE_MS) {
-    const phase = (age / STATUS_NOTE_PULSE_MS) * 2 * Math.PI * 2;
-    return 1 - 0.45 * (0.5 - 0.5 * Math.cos(phase));
-  }
-  if (age < STATUS_NOTE_PULSE_MS + STATUS_NOTE_HOLD_MS) return 1;
-  const t = Math.min(
-    1,
-    Math.max(0, (age - STATUS_NOTE_PULSE_MS - STATUS_NOTE_HOLD_MS) / STATUS_NOTE_FADE_MS),
-  );
-  return 1 - t * t * (3 - 2 * t);
-}
-
-export function contextWindowLabel(tokens: number) {
-  if (tokens >= 1_000_000) {
-    const value = Math.round((tokens / 1_000_000) * 10) / 10;
-    return String(value).replace(/\.0$/, "") + "M";
-  }
-  if (tokens >= 1000) return Math.round(tokens / 1000) + "k";
-  return String(tokens);
-}
-
-function footerRow(width: number, left: string, right = "") {
-  if (width <= 2) return truncateToWidth(left, width);
-  const space = width - 2;
-  const room = space - visibleWidth(right);
-  const shown = truncateToWidth(left, Math.max(0, room - (right ? 1 : 0)), "…");
-  return " " + shown + " ".repeat(Math.max(0, room - visibleWidth(shown))) + right + " ";
-}
-
-function locationLabel(path: string, limit: number) {
-  if (visibleWidth(path) <= limit) return path;
-  const directory = path.replace(/\/ \(.*\)$/, "/");
-  const leaf = directory.split("/").at(-2);
-  if (!leaf) return truncateToWidth(path, limit, "…");
-  const short = directory.slice(0, -1 - leaf.length) ? "…/" + leaf + "/" : directory;
-  const branch = path.slice(directory.length);
-  if (visibleWidth(short + branch) <= limit) return short + branch;
-  if (visibleWidth(directory) <= limit) return directory;
-  return truncateToWidth(short, limit, "…");
-}
-
-function usedLabel(tokens: number) {
-  return tokens < 1000 ? String(tokens) : String(Math.round(tokens / 100) / 10) + "k";
-}
-
-/** Choose the most-used complete window when a multi-window quota must shrink. */
-function bestQuotaWindow(quota: string) {
-  return quota.split(" · ").reduce((best, item) => {
-    const used = Number(/^(\d+)%/.exec(item)?.[1] ?? -1);
-    const bestUsed = Number(/^(\d+)%/.exec(best)?.[1] ?? -1);
-    return used > bestUsed ? item : best;
-  });
-}
-
-type StatusNote = string | { page: string; type: string };
-const RATE_FADE_MS = 700;
-const RATE_SAMPLE_MS = 250;
-
-export class Footer {
-  important: string[] = [];
-  details: string[] = [];
-  used = "";
-  usage = "";
-  size = "";
-  tool: { name: string; path?: string } | undefined;
-  location = "";
-  quota = "";
-  progress = "";
-  phase: LightPhase = "idle";
-  theme: Theme = "terminal";
-  still = false;
-  meter = new Tokometer();
-  light = new StatusLight();
-  ticking = false;
-  constructor(private readonly timing?: WorkTimer) {}
-  statusText = "";
-  private pageText = "";
-  private displayedRate = 0;
-  private sampledAt = 0;
-  private sampledWindow = 0;
-  private rateQuietAt = -Infinity;
-  statusAt = 0;
-
-  invalidate() {}
-
-  setStatus(note: StatusNote, now = performance.now()) {
-    const text = typeof note === "string" ? note : `${note.page} · ${note.type.toLowerCase()}`;
-    const cleaned = clean(text).replace(/\s+/g, " ").trim();
-    if (!cleaned) return;
-    this.pageText = typeof note === "string" ? "" : clean(note.page);
-    this.statusText = cleaned;
-    this.statusAt = now;
-  }
-
-  clearStatus() {
-    this.statusText = "";
-    this.pageText = "";
-    this.statusAt = 0;
-  }
-
-  // Smooth only the digits. The light uses raw samples and the turn average
-  // comes directly from the meter. Both timer and paint can observe a change.
-  private updateRate(now: number, speed: number) {
-    if (!speed) {
-      if (this.displayedRate) this.rateQuietAt = now;
-      this.displayedRate = 0;
-      return;
-    }
-    if (!this.displayedRate || this.sampledWindow !== this.meter.windowId) {
-      this.sampledWindow = this.meter.windowId;
-      this.displayedRate = speed;
-      this.sampledAt = now;
-    } else if (now - this.sampledAt >= RATE_SAMPLE_MS) {
-      const delta = speed - this.displayedRate;
-      this.displayedRate += Math.sign(delta) * Math.ceil(Math.abs(delta) / 2);
-      this.sampledAt = now;
-    }
-  }
-
-  private fadeRemaining(now: number) {
-    return this.displayedRate || this.still
-      ? 0
-      : Math.max(0, this.rateQuietAt + RATE_FADE_MS - now);
-  }
-
-  nextDelay(now = performance.now()) {
-    const meter = this.meter.read(now);
-    const lightDelay = this.light.nextDelay(this.phase, now, this.still);
-    this.updateRate(now, meter.speed);
-    const fade = this.fadeRemaining(now);
-    const delays = [
-      lightDelay,
-      meter.delay,
-      meter.speed !== this.displayedRate ? this.sampledAt + RATE_SAMPLE_MS - now : undefined,
-      this.ticking ? 100 : undefined,
-      fade ? Math.min(40, fade) : undefined,
-    ];
-    if (this.statusText) {
-      const age = now - this.statusAt;
-      if (age < STATUS_NOTE_TOTAL_MS) {
-        if (this.still) delays.push(STATUS_NOTE_TOTAL_MS - age);
-        else if (age < STATUS_NOTE_PULSE_MS) delays.push(40);
-        else if (age < STATUS_NOTE_PULSE_MS + STATUS_NOTE_HOLD_MS)
-          delays.push(STATUS_NOTE_PULSE_MS + STATUS_NOTE_HOLD_MS - age);
-        else delays.push(40);
-      }
-    }
-    const active = delays.filter((delay): delay is number => delay !== undefined);
-    return active.length ? Math.min(...active) : undefined;
-  }
-
-  renderTop(width: number) {
-    const space = Math.max(0, width - 2);
-    const path = clean(this.location).replace(/\s+/g, " ");
-    const parts = this.details
-      .map((part, index) => {
-        if (index === 0 && part === "opencode-go") return "ocgo";
-        if (index === 0 && part === "opencode") return "oc";
-        return clean(part);
-      })
-      .filter(Boolean);
-    const identity = parts.join("/");
-    const budget = space - (path ? Math.min(8, Math.floor(space / 3)) + 1 : 0);
-    let right = truncateToWidth(identity, Math.max(0, budget), "…");
-    if (visibleWidth(identity) > budget && parts.length === 3) {
-      const [provider, model, level] = parts;
-      if (provider && model && level) {
-        const room = budget - visibleWidth(level) - 2;
-        if (room >= 6) {
-          const prefix = truncateToWidth(
-            provider,
-            Math.min(room - 3, Math.max(Math.floor(room / 2), room - visibleWidth(model))),
-            "…",
-          );
-          right =
-            prefix + "/" + truncateToWidth(model, room - visibleWidth(prefix), "…") + "/" + level;
-        }
-      }
-    }
-    const location = locationLabel(
-      path,
-      Math.max(0, space - visibleWidth(right) - (right ? 1 : 0)),
-    );
-    return [footerRow(width, dim(location), right)];
-  }
-
-  render(width: number, singleRow = false, now = performance.now()) {
-    const space = Math.max(0, width - 2);
-    const { speed, average } = this.meter.read(now);
-    // Background compaction can own the lamp while a generation still emits
-    // output. Only generation samples decide whether the rate is live.
-    const liveRate = speed > 0;
-    this.updateRate(now, speed);
-    const fade = this.fadeRemaining(now);
-    const style = { theme: this.theme, reduced: this.still };
-    const light = this.light.sample(this.phase, speed, now, style).text;
-    const alerts = clean(this.important.join(" · ")).replace(/\s+/g, " ").trim();
-    const fits = (left: string, right: string) =>
-      visibleWidth(left) + visibleWidth(right) + (left && right ? 1 : 0) <= space;
-    const quota = clean(this.quota).replace(/\s+/g, " ").trim();
-    const windows = [quota, quota.replace(/^Used /, "")];
-    if (quota.includes(" · ")) windows.push(bestQuotaWindow(quota));
-    const plan = (left: string) => {
-      const reading = windows.find((q) => q && fits(left, q));
-      return reading ? dim(reading) : "";
-    };
-    const lampRow = (text: string, right = "") =>
-      footerRow(width, space <= 1 ? light : text, right);
-    const age = now - this.statusAt;
-    const note = age < STATUS_NOTE_TOTAL_MS ? this.statusText : "";
-    const paintNote = (text: string) =>
-      paintAccent(text, statusNoteOpacity(age, this.still), this.theme);
-    const shortNote = (budget: number) =>
-      this.pageText && visibleWidth(note) > budget ? this.pageText : note;
-    const share = (left: string) => note && visibleWidth(left + " · " + note) <= space;
-    const withNote = (left: string) => left + dim(" · ") + paintNote(note);
-    if (singleRow && alerts) {
-      const alert = light + " " + alerts;
-      const left = share(alert) ? withNote(alert) : alert;
-      return [lampRow(left, plan(left))];
-    }
-    const counts = this.used && this.size ? dim(this.used + "/" + this.size) : "";
-    const percent = this.usage ? dim(this.usage) : "";
-    const rateText = liveRate ? `${this.displayedRate}t/s` : average ? `~${average}t/s` : "";
-    // Reserve the sign's cell across live/held transitions. The trailing
-    // percentage is the first piece to drop.
-    const opacity = 0.35 + 0.65 * (fade / RATE_FADE_MS) ** 2;
-    const paintSpeed =
-      liveRate || fade === RATE_FADE_MS
-        ? dim
-        : (text: string) => paintRate(text, opacity, this.theme);
-    const slimRate = rateText ? paintSpeed(rateText) : "";
-    // The single row shares its remaining cells with quota. Let footerRow
-    // supply the leading space instead of budgeting it as required content.
-    const rate = singleRow || !rateText ? slimRate : paintSpeed(rateText.padStart(7));
-    const combine = (...parts: string[]) => parts.filter(Boolean).join(dim(" · "));
-    const stats = [
-      combine(rate, counts, percent),
-      combine(slimRate, counts, percent),
-      combine(rate, counts),
-      combine(slimRate, counts),
-      counts,
-      rate,
-      slimRate,
-      percent,
-    ];
-    const tool = this.phase === "tool" ? this.tool : undefined;
-    const name = tool && clean(tool.name).replace(/\s+/g, " ").trim().toLowerCase();
-    let term = name || lightTerm(this.phase);
-    if (this.phase === "waiting" && !fits(light, term)) term = "provider wait";
-    if (name) {
-      const budget = space - visibleWidth(light) - 1;
-      const room = Math.max(Math.min(8, budget), budget - (counts ? visibleWidth(counts) + 1 : 0));
-      term = truncateToWidth(name, Math.max(0, room), "…");
-    }
-    let activity = term
-      ? light +
-        " " +
-        (tool && name
-          ? paintTool(term, tool.name, this.theme)
-          : this.light.paint(term, this.phase, 1, style))
-      : light;
-    const statsBeside = (left: string, notice = "") =>
-      stats
-        .filter(Boolean)
-        .map((value) => [notice, value].filter(Boolean).join("  "))
-        .find((value) => fits(left, value)) ?? notice;
-    const borrow = note && ((alerts && !share(alerts)) || singleRow);
-    let right = statsBeside(activity);
-    // An alert keeps its own row. A borrowed acknowledgement replaces stats;
-    // in a genuinely single row it can keep whatever stats fit beside it.
-    if (borrow) {
-      if (!fits(activity, note)) activity = light;
-      const budget = Math.max(0, space - visibleWidth(activity) - 1);
-      const shown = truncateToWidth(shortNote(budget), budget, "…");
-      right = shown ? paintNote(shown) : "";
-      if (singleRow && shown === note) right = statsBeside(activity, right);
-    }
-    if (singleRow) {
-      const reading = plan(activity + (right ? " " + right + " " : ""));
-      if (reading) right += (right ? "  " : "") + reading;
-    }
-    if (!borrow && tool?.path) {
-      const leaf = tool.path.split("/").at(-1);
-      const path = [tool.path, leaf].find((value) => value && fits(activity + " " + value, right));
-      if (path) activity += " " + dim(path);
-    }
-    if (singleRow) return [lampRow(activity, right)];
-    const middle = lampRow(activity, right);
-
-    const clock = this.ticking ? (this.timing?.turnClock(now) ?? "") : "";
-    const progress = this.progress ? "[" + this.progress + "]" : "";
-    const time = [[clock, progress].filter(Boolean).join(" "), progress, clock].find(
-      (value) => visibleWidth(value) <= space,
-    );
-    const bottom =
-      alerts && share(alerts)
-        ? withNote(alerts)
-        : alerts
-          ? alerts + (!note && progress && fits(alerts, progress) ? " " + dim(progress) : "")
-          : note
-            ? paintNote(shortNote(space))
-            : time
-              ? dim(time)
-              : "";
-    return [middle, footerRow(width, bottom, plan(bottom))];
   }
 }
 
@@ -1151,49 +237,6 @@ class ShellOutput extends Text {
     this.foldable = rows.length > 12;
     if (this.expanded || !this.foldable) return rows;
     return [...rows.slice(0, 5), ...this.hint.render(width), ...rows.slice(-5)];
-  }
-}
-
-class BottomDock implements Component {
-  constructor(
-    private readonly editor: CommandEditor,
-    private readonly status: Footer,
-    private readonly terminal: ProcessTerminal,
-    private readonly sync: () => void,
-  ) {}
-  invalidate() {
-    this.editor.invalidate();
-    this.status.invalidate();
-  }
-  render(width: number) {
-    const rows = Math.max(1, this.terminal.rows);
-    // VStack reserves a transcript row above the dock in panes above two
-    // lines. Budget for it here so stack shrinking never crops the bottom.
-    const height = rows > 2 ? rows - 1 : rows;
-    this.sync();
-    const input = this.editor.render(width);
-    const pickerOpen = this.editor.pickerOpen?.() ?? false;
-    let top = this.status.renderTop(width);
-    const footer = this.status.render(width, height < 3);
-    if (height <= 1) {
-      const menu = this.editor.menuLines(width, 1);
-      return menu.length ? menu.slice(0, 1) : footer.slice(0, 1);
-    }
-    // The input has two border rows. In a short pane, yield optional identity
-    // before a one-line draft would leave a picker with no visible result.
-    const shortDraft = input.length - 2 < height - footer.length;
-    const minimum = pickerOpen && shortDraft ? 4 : 1;
-    if (top.length + footer.length + minimum > height) top = [];
-    const budget = Math.max(1, height - top.length - footer.length);
-    const cursor = input.findIndex((line) => line.includes(CURSOR_MARKER));
-    // Give a short draft enough picker space for an actionable result. A full
-    // draft keeps the compact filter/resize view; Enter cannot select blindly.
-    const pickerBudget = pickerOpen ? (shortDraft && budget >= 4 ? 3 : 1) : 0;
-    const draftBudget = Math.max(0, budget - pickerBudget);
-    const start = Math.max(0, cursor - Math.max(1, draftBudget) + 1);
-    const draft = draftBudget > 0 ? input.slice(start, start + draftBudget) : [];
-    const menu = this.editor.menuLines(width, Math.max(0, budget - draft.length));
-    return [...menu, ...draft, ...top, ...footer];
   }
 }
 
@@ -1285,6 +328,7 @@ class TranscriptScroll extends ScrollView {
   selectedTop?: () => number;
   reveal = false;
   lastWidth = 0;
+  lastRows = 0;
   private disclosure: { key: string; top: number } | undefined;
   summaryTop: number | undefined;
   pinDisclosure(key: string, wasFollowing = this.isFollowingEnd) {
@@ -1306,6 +350,7 @@ class TranscriptScroll extends ScrollView {
     const pinned = this.disclosure?.top === this.scrollTop ? this.disclosure : undefined;
     const resized = viewport !== this.viewportHeight || this.lastWidth !== process.stdout.columns;
     this.lastWidth = process.stdout.columns;
+    this.lastRows = process.stdout.rows;
     super.updateLayout(height, viewport, requestRender);
     if (this.selectedTop && (this.reveal || resized)) {
       this.reveal = false;
@@ -1439,22 +484,7 @@ export function screen(
     git = undefined;
     editor.dismissMenu();
   }
-  const editor = new CommandEditor(
-    ui,
-    { borderColor: dim, selectList },
-    undefined,
-    createCompletionProvider(session.cwd, session.readOnly, [], session.checkoutAvailable),
-  );
-  editor.choices = () => [
-    ...(session.resources?.templates ?? []).map((template) => ({
-      value: `/${template.name}`,
-      label: menuLabel(`/${template.name}  ${template.summary}`),
-    })),
-    ...(session.resources?.skills ?? []).map((skill) => ({
-      value: `/skill:${skill.name}`,
-      label: menuLabel(`/skill:${skill.name}  ${skill.description}`),
-    })),
-  ];
+  const editor = composer(ui, session);
   const intro = new Intro(() => terminal.rows <= 10);
   const transcript = new Container();
   transcript.addChild(intro);
@@ -1477,7 +507,7 @@ export function screen(
     scrollbarTrackStyle: dim,
     scrollbarThumbStyle: accent,
   });
-  const targets: { key: string; index: number; act: () => void }[] = [];
+  const targets: { key: string; index: number; child: Component; act: () => void }[] = [];
   let selection: string | undefined;
   let follow = false;
   function leaveInspection() {
@@ -1487,14 +517,29 @@ export function screen(
     if (follow) resumeFollowing();
     ui.requestRender();
   }
-  function positions() {
-    const width = scroll.getContentWidth(terminal.columns);
-    let top = intro.render(width).length;
+  function positions(columns = terminal.columns, rows = terminal.rows) {
+    const width = scroll.getContentWidth(columns);
+    let top = intro.render(width, rows <= 10).length;
     let index = 0;
     return targets.map((target) => {
       while (index < target.index) top += body.children[index++]?.render(width).length ?? 0;
       return top;
     });
+  }
+  // Input can arrive after a resize but before Pi updates its hit map.
+  function controlsVisible() {
+    return (
+      terminal.columns >= 3 &&
+      transcriptVisible(terminal.rows) &&
+      scroll.lastWidth === terminal.columns &&
+      scroll.lastRows === terminal.rows
+    );
+  }
+  function actionable(index: number, row = 0) {
+    const width = scroll.getContentWidth(terminal.columns);
+    if (!controlsVisible()) return false;
+    const line = targets[index]?.child.render(width)[row];
+    return line !== undefined && stripVTControlCharacters(line).replaceAll("…", "").trim() !== "";
   }
   function selectTarget(index: number) {
     const target = targets[index];
@@ -1505,16 +550,20 @@ export function screen(
     scroll.reveal = true;
     ui.requestRender();
   }
+  const transcriptVisible = (height: number) => height > 2;
   function inspect(action: "start" | "up" | "down" | "enter" | "escape") {
     if (action === "start") {
-      if (!targets.length) return false;
+      // Start from the painted transcript. If a resize has not painted yet,
+      // reserve input so Enter cannot fall through and submit the draft.
+      if (scroll.lastWidth < 3 || !transcriptVisible(scroll.lastRows) || !targets.length)
+        return false;
       if (!selection) {
         follow = scroll.isFollowingEnd;
         const bottom = scroll.scrollTop + scroll.viewportHeight;
         selectTarget(
           Math.max(
             0,
-            positions().findLastIndex((top) => top < bottom),
+            positions(scroll.lastWidth, scroll.lastRows).findLastIndex((top) => top < bottom),
           ),
         );
       }
@@ -1524,6 +573,10 @@ export function screen(
     if (action === "escape") leaveInspection();
     else if (index < 0) return false;
     else if (action === "enter") {
+      if (!actionable(index)) {
+        ui.requestRender();
+        return true;
+      }
       scroll.reveal = true;
       // Scrolling or search can move the pointer out of view. The first
       // Enter then reveals it; never activate an unseen control.
@@ -1581,7 +634,13 @@ export function screen(
       basis: 0,
       grow: 1,
       minSize: 1,
-      visible: (viewport) => viewport.height > 2,
+      visible: (viewport) => {
+        // Hidden children skip updateLayout, including on a round trip
+        // back to exactly the dimensions they were last painted at.
+        if (transcriptVisible(viewport.height)) return true;
+        scroll.lastRows = 0;
+        return false;
+      },
     },
     { component: dockTheme, basis: "auto", shrink: 1, minSize: 1 },
   ]);
@@ -1666,7 +725,8 @@ export function screen(
     type Tool = (typeof tools)[number];
     const isOpen = (row: Tool) => expanded.has(row.key);
     function interactive(child: Component, key: string, act: () => void): Component {
-      targets.push({ key, index: body.children.length, act });
+      let pressed: { rows: number; columns: number } | undefined;
+      targets.push({ key, index: body.children.length, child, act });
       return new MouseRegion(
         {
           invalidate: () => child.invalidate(),
@@ -1686,12 +746,26 @@ export function screen(
             }
             return { handled: true, render: false };
           }
-          if (event.type === "press" && event.button === "left")
+          if (event.type === "press" && event.button === "left") {
+            pressed = { rows: terminal.rows, columns: terminal.columns };
             return { handled: true, render: false };
+          }
           if (event.type === "click" && event.button === "left") {
-            // Pi retains the pressed region until release. /earlier may
-            // have replaced the key or renumbered the call in between.
+            // Pi retains the pressed region across layout changes. Check
+            // the release is still over the same row, not the dock or a
+            // different control after scrolling or a transcript update.
+            if (
+              pressed?.rows !== terminal.rows ||
+              pressed.columns !== terminal.columns ||
+              event.screenY >= scroll.viewportHeight
+            )
+              return { handled: true, render: false };
             const index = targets.findIndex((t) => t.key === key);
+            if (
+              !actionable(index, event.y) ||
+              positions()[index] !== scroll.scrollTop + event.screenY - event.y
+            )
+              return { handled: true, render: false };
             if (selection) selectTarget(index);
             targets[index]?.act();
             return { handled: true, render: true };
@@ -1846,37 +920,27 @@ export function screen(
         // A direct /fold or /more exposes the containing group transiently.
         // Opening the summary itself keeps the list visible between calls.
         const key = "group:" + first.key;
-        if (row.kind === "commands") {
-          // /earlier may prepend to an already disclosed count. Relocate its
-          // explicit open state to the new first call, not to each member.
-          for (const member of row.members) {
-            if (member === first) continue;
-            const formerKey = "group:" + member.key;
-            if (expanded.delete(formerKey)) {
-              expanded.add(key);
-              scroll.remapDisclosure(formerKey, key);
-            }
-            if (selection === formerKey) selection = key;
+        // /earlier may prepend to an already disclosed count. Relocate its
+        // explicit open state to the new first call, not to each member.
+        for (const member of row.members) {
+          if (member === first) continue;
+          const formerKey = "group:" + member.key;
+          if (expanded.delete(formerKey)) {
+            expanded.add(key);
+            scroll.remapDisclosure(formerKey, key);
           }
+          if (selection === formerKey) selection = key;
         }
         const open = expanded.has(key) || row.members.some(isOpen);
-        if (row.kind === "commands" && !open) releaseDisclosure(key);
+        if (!open) releaseDisclosure(key);
         // Closing the last transiently disclosed member collapses its
         // group. Keep Enter on the group rather than exposing the draft.
         if (!open && selection && row.members.some((member) => member.key === selection)) {
           selection = key;
           scroll.reveal = true;
         }
-        const start = row.start;
-        const paths = row.kind === "reads" ? row.paths : undefined;
-        const end = row.kind === "commands" ? row.end : start + row.members.length - 1;
-        // A range would imply the visible exceptions were also counted.
-        const range = `${start}–${end}`;
-        const count = `${row.members.length} commands`;
-        const title = paths
-          ? `Read · ${range}`
-          : (row.members.length === end - start + 1 ? `${range}  ` : "") +
-            `${count} · ${[...new Set(row.members.map((m) => m.name))].join(", ")}`;
+        const summary =
+          row.kind === "reads" ? readSummary(row.paths, row.start, open) : commandSummary(row);
         body.addChild(
           interactive(
             {
@@ -1886,26 +950,19 @@ export function screen(
                 const room = width - pad.length * 2;
                 const paint =
                   hoveredKey === key ? (line: string) => style(4)(toolColor(line)) : toolColor;
-                const lines =
-                  paths && !open
-                    ? readSummary(paths, start, room)
-                    : [
-                        truncateToWidth(
-                          !paths && room < count.length + range.length + 2 ? count : title,
-                          room,
-                          "…",
-                        ),
-                      ];
-                return lines.map((line) => pad + paint(line));
+                return [pad + paint(summary(room))];
               },
             },
             key,
             () => {
-              if (row.kind === "commands") {
-                // Opening dozens of calls should not jump to the end of the list.
-                if (!open) scroll.pinDisclosure(key);
-                preservePosition();
+              // Opening dozens of calls should not jump to the end of the list.
+              if (!open) {
+                scroll.pinDisclosure(key);
+                if (row.kind === "reads")
+                  scroll.summaryTop =
+                    positions()[targets.findIndex((target) => target.key === key)];
               }
+              preservePosition();
               onToggle?.(
                 key,
                 row.members.map((member) => member.key),

@@ -36,7 +36,7 @@ function transcriptPanel(t: TestContext, session: CodingSession) {
   return panel;
 }
 
-test("reopened answers keep shaded code separate from plain prose", async (t) => {
+test("reopened answers keep code separate from prose and respect terminal colors", async (t) => {
   const { open, fake } = await fixture(t);
   fake.setResponses([reply(answer)]);
   const first = await open();
@@ -69,9 +69,12 @@ test("reopened answers keep shaded code separate from plain prose", async (t) =>
         const block = lines.slice(from, to + 1);
         for (const line of block) {
           assert.equal(visibleWidth(line), width);
-          assert.ok(line.includes(colors.paper), JSON.stringify(line));
+          if (theme !== "terminal") assert.ok(line.includes(colors.paper), JSON.stringify(line));
         }
-        assert.ok(!lines[index("Still prose.")]?.includes(colors.paper));
+        if (theme === "terminal") {
+          assert.doesNotMatch(block.join(""), /(?:38|48);[25];/);
+          assert.ok(block.some((line) => line.includes("\x1b[35mconst")));
+        } else assert.ok(!lines[index("Still prose.")]?.includes(colors.paper));
         assert.ok(block.some((line) => line.includes(colors.keyword + "const")));
         assert.equal(
           block.slice(1, -1).map(plain).join("").replaceAll(" ", ""),

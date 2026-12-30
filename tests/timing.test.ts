@@ -7,7 +7,8 @@ import {
   fauxAssistantMessage as reply,
   fauxToolCall as call,
 } from "@earendil-works/pi-ai/providers/faux";
-import { Footer, screen } from "../dist/screen.js";
+import { Footer } from "../dist/footer.js";
+import { screen } from "../dist/screen.js";
 import { rows } from "../dist/transcript.js";
 import { WorkTimer, formatDuration, formatElapsed } from "../dist/timing.js";
 import { fixture, workspace } from "./fixtures.ts";
