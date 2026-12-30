@@ -60,6 +60,7 @@ const rgb = (value: string) => `\x1b[38;2;${value}m`;
 const palettes = {
   dark: {
     paper: "21;19;18",
+    prompt: "43;64;58",
     ink: "232;231;231",
     muted: "173;172;172",
     accent: "255;221;51",
@@ -68,6 +69,7 @@ const palettes = {
   },
   light: {
     paper: "255;241;171",
+    prompt: "223;236;223",
     ink: "8;7;4",
     muted: "75;72;59",
     accent: "181;26;0",
@@ -118,6 +120,19 @@ function blendInk(text: string, ink: string, paper: string, level: number) {
   return rgb(mixed.join(";")) + text + "\x1b[0m";
 }
 
+function lightTerminal(colorFgBg: string | undefined) {
+  const background = colorFgBg?.split(";").at(-1)?.trim() ?? "";
+  return /^(?:0?[79]|1[0-5])$/.test(background);
+}
+
+export function promptBand(name: Theme, colorFgBg = process.env.COLORFGBG) {
+  // Pair ink with the band even when the terminal's own colors are unknown.
+  const light = name === "terminal" ? lightTerminal(colorFgBg) : name === "light";
+  const palette = light ? palettes.light : palettes.dark;
+  const start = `\x1b[48;2;${palette.prompt}m` + rgb(palette.ink);
+  return (line: string) => start + line + "\x1b[0m";
+}
+
 /** Do not solicit OSC replies on the editor's input stream: Pi 1.11 can
  * interpret a delayed partial header as keystrokes. Estimate terminal colors
  * from the same background indices as Pi's COLORFGBG fallback. */
@@ -131,10 +146,8 @@ export function paintRate(
     const { muted, paper } = palettes[name];
     return blendInk(text, muted, paper, opacity);
   }
-  const background = colorFgBg?.split(";").at(-1)?.trim() ?? "";
-  const light = /^(?:0?[79]|1[0-5])$/.test(background);
   // ANSI dim has no fixed RGB value. Approximate the day and night footer palettes.
-  return light
+  return lightTerminal(colorFgBg)
     ? blendInk(text, "96;102;123", "242;243;247", opacity)
     : blendInk(text, "147;154;178", "45;49;64", opacity);
 }

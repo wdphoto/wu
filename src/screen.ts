@@ -38,7 +38,7 @@ import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
 import { createCompletionProvider } from "./completion.js";
 import { commandChoices, commandMatches, commandName, type CommandChoice } from "./commands.js";
-import { paintAccent, paintLine, paintRate, type Theme } from "./theme.js";
+import { paintAccent, paintLine, paintRate, promptBand, type Theme } from "./theme.js";
 import {
   StatusLight,
   lightTerm,
@@ -127,24 +127,75 @@ const theme = {
   listBullet: dim,
 };
 
-function sentPrompt(text: string): Component {
-  // Let Pi wrap the literal draft inside the gutter, including explicit lines.
-  const content = new Text(bold(text), 0, 0);
+// Combining marks can change width next to padding or a gutter. Only split
+// by code point if ordinary grapheme wrapping overflowed the physical row.
+function* reflowOverflow(
+  row: string,
+  width: number,
+  gutter: string,
+  next: string,
+): Generator<string> {
+  // Bisect on code-point boundaries. Measuring every growing prefix is
+  // quadratic for long runs of marks that occupy no additional cells.
+  const points = Array.from(row.slice(gutter.length));
+  function* fit(prefix: string, start: number, end: number): Generator<string> {
+    const part = prefix + points.slice(start, end).join("");
+    if (visibleWidth(part) <= width) {
+      yield part;
+    } else if (end - start <= 1) {
+      yield prefix + "…";
+    } else {
+      const middle = Math.floor((start + end) / 2);
+      yield* fit(prefix, start, middle);
+      yield* fit(next, middle, end);
+    }
+  }
+  yield* fit(row.slice(0, gutter.length), 0, points.length);
+}
+
+export function sentPrompt(text: string, colors: Theme): Component {
+  const paint = promptBand(colors);
+  const content = new Text(text, 2, 1, paint);
+  let inset = 2;
   return {
     invalidate: () => content.invalidate(),
     render(width) {
       if (width < 1) return [];
-      const margin = width >= 6 ? " " : "";
-      const gutter = width >= 4 ? "> " : width >= 2 ? ">" : "";
-      const room = width - 2 * margin.length - gutter.length;
-      const blank = " ".repeat(width);
-      const lines = content
-        .render(room)
-        .map(
-          (line, index) =>
-            margin + (index ? " ".repeat(gutter.length) : bold(gutter)) + line + margin,
-        );
-      return [blank, ...lines, blank];
+      // Leave room for a wide glyph rather than wrapping it into one cell.
+      const padding = width >= 6 ? 2 : 0;
+      if (inset !== padding) {
+        inset = padding;
+        content.setPaddingX(inset);
+      }
+      const lines = content.render(width);
+      // Pi skips blank text, but a turn must survive control stripping.
+      if (!lines.length) {
+        const blank = paint(" ".repeat(width));
+        return [blank, blank, blank];
+      }
+      const output: string[] = [];
+      for (const line of lines) {
+        if (visibleWidth(line) <= width) {
+          output.push(line);
+          continue;
+        }
+        const margin = " ".repeat(inset);
+        const row = stripVTControlCharacters(line).trimEnd();
+        // Pi breaks *before* an oversized first cluster, emitting a spare
+        // empty row. Keep the band padding and any explicit blank lines.
+        const first = graphemes.segment(row.slice(inset)).containing(0)?.segment;
+        if (
+          first &&
+          visibleWidth(first) > width - 2 * inset &&
+          output.length > 1 &&
+          output.at(-1) === paint(" ".repeat(width))
+        )
+          output.pop();
+        for (const part of reflowOverflow(row, width - inset, margin, margin)) {
+          output.push(paint(part + " ".repeat(width - visibleWidth(part))));
+        }
+      }
+      return output;
     },
   };
 }
@@ -515,17 +566,7 @@ export class EditDiff {
             output.push(row);
             return;
           }
-          // Combining marks can change width next to the gutter. Only for
-          // overflowing rows, reflow by code point against the actual prefix.
-          let physical = row.slice(0, gutter.length);
-          for (const point of row.slice(gutter.length)) {
-            if (visibleWidth(physical + point) > width && physical.length > gutter.length) {
-              output.push(physical);
-              physical = next;
-            }
-            physical = visibleWidth(physical + point) > width ? physical + "…" : physical + point;
-          }
-          output.push(physical);
+          for (const part of reflowOverflow(row, width, gutter, next)) output.push(part);
         }
         for (const { segment } of graphemes.segment(line.slice(prefix.length))) {
           const size = visibleWidth(segment);
@@ -1954,7 +1995,7 @@ export function screen(
             0,
           ),
         );
-      } else if (row.kind === "user") body.addChild(sentPrompt(row.text));
+      } else if (row.kind === "user") body.addChild(sentPrompt(row.text, colors));
       else body.addChild(new Text(dim(row.text), 1, 1));
     }
     for (const block of blocks) addBlock(block);

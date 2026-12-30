@@ -4,8 +4,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
-import { paintLine } from "../dist/theme.js";
-import { screen } from "../dist/screen.js";
+import { paintLine, promptBand } from "../dist/theme.js";
+import { clean } from "../dist/transcript.js";
+import { screen, sentPrompt } from "../dist/screen.js";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import {
   fauxAssistantMessage as reply,
@@ -115,7 +116,7 @@ test("theme is opt-in, immediately changes the editor, and survives reopening", 
     await expect("\x1b[48;2;21;19;18m");
     await expect("theme: dark");
     tty.write("run\r");
-    await expect("> ");
+    await expect("\x1b[48;2;43;64;58m");
     await expect("\x1b[38;2;255;221;51m");
     await expect("bash echo hidden-output");
     await expect("Tool done.");
@@ -155,13 +156,63 @@ test("a corrupt theme preference cannot inject terminal text or prevent startup"
   });
 });
 
-test("sent prompts wrap under a literal gutter distinct from assistant quotes", async (t) => {
+test("a sanitized blank prompt still separates turns", () => {
+  const blank = promptBand("dark")(" ".repeat(36));
+  const prompt = sentPrompt(clean("\x1b[31m"), "dark");
+  assert.deepEqual(prompt.render(36), [blank, blank, blank]);
+});
+
+test("prompt bands fit even when a wide glyph cannot fit until resize", () => {
+  const prompt = sentPrompt("青a", "light");
+  for (const width of [6, 5, 2, 1, 0, 6]) {
+    const lines = prompt.render(width);
+    if (width === 0) {
+      assert.deepEqual(lines, []);
+      continue;
+    }
+    for (const line of lines) {
+      assert.equal(visibleWidth(line), width);
+      assert.equal(line, promptBand("light")(stripVTControlCharacters(line)));
+    }
+    const text = lines.map((line) => stripVTControlCharacters(line).trim()).join("");
+    assert.equal(text, width === 1 ? "…a" : "青a");
+  }
+});
+
+test("oversized combining clusters wrap inside the band without dropping trailing text", () => {
+  for (const text of [
+    "\u0301" + "\u093e".repeat(34) + "Z",
+    "क" + "\u093e".repeat(110) + "Z",
+    "\u0301".repeat(5000) + "\u093e".repeat(34) + "Z",
+  ]) {
+    for (const theme of ["terminal", "dark", "light"] as const) {
+      const prompt = sentPrompt(text, theme);
+      for (const width of [36, 42, 80, 120]) {
+        const lines = prompt.render(width);
+        assert.ok(stripVTControlCharacters(lines[1] ?? "").trim());
+        for (const line of lines) {
+          assert.equal(visibleWidth(line), width);
+          assert.equal(line, promptBand(theme)(stripVTControlCharacters(line)));
+        }
+        assert.equal(lines.map((line) => stripVTControlCharacters(line).trim()).join(""), text);
+      }
+    }
+  }
+});
+
+test("terminal prompt bands pair the text and background for the terminal palette", () => {
+  assert.equal(promptBand("light")("abc"), "\x1b[48;2;223;236;223m\x1b[38;2;8;7;4mabc\x1b[0m");
+  assert.equal(promptBand("terminal", "15;0")("abc"), promptBand("dark")("abc"));
+  assert.equal(promptBand("terminal", "0;15")("abc"), promptBand("light")("abc"));
+});
+
+test("sent prompts use a full-width padded band and keep literal text distinct from quotes", async (t) => {
   const { open, fake } = await fixture(t);
   fake.setResponses([reply("> An assistant quote")]);
   const first = await open();
   try {
     await first.send(
-      "Check the footer and show me the narrow layout at 43 columns.\n## Literal prompt",
+      "Check the footer and show me the narrow layout at 43 columns.\n## Literal prompt 青",
     );
   } finally {
     await first.close();
@@ -178,15 +229,23 @@ test("sent prompts wrap under a literal gutter distinct from assistant quotes", 
     Object.defineProperty(panel.ui.terminal, "rows", { value: 100 });
     for (const theme of ["dark", "light", "terminal"] as const) {
       panel.render(view, "", new Set(), new Map(), theme);
-      for (const width of [40, 43, 67, 100, 160]) {
-        const lines = panel.ui
-          .render(width)
-          .map((line) => stripVTControlCharacters(line).trimEnd());
-        const sent = lines.findIndex((line) => line.startsWith(" > Check"));
-        assert.ok(sent >= 0, lines.join("\n"));
-        const end = lines.indexOf("   ## Literal prompt");
+      for (const width of [36, 40, 42, 43, 67, 80, 100, 120, 160]) {
+        const raw = panel.ui.render(width);
+        const lines = raw.map((line) => stripVTControlCharacters(line).trimEnd());
+        const sent = lines.findIndex((line) => line.startsWith("  Check"));
+        assert.ok(sent > 0, lines.join("\n"));
+        const end = lines.indexOf("  ## Literal prompt 青");
         assert.ok(end > sent);
-        assert.ok(lines.slice(sent + 1, end + 1).every((line) => line.startsWith("   ")));
+        assert.ok(lines.slice(sent, end + 1).every((line) => line.startsWith("  ")));
+        assert.equal(lines[sent - 1], "");
+        assert.equal(lines[end + 1], "");
+        const band = raw.slice(sent - 1, end + 2);
+        const paint = promptBand(theme);
+        for (const row of band) {
+          assert.ok(row.includes(paint(stripVTControlCharacters(row))), JSON.stringify(row));
+          assert.equal(visibleWidth(row), width);
+        }
+        assert.ok(!raw[end + 2]?.includes(paint(" ".repeat(width))));
         if (width <= 43) assert.ok(end > sent + 1);
         assert.ok(
           lines.some((line) => line.trim() === "│ An assistant quote"),

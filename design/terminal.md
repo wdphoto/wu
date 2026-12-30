@@ -8,7 +8,7 @@ For example, `wu -p '/review Check the rounding rule'` runs an explicit [review]
 
 ## Transcript
 
-Prompts use a `>` gutter with aligned continuation lines. Assistant quotes use a different rail. Live calls show their number when known and elapsed time since observation began. Wu doesn’t invent earlier timing.
+Sent prompts wrap as literal text in a full-width highlighted band with one highlighted blank row above and below. There is no speaker label or gutter. Assistant quotes keep their rail. Live calls show their number when known and elapsed time since observation began. Wu doesn’t invent earlier timing.
 
 Ctrl+R inspects summaries, groups, calls and page controls. Up and Down move, Enter activates and Esc returns to the untouched draft. Clicks also toggle summaries and tool rows or advance pages.
 
