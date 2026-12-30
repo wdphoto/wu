@@ -1,33 +1,47 @@
-# Wu’s design
+# Wu design
 
-Wu is a personal coding harness for the terminal. One person can work with
-several agents, from the first question about a checkout to a verified change.
-If work stops halfway through, you should be able to tell what ran, what
-failed and what still needs your decision.
+Wu is an experimental coding harness for the terminal.
 
-We build Wu for daily use on its own codebase. A developer trying it for the
-first time should be able to get useful work done in an ordinary terminal,
-without adopting our workspace or workflow.
+## Architecture
 
-## Where we’re headed
+```
++---------------------------+
+| Wu CLI: terminal or print |
++-------------+-------------+
+              |
+              v
++---------------------------+       +-------------------------+
+| Wu session: policy        |<------| Chord: features and     |
+| and access                |       | services                |
++-------------+-------------+       +-------------------------+
+              |
+              v
++---------------------------+
+| Pi Durable: agent loop    |
+| and tasks                 |
++---+-----------+-----------+
+    |           |           |
+    |           v           v
++---------+ +-------+  +----------------------+
+| SQLite  | | Pi AI |  | Selected tools       |
+| session | +---+---+  | coding, web, MCP,    |
++---------+     |      | review               |
+                v      +----------------------+
+          +-----------------+
+          | Model providers |
+          +-----------------+
+```
 
-You should be able to shape Wu by describing how you work. For example,
-you might ask for a specialist that investigates failing tests and reports
-likely causes before anyone edits a file. The goal is for Wu to help you
-design, implement, test and maintain that specialist. Writing the code
-doesn’t give it permission to run.
+- **Wu** owns the interface, session selection, [checkout and access](design/access.md), and provider routing. Start with the [CLI](src/cli.ts), [session](src/session.ts), [terminal](src/tui.ts) and [print](src/print.ts).
+- **Chord** composes trusted features and owns the lifetimes of session services such as Codemode and MCP. Wu validates contributions and decides what is allowed; composition does not grant access. See [feature assembly](src/assembly.ts) and [validation](src/features.ts).
+- **Pi Durable** runs the agent loop and tasks, executes tools, stores session state and provides recovery machinery. Wu decides what may safely resume; see [storage](src/storage.ts) and [recovery](src/recovery.ts). Other Pi libraries supply model APIs, terminal components, the Codemode sandbox and MCP transports.
 
-You should be able to improve one feature without understanding the whole
-application. For example, changing how Wu shows an edit shouldn’t change
-who can edit the file, what gets saved or how interrupted work resumes.
+[Rex](design/README.md#where-rex-fits) will have native support in Wu. I'm biased since it's the multiplex and multiplayer solution I use. Wu should work just fine in any terminal and extensible with any multiplexer.
 
-Every change needs a purpose. Start with the problem, say who benefits and
-choose a way to tell whether the change helped.
+[Code Review](design/review.md) is the current built-in sub-agent. Longer term, Wu should help users build and maintain specialists without automatically granting them permission to run.
 
 ## Alpha readiness
 
-A usable alpha needs everyday coding, deliberate permissions, reliable
-recovery, clear context management and a polished terminal. We must be able
-to develop Wu with Wu. Passing tests alone doesn’t establish readiness.
+A usable alpha needs everyday coding, deliberate permissions, reliable recovery, clear context management and a polished terminal. We must be able to develop Wu with Wu. Passing tests alone doesn’t establish readiness.
 
-[Architecture and feature guides](design/README.md) · [Where Rex fits](design/README.md#where-rex-fits) · [Quickstart](docs/quickstart.md) · [Release history](CHANGELOG.md)
+[Architecture and feature guides](design/README.md) · [Credits](CREDITS.md) · [Release history](CHANGELOG.md)

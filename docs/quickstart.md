@@ -1,8 +1,6 @@
 # Wu quickstart
 
-[Build Wu from source](../README.md#get-started), then open a terminal in a
-project you trust. Wu can read and edit files and run shell commands as you.
-Start with a clean working tree so you can see what changes.
+[Build Wu from source](../README.md#get-started), then open a terminal in a project you trust. Wu can read and edit files and run shell commands as you. Start with a clean working tree so you can see what changes.
 
 ## Commands and shortcuts
 
@@ -38,50 +36,33 @@ Start with a clean working tree so you can see what changes.
 | `/restore N` · `/dismiss [N]` | Restore a withdrawn prompt or dismiss its notice. Omit N to dismiss all. |
 | `/quit` | Exit Wu. |
 
-**Used to Pi?** Ctrl+P recalls a prompt in Wu, not the next model. Use Ctrl+L
-for models. Option is Alt on macOS.
+**Used to Pi?** Ctrl+P recalls a prompt in Wu, not the next model. Use Ctrl+L for models. Option is Alt on macOS.
 
-Review requires supported macOS confinement and the `read` tool. Path
-completion requires coding mode and Apple Command Line Tools at build time.
-If you installed them later, run `npm run build` in the Wu checkout.
+Review requires supported macOS confinement and the `read` tool. Path completion requires coding mode and Apple Command Line Tools at build time. If you installed them later, run `npm run build` in the Wu checkout.
 
 ## Choose a model
 
-Wu uses [Pi](https://github.com/earendil-works/pi) for provider logins. For
-the default model, run `/login openai` **in Pi**, then start `wu`. The default
-is `openai/luna` with low thinking. If you already have a Pi login for another
-provider, start with `wu --model provider/modelId` using its actual ID.
+Wu uses [Pi](https://github.com/earendil-works/pi) for provider logins. For the default model, run `/login openai` **in Pi**, then start `wu`. The default is `openai/luna` with low thinking. If you already have a Pi login for another provider, start with `wu --model provider/modelId` using its actual ID.
 
-To use an OpenAI API key instead, set `OPENAI_API_KEY` in your environment
-and run `WU_AUTH=api-key wu`. Wu won’t silently switch billing methods.
+To use an OpenAI API key instead, set `OPENAI_API_KEY` in your environment and run `WU_AUTH=api-key wu`. Wu won’t silently switch billing methods.
 
-Type in the picker to filter. For example, `openai luna` matches the
-provider and model together.
+Type in the picker to filter. For example, `openai luna` matches the provider and model together.
 
-A switch applies to the next model request, which can be in the same turn.
-`/model cancel` undoes a pending switch. **Changing providers can send the
-existing conversation to the new provider.** If you changed logins in Pi,
-confirm the account before resuming sensitive work.
+A switch applies to the next model request, which can be in the same turn. `/model cancel` undoes a pending switch. **Changing providers can send the existing conversation to the new provider.** If you changed logins in Pi, confirm the account before resuming sensitive work.
 
 ## Try a small change
 
 Start `wu` in a project with a test suite. Give it a specific question first:
 
-> Find where we split royalties. Which test checks that every cent is paid?
-> Don’t edit anything yet.
+> Find where we split royalties. Which test checks that every cent is paid? Don’t edit anything yet.
 
 Then ask for a change you can verify:
 
-> Add a test for splitting $100 among nine people. Show me the failure,
-> fix the rounding bug and run the tests again.
+> Add a test for splitting $100 among nine people. Show me the failure, fix the rounding bug and run the tests again.
 
-Click a tool row to see what ran. To get a second opinion, try
-`/review Check the rounding fix for edge cases`.
+Click a tool row to see what ran. To get a second opinion, try `/review Check the rounding fix for edge cases`.
 
-A request not to edit is just an instruction. For enforced project read
-limits on supported macOS systems, start `wu --read-only`. That disables
-shell commands, edits, review, codemode and MCP. Wu still saves the session
-and can send allowed project text to the model. Use the same flag to resume.
+A request not to edit is just an instruction. For enforced project read limits on supported macOS systems, start `wu --read-only`. That disables shell commands, edits, review, codemode and MCP. Wu still saves the session and can send allowed project text to the model. Use the same flag to resume.
 
 ## Run your own commands
 
@@ -93,41 +74,27 @@ In the idle editor, one `!` shares the result. Two keep it local.
 | `!!git status -sb` | Show the result without attaching it. |
 | `\!important` | Start a normal prompt with a literal `!`. |
 
-For example, run `!git diff --stat`, then ask “Which of these files should
-I review first?” Use `!!` instead if you only want to see the result yourself.
+For example, run `!git diff --stat`, then ask “Which of these files should I review first?” Use `!!` instead if you only want to see the result yourself.
 
-Both forms run `/bin/sh` in the directory where Wu started, with a limited
-environment. Esc stops the command. Output is capped at 16 KiB.
-Unsent attachments disappear when you leave. Print mode doesn’t interpret
-these shortcuts.
+Both forms run `/bin/sh` in the directory where Wu started, with a limited environment. Esc stops the command. Output is capped at 16 KiB. Unsent attachments disappear when you leave. Print mode doesn’t interpret these shortcuts.
 
 ## Resume a session
 
-**Still running in [Rex](../design/README.md#where-rex-fits)?** Reattach to
-the existing pane. You don’t need to start Wu again.
+**Still running in [Rex](../design/README.md#where-rex-fits)?** Reattach to the existing pane. You don’t need to start Wu again.
 
-Use `/quit` to exit Wu. From the same directory, `wu -c` opens the latest
-writable session and `wu -r` lets you choose. Inside Wu, use `/resume` to
-switch or `/new` to start fresh.
+Use `/quit` to exit Wu. From the same directory, `wu -c` opens the latest writable session and `wu -r` lets you choose. Inside Wu, use `/resume` to switch or `/new` to start fresh.
 
-Wu runs the session locally. If the owning process exits, the saved work
-remains, but Wu isn’t running it in the background. After an interruption,
-[check what ran](../design/recovery.md) before using `/continue`.
+Wu runs the session locally. If the owning process exits, the saved work remains, but Wu isn’t running it in the background. After an interruption, [check what ran](../design/recovery.md) before using `/continue`.
 
-- **Credentials or endpoint changed?** Restore the original settings before
-  retrying, or start a new session to use the new settings.
-- **Unfinished nested codemode call?** Wu can’t resume it. Press Esc to
-  discard pending work, then ask for what’s left. Esc won’t undo file changes.
-- **Inspect-only session?** You can read its history but can’t resume or
-  discard work. Start a new session instead.
+- **Credentials or endpoint changed?** Restore the original settings before retrying, or start a new session to use the new settings.
+- **Unfinished nested codemode call?** Wu can’t resume it. Press Esc to discard pending work, then ask for what’s left. Esc won’t undo file changes.
+- **Inspect-only session?** You can read its history but can’t resume or discard work. Start a new session instead.
 
 `/restore N` puts a withdrawn prompt into an empty editor without sending it.
 
 ## Set your defaults
 
-Wu reads `~/.wu/preferences.json` at startup, or `$WU_HOME/preferences.json`
-if you set `WU_HOME`. This example also enables **codemode**, which lets the
-model run JavaScript that calls other tools, as in the README demo.
+Wu reads `~/.wu/preferences.json` at startup, or `$WU_HOME/preferences.json` if you set `WU_HOME`. This example also enables **codemode**, which lets the model run JavaScript that calls other tools, as in the README demo.
 
 ```json
 {
@@ -137,42 +104,22 @@ model run JavaScript that calls other tools, as in the README demo.
 }
 ```
 
-Use an exact model ID in the file. For new sessions, `--model` takes
-priority over `WU_MODEL`, then `defaultModel`. Changing defaults won’t
-change a saved session’s model. The `+` adds a tool to the defaults. Plain
-tool names replace the list. Don’t mix the two forms.
+Use an exact model ID in the file. For new sessions, `--model` takes priority over `WU_MODEL`, then `defaultModel`. Changing defaults won’t change a saved session’s model. The `+` adds a tool to the defaults. Plain tool names replace the list. Don’t mix the two forms.
 
-If you’ve configured an `ollama-cloud` API key in Pi, web searches and page
-URLs go to Ollama Cloud when called. To disable those tools while keeping
-codemode, use `"defaultTools": ["+codemode", "-web_search", "-web_fetch"]`.
+If you’ve configured an `ollama-cloud` API key in Pi, web searches and page URLs go to Ollama Cloud when called. To disable those tools while keeping codemode, use `"defaultTools": ["+codemode", "-web_search", "-web_fetch"]`.
 
-Put project guidance in `AGENTS.md`. Run `/reload` to pick up changes and
-`/instructions` to check what loaded. See [project instructions](../design/instructions.md)
-and [skills and templates](../design/resources.md) for locations and examples.
-The [design guide](../design/README.md) covers permissions, recovery and integrations.
+Put project guidance in `AGENTS.md`. Run `/reload` to pick up changes and `/instructions` to check what loaded. See [project instructions](../design/instructions.md) and [skills and templates](../design/resources.md) for locations and examples. The [design guide](../design/README.md) covers permissions, recovery and integrations.
 
 ## Coming from Pi
 
-Wu keeps familiar Pi terminal controls. Underneath, it uses the same
-Durable library as Roam to run and save work. That matters after an
-interruption: `/resume` opens a saved session, and `/continue` picks up
-unfinished work when it’s safe to do so.
+Wu keeps familiar Pi terminal controls. Underneath, it uses the same Durable library as Roam to run and save work. That matters after an interruption: `/resume` opens a saved session, and `/continue` picks up unfinished work when it’s safe to do so.
 
-- **Familiar keys:** Ctrl+L, Shift+Tab, Ctrl+T, Ctrl+O, Ctrl+G and Ctrl+X
-  serve the same everyday tasks. Enter, Alt+Enter, Alt+Up and Esc also work
-  the same way during a normal turn.
-- **Different controls:** In Pi’s session picker, Ctrl+R renames a session
-  and Ctrl+N filters named sessions. In Wu’s editor, Ctrl+R inspects results
-  and Ctrl+N moves forward through prompt history.
-- **After an abort:** Pi returns queued text to the editor. In Wu, use
-  `/restore N` to bring a withdrawn prompt back without sending it.
-- **Different setup:** Manage provider logins in Pi. Wu uses its own
-  `preferences.json` and `mcp.json`. Run `wu mcp --help` for server setup.
-  Only add servers you trust: they can run commands as you.
+- **Familiar keys:** Ctrl+L, Shift+Tab, Ctrl+T, Ctrl+O, Ctrl+G and Ctrl+X serve the same everyday tasks. Enter, Alt+Enter, Alt+Up and Esc also work the same way during a normal turn.
+- **Different controls:** In Pi’s session picker, Ctrl+R renames a session and Ctrl+N filters named sessions. In Wu’s editor, Ctrl+R inspects results and Ctrl+N moves forward through prompt history.
+- **After an abort:** Pi returns queued text to the editor. In Wu, use `/restore N` to bring a withdrawn prompt back without sending it.
+- **Different setup:** Manage provider logins in Pi. Wu uses its own `preferences.json` and `mcp.json`. Run `wu mcp --help` for server setup. Only add servers you trust: they can run commands as you.
 
-Here’s where to type each built-in command in Wu and the stock
-[Pi CLI 1.12.0](https://github.com/earendil-works/pi/blob/145f6b3a1f9239e82e587ad60a17290227ae1b55/packages/coding-agent/docs/slash-commands.md).
-The table compares command names, not what each harness can do.
+Here’s where to type each built-in command in Wu and the stock [Pi CLI 1.12.0](https://github.com/earendil-works/pi/blob/145f6b3a1f9239e82e587ad60a17290227ae1b55/packages/coding-agent/docs/slash-commands.md). The table compares command names, not what each harness can do.
 
 | Where | Commands |
 | --- | --- |

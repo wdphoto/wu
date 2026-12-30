@@ -4,14 +4,13 @@ Wu is an experimental coding harness for the terminal that is built on [Pi](http
 
 **Wu may be for the children but please use under adult supervision.**
 
-[Changelog](CHANGELOG.md)
+[Changelog](CHANGELOG.md) · [Credits](CREDITS.md)
 
 ![In a scripted C.R.E.A.M. demo, Wu uses codemode to compare two royalty ledgers and finds $36 still owed: $12 to GZA and $24 to Ghostface.](docs/images/wu-dark.png)
 
 ## Get started
 
-You’ll need Node.js 24+, npm, Bash and a [model login](docs/quickstart.md#choose-a-model).
-Wu is developed on macOS. Linux is untested. Native Windows isn’t supported.
+You’ll need Node.js 24+, npm, Bash and a [model login](docs/quickstart.md#choose-a-model). Wu is developed on macOS. Linux is untested. Native Windows isn’t supported because nobody has time for that shit.
 
 ```sh
 git clone https://github.com/wdphoto/wu.git
@@ -25,8 +24,7 @@ wu -v
 
 `npm ci` builds Wu. Keep `~/.local/bin` on your `PATH` for new terminals.
 
-Run Wu from a **trusted project**. It can edit files and run commands with
-your account’s permissions.
+Run Wu from a **trusted project**. It can edit files and run commands with your account’s permissions.
 
 ```sh
 wu                               # Start a session
@@ -39,5 +37,4 @@ Type `/help` in Wu for commands or `/hotkeys` for shortcuts.
 
 ## Development
 
-Run `npm run check` and `npm test`. Use `npm run pi:drift` to compare the
-[pinned dependencies](package.json) with published Pi releases and upstream changes.
+Run `npm run check` and `npm test`. Use `npm run pi:drift` to compare the [pinned dependencies](package.json) with published Pi releases and upstream changes.

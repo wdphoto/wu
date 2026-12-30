@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { Harness } from "@earendil-works/pi-durable";
@@ -683,6 +685,19 @@ test("an Azure file-scheme candidate does not replace the saved pin", async (t) 
   } finally {
     await session.close();
   }
+});
+
+test("Bedrock credential checks and dispatch share the same Smithy profile cache", () => {
+  // Each copy caches its own first read. A later SDK read must not see a
+  // different credentials file than the one Wu checked in route.ts.
+  const pi = createRequire(import.meta.resolve("@earendil-works/pi-ai/models"));
+  const bedrock = createRequire(pi.resolve("@aws-sdk/client-bedrock-runtime"));
+  const providers = createRequire(bedrock.resolve("@aws-sdk/credential-provider-node"));
+  const ini = createRequire(providers.resolve("@aws-sdk/credential-provider-ini"));
+  assert.equal(
+    ini.resolve("@smithy/core/config"),
+    fileURLToPath(import.meta.resolve("@smithy/core/config")),
+  );
 });
 
 test("Bedrock override resolves the ambient profile's nested service endpoint", async (t) => {

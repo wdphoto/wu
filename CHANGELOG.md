@@ -2,9 +2,7 @@
 
 All notable changes to Wu are documented here.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Study-only releases are marked separately and do not change Wu’s behavior.
-Versions 0.0.41 through 0.0.47 were development snapshots, not published releases.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Study-only releases are marked separately and do not change Wu’s behavior. Versions 0.0.41 through 0.0.47 were development snapshots, not published releases.
 
 ## [Unreleased]
 
@@ -12,6 +10,7 @@ Versions 0.0.50 through 0.0.53 are development builds, not published releases.
 
 ### Changed
 
+- Coding and Review now format their own saved tool results. Reopening a session can show those summaries even when the tool is unavailable, without granting permission to run it.
 - The Rex review pane keeps recent activity above an expandable call history and flags failures and truncation even when folded.
 - Code Review now uses shared sub-agent setup. `/review` and the model’s `review` tool keep their existing permissions and saved results.
 - Wu now assembles Prompt, Context, Review, Coding and Web together at session open and checks for conflicting names before installing their tools.
@@ -20,7 +19,8 @@ Versions 0.0.50 through 0.0.53 are development builds, not published releases.
 ### Fixed
 
 - Long edit diffs now count continuation markers toward the 6,000-unit page limit without changing saved results.
-- Paged reads keep their source line numbers. Unrecognized command exit messages remain visible instead of showing an inferred success.
+- Paged reads keep their source line numbers without numbering diagnostics. If the original call is outside the loaded history, Wu shows the text without guessing line numbers. Loading the call with `/earlier` restores numbering and keeps the selected page.
+- Unrecognized command exit messages remain visible instead of showing an inferred success.
 - Inspect-only sessions no longer create a Codemode sandbox. Overlapping close requests now share one shutdown, even when a cancellation listener calls `close()` again.
 - If opening a new session fails, Wu holds the writer lock through cleanup so it cannot remove another writer’s files.
 - Wu rechecks the selected database, access mode and checkout after feature setup and recovery checks. A replacement database can no longer inherit the original selection’s permissions during those steps.
