@@ -30,7 +30,6 @@ Run Wu from a **trusted project**. It can edit files and run commands with your 
 wu                               # Start a session
 wu -c                            # Continue the latest session here
 wu -r                            # Choose a saved session
-wu -p "How do I run the tests?"  # Print one answer and exit
 ```
 
 Type `/help` in Wu for commands or `/hotkeys` for shortcuts.
