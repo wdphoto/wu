@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Stu
 
 ## [Unreleased]
 
-Versions 0.0.50 through 0.0.55 are development builds, not published releases.
+Versions 0.0.50 through 0.0.56 are development builds, not published releases.
 
 ### Changed
 
