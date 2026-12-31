@@ -6,7 +6,7 @@ Ask for a fresh, read-only opinion without handing over the parent conversation.
 
 `/review SCOPE` runs in an idle coding session. It accepts no prompts or manual compaction while active. The model can also call `review` during a turn and wait for the result. Both require `read`, confined project access and no unresolved interruption. Nested tools can’t start reviews.
 
-Review contributes the `code-review` type to [Sub-agents](README.md#sub-agents). It retains the command, model tool, private reader, `wu.review` task and saved-result format. The type is available only with the private reader; the task stays installed to settle interrupted requests even without it. Wu reserves the command before loading templates and checks access and idle state at admission. Reading a saved result doesn’t depend on permission to start a new review or on a viewer.
+Review contributes the `code-review` type to [Sub-agents](README.md#sub-agents). It retains the command, model tool, private reader, `wu.review` task and saved-result format. The type is available only with the private reader; the task stays installed to settle interrupted requests even without it. Wu reserves the command before loading templates and checks access and idle state at admission. Reading a saved result doesn’t depend on permission to start a new review.
 
 ## What the reviewer sees
 
@@ -35,12 +35,18 @@ A review can use **up to 50 tool rounds**. This limits rounds, not individual ca
 
 Only a complete, valid report without findings earns “No issues found.” Across views, a freeform answer is unstructured text without verified coverage, even if the review finished. An explicit print review exits nonzero for failure, truncation or an incomplete report. An untruncated freeform answer warns on stderr but doesn’t itself cause a nonzero exit. A zero exit doesn’t prove coverage. A failed review tool alone doesn’t fail the parent turn.
 
-Esc stops live work or discards paused work. On continuation, deliver a committed report or committed freeform final text, which remains unstructured, even if the session now reopens without `read`. Recovery never re-offers `review`, starts a reviewer or opens a viewer. Otherwise report “Review interrupted,” even for reviews still waiting in a committed batch. The parent may make new calls in a later round; without `read`, those new calls remain unavailable.
+Esc stops live work or discards paused work. On continuation, deliver a committed report or committed freeform final text, which remains unstructured, even if the session now reopens without `read`. Recovery never re-offers `review` or starts a reviewer on behalf of the interrupted request. Otherwise report “Review interrupted,” even for reviews still waiting in a committed batch. The parent may make new calls in a later round; without `read`, those new calls remain unavailable.
 
-**Example:** `/review Check rounding in the ledger and its tests` gives the child that assignment, not the parent’s account of the fix. Inspect the [review timeline](review-viewer.md) to see what it actually read.
+## In the transcript
+
+One foldable row shows progress and the latest recorded action. When the review settles, the collapsed row shows the outcome and a one-line excerpt of the committed report or freeform result, when available. Failed and truncated call counts stay visible even when those calls are no longer recent.
+
+Use Ctrl+R and Enter, click the row, or use `/fold N` to inspect the scope, the last eight recorded calls with states and relative times, and the full result pages. The row stays after resume. It uses the owned Durable task and child entries; it doesn’t show raw child output, share the child transcript with the parent model, or open a separate viewer.
+
+**Example:** `/review Check rounding in the ledger and its tests` gives the child that assignment, not the parent’s account of the fix. Expand the review row to see what it read.
 
 ---
 
-**Source:** [review](../src/review.ts) · [review-report](../src/review-report.ts) · [review-diff](../src/review-diff.ts)
+**Source:** [review](../src/review.ts) · [review-report](../src/review-report.ts) · [review-diff](../src/review-diff.ts) · [timeline](../src/review-timeline.ts) · [transcript row](../src/review-row.ts)
 
 **Tests:** [review-agent](../tests/review-agent.test.ts) · [review-diff](../tests/review-diff.test.ts) · [review-surface](../tests/review-surface.test.ts) · [native-recovery](../tests/native-recovery.test.ts)

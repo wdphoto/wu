@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from "node:util";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
   ROOT_CONVERSATION_ID,
@@ -8,21 +10,56 @@ import {
   type TaskId,
   type EntryId,
 } from "@earendil-works/pi-durable";
-import { reviewTaskName, storedReviewLabel } from "./review.js";
+import { reviewTaskName } from "./review.js";
 import { reportLabel, reviewReport } from "./review-report.js";
-import { limitedReviewCall } from "./review-call-result.js";
-import { boundedNotice } from "./rex-watch.js";
+function pathLabel(path: string) {
+  const text = stripVTControlCharacters(path)
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: keep control characters off the terminal.
+    .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > 96 ? text.slice(0, 95).replace(/[\ud800-\udbff]$/, "") + "…" : text;
+}
 
-// A partial response can contain a tool call that Durable never dispatched.
-export function isReviewToolTurn(stopReason: unknown) {
-  return stopReason === "toolUse";
+function limitedReviewCall(result: ToolResultMessage, codes: readonly (string | undefined)[]) {
+  const { details } = result;
+  if (
+    (details &&
+      typeof details === "object" &&
+      "truncated" in details &&
+      details.truncated === true) ||
+    codes.some((code) => code === "truncated" || code === "review_skill_truncated")
+  )
+    return true;
+  // Only a diff inventory carries its partial flag in the returned JSON.
+  const first = result.content[0];
+  if (
+    result.toolName !== "diff" ||
+    result.isError ||
+    first?.type !== "text" ||
+    !first.text.startsWith("{")
+  )
+    return false;
+  try {
+    const inventory: unknown = JSON.parse(first.text);
+    return (
+      inventory !== null &&
+      typeof inventory === "object" &&
+      "files" in inventory &&
+      Array.isArray(inventory.files) &&
+      "truncated" in inventory &&
+      inventory.truncated === true
+    );
+  } catch {
+    return false;
+  }
 }
 
 // Never project arbitrary arguments, thinking or tool output into the parent.
-export function reviewAction(name: string, args: unknown) {
+function reviewAction(name: string, args: unknown) {
   const path =
     args && typeof args === "object" && "path" in args && typeof args.path === "string"
-      ? boundedNotice(args.path, 96)
+      ? pathLabel(args.path)
       : "";
   switch (name) {
     case "read":
@@ -50,7 +87,6 @@ type Event = {
 };
 export type ReviewTimeline = {
   taskId: TaskId;
-  label?: string;
   terminal: boolean;
   events: Event[];
   count: number;
@@ -103,7 +139,6 @@ export function reviewTimelines(storage: Storage) {
         if (keys.delete(key))
           known.set(key, {
             taskId: task.id,
-            label: storedReviewLabel(task.input),
             events: [],
             count: 0,
             failed: 0,
@@ -156,7 +191,8 @@ export function reviewTimelines(storage: Storage) {
           if (!Number.isFinite(msg.timestamp)) continue;
           next.start ??= msg.timestamp;
           next.end = msg.timestamp;
-          if (msg.role === "assistant" && isReviewToolTurn(msg.stopReason))
+          // A stopped partial can name tools Durable never dispatched.
+          if (msg.role === "assistant" && msg.stopReason === "toolUse")
             for (const part of msg.content) {
               if (part.type !== "toolCall") continue;
               next.count++;

@@ -25,7 +25,7 @@ Ctrl+R inspects summaries, groups, calls and page controls. Up and Down move, En
 
 ### Saved results
 
-[Review](review.md#results-and-interruptions) can show a committed answer without permission to run the reviewer again. The [Rex viewer](review-viewer.md) shows the same task. Its activity layout is separate from the main transcript.
+A [review row](review.md#in-the-transcript) can show a committed answer without permission to run the reviewer again.
 
 Coding and Review contribute [result views](../src/result-view.ts) through Chord. Wu checks each view against the tool’s owner, not the current session’s grants. Reopening without a tool still shows its saved result. Unrecognized results fall back to sanitized text. Failed or interrupted calls bypass success formatters. The terminal keeps diagnostics and truncation visible.
 

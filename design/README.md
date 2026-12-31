@@ -25,7 +25,7 @@ flowchart TD
 | Pi Durable | Run the agent loop, schedule tasks, execute tools including nested calls, store outcomes and provide recovery machinery. |
 | Pi libraries | Supply model and provider APIs, terminal components, the JavaScript sandbox, MCP transports and OAuth primitives. |
 | Chord today | Compose trusted features, own the Codemode sandbox and MCP manager, and supply cancellation contexts, data validation, output limits and storage interfaces. |
-| Rex today (optional) | Host terminal blocks, let you reconnect and show a [read-only review viewer](review-viewer.md) beside the lead. |
+| Rex today (optional) | Host terminal blocks and let you reconnect to them. |
 
 Use the pinned packages’ public APIs. One Durable harness runs the work; Wu doesn’t need a second loop, queue or session journal. The writer lock protects a session database, not every file in the checkout. Two separate sessions can still edit the same file.
 
@@ -100,7 +100,7 @@ Detecting Rex grants no permission to read or control neighboring blocks. New Re
 
 The database keeps committed work. The scheduler runs only while its owner is running. After that process exits, another Wu invocation can reopen the session. It can’t assume an external command stopped or finished successfully.
 
-For example, closing a review viewer leaves the review running. Losing the owning Wu process instead invokes the [interruption rules](review.md#results-and-interruptions) when you return. A view is not a second agent.
+Collapsing a review row leaves the review running. If the owning Wu process exits, the [interruption rules](review.md#results-and-interruptions) apply when you return.
 
 Local ownership doesn’t mean offline operation. Providers can receive context, [web tools](web.md) send queries and URLs to Ollama, and configured [MCP servers](mcp.md) can run programs or contact remote services.
 
@@ -115,13 +115,13 @@ Local ownership doesn’t mean offline operation. Providers can receive context,
 | Which provider receives a request? | [Models and thinking](models.md) · [Credentials and routes](credentials.md) |
 | What can tools do? | [Coding and Codemode](tools.md) · [Web](web.md) |
 | When does an MCP server run? | [Connections](mcp-setup.md) · [Tool exposure and results](mcp.md) |
-| What can a reviewer see? | [Review](review.md) · [Timeline and Rex viewer](review-viewer.md) |
+| What can a reviewer see? | [Review](review.md) · [Review row](review.md#in-the-transcript) |
 | What do the numbers mean? | [Terminal and print](terminal.md) · [Usage and quota](usage.md) |
 
 Each guide owns its promises and links to the implementation and tests. When a promise or responsibility changes, update the owning guide and relevant tests in the same change. Keep the map and links here current when ownership moves. Label known gaps without weakening the promise. See [Development](../README.md#development) for the project checks.
 
 ---
 
-**Source:** [cli](../src/cli.ts) · [session](../src/session.ts) · [storage](../src/storage.ts) · [Chord host](../src/assembly.ts) · [feature validation](../src/features.ts) · [Rex viewer launch](../src/rex-watch.ts)
+**Source:** [cli](../src/cli.ts) · [session](../src/session.ts) · [storage](../src/storage.ts) · [Chord host](../src/assembly.ts) · [feature validation](../src/features.ts)
 
-**Tests:** [sub-agents](../tests/sub-agents.test.ts) · [features](../tests/features.test.ts) · [session](../tests/session.test.ts) · [print](../tests/print.test.ts) · [storage](../tests/storage.test.ts) · [review-watch](../tests/review-watch.test.ts)
+**Tests:** [sub-agents](../tests/sub-agents.test.ts) · [features](../tests/features.test.ts) · [session](../tests/session.test.ts) · [print](../tests/print.test.ts) · [storage](../tests/storage.test.ts) · [review-surface](../tests/review-surface.test.ts)

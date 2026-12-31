@@ -15,7 +15,7 @@ import { CommandEditor } from "../dist/composer.js";
 import { interactive } from "../dist/tui.js";
 import { fauxSession } from "./fixtures.ts";
 
-const { fake, open, file } = fauxSession(
+const { fake, open } = fauxSession(
   process.cwd(),
   undefined,
   undefined,
@@ -67,11 +67,6 @@ if (process.env.REVIEW_TEST) {
       return reply("Discarded review finding.");
     },
   ]);
-}
-if (process.env.REVIEW_WATCH_FAIL_TEST === "error") {
-  fake.setResponses([reply("", { stopReason: "error", errorMessage: "injected failure" })]);
-} else if (process.env.REVIEW_WATCH_FAIL_TEST) {
-  fake.setResponses([reply("Count can be negative.")]);
 }
 if (process.env.REVIEW_USAGE_TEST) {
   fake.setResponses([
@@ -258,27 +253,6 @@ const session = await open(
       }
     : undefined,
   false,
-  process.env.REVIEW_TIMELINE_TEST
-    ? {
-        watchReview: (id: number, reopen?: boolean) => {
-          process.stderr.write(`[${reopen ? "reopened" : "opened"} ${id}]`);
-          return undefined;
-        },
-      }
-    : process.env.REVIEW_WATCH_FAIL_TEST
-      ? {
-          watchReview: async (taskId: number) => {
-            const { launchReviewWatch } = await import("../dist/rex-watch.js");
-            const result = await launchReviewWatch({
-              file,
-              taskId,
-              cwd: process.cwd(),
-              ...(process.env.FAKE_REX ? { rexCommand: process.env.FAKE_REX } : {}),
-            });
-            return result.kind === "failed" ? result.warning : undefined;
-          },
-        }
-      : undefined,
 );
 if (shutdownBoundary) {
   const finished = Promise.withResolvers<void>();
@@ -588,7 +562,7 @@ try {
     process.env.THINK_QUEUE_TEST === "model"
       ? () => ({ route: "faux", configured: true })
       : undefined,
-    { ...options, inlineReview: process.env.WU_INLINE_REVIEW === "1" },
+    options,
   );
   if (process.env.RELOAD_CASE) process.stderr.write(`[exit ${outcome}]`);
   else assert.equal(outcome, "quit");

@@ -24,9 +24,6 @@ import { clean } from "./transcript.js";
 import { interactive, type Exit } from "./tui.js";
 import { loadPreferences, preparePreferences } from "./preferences.js";
 import { runMcpCommand } from "./mcp-cli.js";
-import { launchReviewWatch, reviewSeat } from "./rex-watch.js";
-import { watchReview } from "./review-watch.js";
-import { WatchTerminalWriter } from "./watch-output.js";
 
 const help = `wu ${manifest.version} — a local Durable coding agent
 
@@ -49,52 +46,6 @@ async function main(
   const rawArgs = process.argv.slice(2);
   if (rawArgs[0] === "mcp") {
     process.exitCode = await runMcpCommand(rawArgs.slice(1), { signal });
-    return;
-  }
-  if (rawArgs[0] === "__review-watch") {
-    const { values: watchValues } = parseArgs({
-      args: rawArgs.slice(1),
-      options: {
-        session: { type: "string" },
-        task: { type: "string" },
-        "owner-pid": { type: "string" },
-        interactive: { type: "boolean" },
-      },
-    });
-    if (!watchValues.session || !watchValues.task || !/^\d+$/.test(watchValues.task))
-      throw Error("Use __review-watch --session FILE --task TASK --owner-pid PID.");
-    const taskId = Number(watchValues.task);
-    if (!Number.isSafeInteger(taskId) || taskId <= 0) throw Error("Invalid review task ID.");
-    let ownerPid: number | undefined;
-    if (watchValues["owner-pid"] !== undefined) {
-      if (!/^\d+$/.test(watchValues["owner-pid"])) throw Error("Invalid owner process ID.");
-      ownerPid = Number(watchValues["owner-pid"]);
-      if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0)
-        throw Error("Invalid owner process ID.");
-    }
-    if (watchValues.interactive && stdin.isTTY && stdout.isTTY) {
-      const { reviewViewer } = await import("./review-viewer.js");
-      return reviewViewer({ file: watchValues.session, taskId, ownerPid, signal });
-    }
-    const writer = new WatchTerminalWriter(
-      stdout,
-      Boolean(stdout.isTTY),
-      () => stdout.rows ?? 24,
-      () => stdout.columns ?? 80,
-    );
-    try {
-      const end = await watchReview({
-        file: watchValues.session,
-        taskId,
-        ...(ownerPid === undefined ? {} : { ownerPid }),
-        signal,
-        onFrameView: (frame) => writer.push(frame),
-      });
-      if (end.kind === "aborted") await writer.dispose();
-      else await writer.drain();
-    } finally {
-      await writer.dispose();
-    }
     return;
   }
   const { values } = parseArgs({
@@ -257,26 +208,7 @@ async function main(
     pendingStartupOverride = undefined;
     if (model && !models.getModel(model.provider, model.modelId))
       throw Error("Unknown model: " + modelRefText(model));
-    // Temporary comparison switch; both views read the same owned review task.
-    const inlineReview = process.env.WU_INLINE_REVIEW === "1";
-    const inRex =
-      !values.print && !readOnly && Boolean(process.env.REX_BLOCK && process.env.REX_SERVER);
     const openOptions: OpenSessionOptions = {
-      ...(inRex ? { reviewSeat } : {}),
-      ...(inRex && !inlineReview
-        ? {
-            watchReview: async (taskId: number, reopen = false, label?: string) => {
-              const launched = await launchReviewWatch({
-                file: targetFile,
-                taskId,
-                cwd,
-                reopen,
-                label,
-              });
-              return launched.kind === "failed" ? launched.warning : undefined;
-            },
-          }
-        : {}),
       ollamaWeb: { key: providers.ollamaWebKey },
       scope: preparedPreferences.scope,
       defaultTools: preparedPreferences.defaultTools,
@@ -329,7 +261,6 @@ async function main(
     }
     const next = await interactive(session, (ref) => providers.authInfo(ref), {
       reloaded,
-      inlineReview,
       refreshRadius,
       matchesPlanLogins: providers.matchesPlanLogins,
       signal,

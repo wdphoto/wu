@@ -10,14 +10,13 @@ Versions 0.0.50 through 0.0.54 are development builds, not published releases.
 
 ### Changed
 
-- The `WU_INLINE_REVIEW=1` development preview keeps live review activity and a short outcome in the transcript without opening a Rex split. The existing presentation remains the default for comparison.
+- Reviews now stay in the transcript. The row shows the latest recorded action and the outcome; expand it for recent calls and the full report. The separate Rex review viewer and temporary preview switch are removed.
 - Consecutive successful reads now collapse to a single numbered summary. Expand it for filenames, then open individual results. The draft has a two-cell inset inside its frame when space permits.
 - Assistant code blocks now have language labels and syntax highlighting. The default theme uses terminal colors for code and the output rate. Dark and light themes add code shading and a rate fade. Thinking shows a folded line count while replies stream, not just after they finish.
 - Sent prompts now appear in a full-width highlighted band instead of a `>` gutter. The default theme reverses the terminal’s own colors for the band. Prompt text stays literal, including Markdown.
 - The [design overview](DESIGN.md) now maps how Wu, Chord and Pi Durable work together. The [quickstart](docs/quickstart.md) groups commands and shortcuts, and the [credits](CREDITS.md) explain what Wu uses from Pi.
 - The AWS SDK dependency update keeps Wu’s Bedrock credential checks and the SDK’s profile reader on the same cache. A new regression test catches dependency changes that would split those reads across two caches.
 - Coding and Review now format their own saved tool results. Reopening a session can show those summaries even when the tool is unavailable, without granting permission to run it.
-- The Rex review pane keeps recent activity above an expandable call history and flags failures and truncation even when folded.
 - Code Review now uses shared sub-agent setup. `/review` and the model’s `review` tool keep their existing permissions and saved results.
 - Wu now assembles Prompt, Context, Review, Coding and Web together at session open and checks for conflicting names before installing their tools.
 - Chord now manages the MCP manager and Codemode sandbox for each eligible session. After Durable stops, Wu detaches MCP tool updates and waits for the manager and sandbox to close before releasing the session writer lock.

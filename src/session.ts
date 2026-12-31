@@ -95,14 +95,12 @@ import {
   staticCredentialIdentity,
 } from "./route.js";
 import { providerBearerToken } from "./pi-auth.js";
-import { boundedNotice } from "./rex-watch.js";
 import {
   CommandReviewDoc,
   lostReview,
   reconcileCommandReview,
   ReviewEntry,
   reviewName,
-  reviewLabels,
   reviewerReader,
 } from "./review.js";
 
@@ -759,13 +757,6 @@ export interface OpenSessionOptions {
   expectedFile?: { dev: number; ino: number };
   /** Wu-owned home for AGENTS.md, skills and prompt templates; tests isolate it. */
   wuHome?: string;
-  /** Interactive Rex watcher launcher; absent in print, read-only and non-Rex runs. */
-  reviewSeat?: () => Promise<string>;
-  watchReview?: (
-    taskId: TaskId,
-    reopen?: boolean,
-    label?: string,
-  ) => Promise<string | undefined> | string | undefined;
   /** Official Ollama Cloud web route; not used in confined sessions. */
   ollamaWeb?: OllamaWebOptions;
   /** Wu-owned MCP configuration path; tests pass an isolated path. */
@@ -955,41 +946,7 @@ async function openSessionAttempt(
     !readOnly && !projectState.inspectOnly && ollama ? { ...ollama, checkoutProblem } : undefined,
     selectedTools,
   );
-  const noticeListeners = new Set<(text: string) => void>();
-  function notifyNotice(text: string) {
-    const message = boundedNotice(text);
-    if (!message) return;
-    for (const listener of noticeListeners) {
-      try {
-        listener(message);
-      } catch {
-        // A rendering listener must never fail review work.
-      }
-    }
-  }
-  function startReviewWatch(taskId: TaskId, reopen = false, label?: string) {
-    if (readOnly || projectState.inspectOnly || !options.watchReview) return;
-    let launched: Promise<string | undefined> | string | undefined;
-    try {
-      launched = options.watchReview(taskId, reopen, label);
-    } catch (error) {
-      notifyNotice(
-        `review-watch block could not open: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return;
-    }
-    void Promise.resolve(launched).then(
-      (warning) => {
-        if (warning) notifyNotice(warning);
-      },
-      (error) =>
-        notifyNotice(
-          `review-watch block could not open: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-    );
-  }
   let recoveredReviewRound: TaskId | undefined;
-  let nextLabel: ReturnType<typeof reviewLabels> | undefined;
   let inspectionDir: string | undefined;
   let storageFile = file;
   let createdFresh = false;
@@ -1043,14 +1000,12 @@ async function openSessionAttempt(
         rootId: () => rootId,
       }),
       reviewFeature({
-        nextLabel: async () => nextLabel?.(),
         reader:
           !readOnly && !projectState.inspectOnly && selectedTools.includes("read")
             ? reviewerReader(cwd)
             : undefined,
         isRoot: (id) => id === rootId,
         recoveredRound: () => recoveredReviewRound,
-        watch: startReviewWatch,
         skills: resources?.skills,
         instructionPaths: resources?.instructions.files
           .filter((file) => file.scope === "project")
@@ -1404,7 +1359,6 @@ async function openSessionAttempt(
           fresh,
         );
     try {
-      nextLabel = reviewLabels(storage, options.reviewSeat);
       harness = await Harness.open(
         storage,
         {
@@ -2230,10 +2184,6 @@ async function openSessionAttempt(
         foregroundCommand: review.command,
         resultViews: features.resultViews,
         describeResult: review.describe,
-        reopenReview:
-          !readOnly && !inspectOnly && options.watchReview
-            ? (id: TaskId, label?: string) => startReviewWatch(id, true, label)
-            : undefined,
         models,
         modelScope: options.scope ?? [],
         preferencesPath: options.preferencesPath,
@@ -2259,12 +2209,6 @@ async function openSessionAttempt(
         },
         warning,
         notice: startupNotice,
-        subscribeNotice(listener: (text: string) => void) {
-          noticeListeners.add(listener);
-          return () => {
-            noticeListeners.delete(listener);
-          };
-        },
         get inspectOnly() {
           return projectState.inspectOnly;
         },
@@ -2397,9 +2341,8 @@ async function openSessionAttempt(
         },
         async review(scopeInput: string) {
           const scope = review.scope(scopeInput);
-          const { id, label } = await admit(
+          const id = await admit(
             async (cancel) => {
-              const label = await nextLabel?.();
               const id = await root.commit(async (tx) => {
                 const doc = await tx.doc(CommandReviewDoc, root.id);
                 // The idle check and creation share Wu's admission line. With
@@ -2408,7 +2351,7 @@ async function openSessionAttempt(
                 assertInspectable();
                 const taskId = await tx.createTask(
                   review.task,
-                  { source: "command", scope, ...(label ? { label } : {}) },
+                  { source: "command", scope },
                   {
                     ownership: { kind: "conversation" },
                     abandonOnRestart: true,
@@ -2421,7 +2364,7 @@ async function openSessionAttempt(
                 return taskId;
               }, ctx);
               admittedInput = true;
-              return { id, label };
+              return id;
             },
             false,
             async (cancel) => {
@@ -2430,7 +2373,6 @@ async function openSessionAttempt(
                 throw Error("Review requires an idle session. Finish or stop active work first.");
             },
           );
-          startReviewWatch(id, false, label);
           // Never hold the keyboard admission line while the reviewer runs.
           const { outcome } = (await harness.waitForTask(id, ctx)).state;
           if (outcome.result) return review.outcome(outcome.result);

@@ -294,9 +294,7 @@ native(
       );
       assert.equal(timelines.size, 2);
       assert.equal(new Set([...timelines.values()].map((t) => t.taskId)).size, 2);
-      assert.equal(new Set([...timelines.values()].map((t) => t.label)).size, 2);
       for (const timeline of timelines.values()) {
-        assert.match(timeline.label ?? "", /^review-[a-z0-9]{3}$/);
         assert.equal(timeline.terminal, true);
         assert.equal(timeline.count, 13);
         assert.equal(timeline.failed, 10);
@@ -386,14 +384,9 @@ native("inline review retains the truncation count beyond its recent calls", asy
     reportCall(cleanReport),
   ]);
   const session = await open();
-  const panel = screen(
-    session,
-    (cause) => {
-      throw cause;
-    },
-    undefined,
-    true,
-  );
+  const panel = screen(session, (cause) => {
+    throw cause;
+  });
   try {
     await session.review(scope);
     const view = await currentView(session);
@@ -426,6 +419,64 @@ native("inline review retains the truncation count beyond its recent calls", asy
     await session.close();
   }
 });
+
+native("inline review distinguishes a partial diff inventory from file contents", async (t) => {
+  const { open, fake, cwd } = await fixture(t);
+  const git = spawnSync("/usr/bin/git", ["init", "-q"], {
+    cwd,
+    env: { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+  });
+  assert.equal(git.status, 0, git.stderr?.toString());
+  await writeFile(
+    join(cwd, "inventory.json"),
+    JSON.stringify({ head: "unborn", files: [], truncated: true }),
+  );
+  // Overflow the inventory's text budget with eligible changed paths.
+  await Promise.all(
+    Array.from({ length: 101 }, (_, i) =>
+      writeFile(join(cwd, `subject-${i}-${"x".repeat(180)}.txt`), "fixture"),
+    ),
+  );
+  fake.setResponses([
+    reply([call("diff", {}), call("read", { path: "inventory.json" })], { stopReason: "toolUse" }),
+    reportCall(cleanReport),
+  ]);
+  const session = await open();
+  try {
+    await session.review(scope);
+    const row = rows(await currentView(session), session.resultViews).tools[0];
+    assert.ok(row);
+    const timeline = (await session.reviewTimelines([row.key])).get(row.key);
+    assert.equal(timeline?.limited, 1);
+    assert.deepEqual(
+      timeline?.events.slice(0, 2).map(({ action, state, limited }) => [action, state, !!limited]),
+      [
+        ["Diff working tree", "ok", true],
+        ["Read inventory.json", "ok", false],
+      ],
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+for (const stopReason of ["aborted", "length"] as const) {
+  native(`inline timeline excludes ${stopReason} tool requests`, async (t) => {
+    const { open, fake } = await fixture(t);
+    fake.setResponses([reply(call("read", { path: "never.txt" }), { stopReason })]);
+    const session = await open();
+    try {
+      await session.review(scope);
+      const row = rows(await currentView(session), session.resultViews).tools[0];
+      assert.ok(row);
+      const timeline = (await session.reviewTimelines([row.key])).get(row.key);
+      assert.equal(timeline?.count, 0);
+      assert.deepEqual(timeline?.events, []);
+    } finally {
+      await session.close();
+    }
+  });
+}
 
 native("review is gated by scope, tool preference and read-only mode", async (t) => {
   const { fake, open } = await fixture(t);
@@ -711,7 +762,6 @@ native("model-started rows distinguish partial and unstructured review results",
       const { details } = reviewRow(row, timelines.get(row.key), {
         index: 1,
         open: false,
-        inline: true,
         paused: false,
         duration: "",
         page: "",
@@ -888,6 +938,12 @@ async function cutReview(t: TestContext, source: "tool" | "command", phase: stri
     async verifyOriginal() {
       assert.equal(sessionHasPendingWork(copy), false);
       assert.deepEqual(await Promise.all([readFile(file), readFile(`${file}-wal`)]), original);
+      if (phase === "in-flight" || phase.startsWith("answered")) {
+        const tasks = await storedTasks(copy);
+        const legacy = tasks.filter((task) => property(task.input, "label") === "review-a123");
+        assert.equal(legacy.length, 1);
+        assert.equal(legacy[0]?.kind, "wu.review");
+      }
     },
   };
 }
@@ -989,7 +1045,7 @@ for (const phase of ["answered", "answered-report"] as const) {
       const parentResults: string[] = [];
       let advertised: boolean | undefined;
       let readAdvertised: boolean | undefined;
-      let viewers = 0;
+
       const recoveryResponse: Parameters<typeof fake.setResponses>[0][number] = ({ messages }) => {
         if (JSON.stringify(messages).includes("independent read-only code reviewer"))
           return reply("Unexpected recovered reviewer findings.");
@@ -1002,16 +1058,13 @@ for (const phase of ["answered", "answered-report"] as const) {
       fake.setResponses([recoveryResponse, recoveryResponse]);
       const session = await open(undefined, false, {
         defaultTools: noReadTools,
-        watchReview: () => {
-          viewers++;
-        },
       });
       try {
         assert.match(session.recovery ?? "", /Interrupted work:.*read-only review/);
         assert.equal(fake.state.callCount, 0);
         await session.resume();
         assert.equal(fake.state.callCount, 1);
-        assert.equal(viewers, 0);
+
         assert.equal(advertised, false);
         assert.equal(readAdvertised, false);
         const parent = parentResults[0] ?? "";
@@ -1064,7 +1117,7 @@ for (const phase of ["sequential", "tool-intent", "in-flight"] as const) {
       const { file, open, fake, verifyOriginal } = await cutReview(t, "tool", phase);
       const parentResults: string[] = [];
       let advertised: boolean | undefined;
-      let viewers = 0;
+
       const recoveryResponse: Parameters<typeof fake.setResponses>[0][number] = ({ messages }) => {
         if (JSON.stringify(messages).includes("independent read-only code reviewer"))
           return reply("Unexpected recovered reviewer findings.");
@@ -1079,14 +1132,11 @@ for (const phase of ["sequential", "tool-intent", "in-flight"] as const) {
       fake.setResponses([recoveryResponse, recoveryResponse]);
       const session = await open(undefined, false, {
         defaultTools: noReadTools,
-        watchReview: () => {
-          viewers++;
-        },
       });
       try {
         await session.resume();
         assert.equal(fake.state.callCount, 1);
-        assert.equal(viewers, 0);
+
         assert.equal(advertised, false);
         const parent = parentResults[0] ?? "";
         assert.match(parent, /Review interrupted/);
@@ -1111,19 +1161,16 @@ native(
   { timeout: 10000 },
   async (t) => {
     const { open, fake, verifyOriginal } = await cutReview(t, "tool", "answered");
-    let viewers = 0;
+
     const session = await open(undefined, false, {
       defaultTools: noReadTools,
-      watchReview: () => {
-        viewers++;
-      },
     });
     try {
       assert.match(session.recovery ?? "", /Interrupted work:.*read-only review/);
       await session.abort();
       assert.equal(session.recovery, undefined);
       assert.equal(fake.state.callCount, 0);
-      assert.equal(viewers, 0);
+
       const review = rows(await currentView(session), session.resultViews).output.find(
         (row) => row.kind === "tool" && row.name === "review",
       );
@@ -1144,7 +1191,7 @@ native(
   async (t) => {
     const { open, fake, verifyOriginal } = await cutReview(t, "tool", "answered");
     const requests: string[] = [];
-    let viewers = 0;
+
     fake.setResponses([
       ({ messages }) => {
         const result = messages.findLast(
@@ -1173,15 +1220,12 @@ native(
     ]);
     const session = await open(undefined, false, {
       defaultTools: noReadTools,
-      watchReview: () => {
-        viewers++;
-      },
     });
     try {
       await session.resume();
       assert.deepEqual(requests, ["recovered", "fresh-unavailable"]);
       assert.equal(fake.state.callCount, 2);
-      assert.equal(viewers, 0);
+
       const reviews = rows(await currentView(session), session.resultViews).output.filter(
         (row) => row.kind === "tool" && row.name === "review",
       );
@@ -1353,7 +1397,7 @@ native(
 );
 
 native(
-  "real TTY folds review findings until opened and Escape stops a subsequent review",
+  "real TTY opens review details and Escape stops a subsequent review",
   { timeout: 12000 },
   async (t) => {
     const cwd = await workspace(t);
@@ -1372,9 +1416,9 @@ native(
         if (!data.includes("Reviewing")) await expect("Reviewing");
         process.kill(tty.pid, "SIGUSR2");
         await expect("Review complete");
-        assert.doesNotMatch(data, /Count can be negative/);
-        tty.write("/fold 1\r");
         await expect("Count can be negative.");
+        tty.write("/fold 1\r");
+        await expect("▾ Details");
         tty.write("/review Try another scope\r");
         await expect("[second review ready]");
         tty.write("/quit\r");
@@ -1394,7 +1438,7 @@ native("inline review keeps the draft and reports cancellation without a verdict
   await runTerminal(
     cwd,
     join(import.meta.dirname, "interactive.ts"),
-    { REVIEW_TEST: "1", WU_INLINE_REVIEW: "1" },
+    { REVIEW_TEST: "1" },
     async (tty, expect) => {
       let output = "";
       tty.onData((chunk) => {
@@ -1441,7 +1485,9 @@ native("the picker previews root requests and reopens both saved review outcomes
     const { fake, open } = openSeeded(file);
     const commandFinding = "Check the command count before use.";
     const modelFinding = "Handle a negative count in the caller.";
-    fake.setResponses([reply(commandFinding)]);
+    const commandDetail = "The standalone review left a second paragraph.";
+    const modelDetail = "The model-started review left its own second paragraph.";
+    fake.setResponses([reply(`${commandFinding}\n\n${commandDetail}`)]);
     const session = await open();
     try {
       assert.equal(await session.review(scope), undefined);
@@ -1462,7 +1508,7 @@ native("the picker previews root requests and reopens both saved review outcomes
     const privateScope = "Child-only review scope";
     modelReview.fake.setResponses([
       reply(call("review", { scope: privateScope }), { stopReason: "toolUse" }),
-      reply(modelFinding),
+      reply(`${modelFinding}\n\n${modelDetail}`),
       reply("Parent answer"),
     ]);
     const parent = await modelReview.open();
@@ -1515,10 +1561,10 @@ native("the picker previews root requests and reopens both saved review outcomes
           }
           assert.ok(!output.includes(privateScope));
           tty.write("\r");
-          await expect("idle");
-          assert.ok(!output.includes(commandFinding) && !output.includes(modelFinding));
-          tty.write("/fold 1\r");
           await expect(source === "command" ? commandFinding : modelFinding);
+          assert.ok(!output.includes(commandDetail) && !output.includes(modelDetail));
+          tty.write("/fold 1\r");
+          await expect(source === "command" ? commandDetail : modelDetail);
           tty.write("/quit\r");
           await expect("\x1b[?2004l");
         },
@@ -1614,7 +1660,6 @@ native(
       PATH: cwd,
       REX_BLOCK: "fixture-block",
       REX_SERVER: "fixture-server",
-      WU_INLINE_REVIEW: "1",
     };
     for (const source of ["command", "tool", "failed", "failed-command"]) {
       const command = source.endsWith("command");
@@ -1639,104 +1684,74 @@ native(
 );
 
 for (const source of ["command", "tool"]) {
-  native(`inline preview shows live and saved ${source} review without starting Rex`, async (t) => {
-    const cwd = await workspace(t);
-    const bin = join(cwd, "bin");
-    await mkdir(bin);
-    await writeFile(join(cwd, "subject.txt"), "private read sentinel");
-    await writeFile(
-      join(bin, "rex"),
-      `#!/bin/sh
-if [ "$*" = 'block inspect fixture-block --json --autostart=false' ]; then
-  printf 'inspected\\n' >> "$WU_HOME/rex-inspected"
-  printf '{"block":{"label":"Arlo"}}\\n'
-else
-  printf '%s\\n' "$*" >> "$WU_HOME/rex-called"
-  exit 1
-fi
-`,
-      { mode: 0o755 },
-    );
-    const env = {
-      WU_AUTH: "api-key",
-      OPENAI_API_KEY: "dummy",
-      NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
-      PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
-      REX_BLOCK: "fixture-block",
-      REX_SERVER: "fixture-server",
-      WU_INLINE_REVIEW: "1",
-      REVIEW_INLINE_TEST: source,
-    };
-    const finding = "Validate the count before use.";
-    await runTerminal(
-      cwd,
-      cli,
-      env,
-      async (tty, expect) => {
-        let output = "";
-        tty.onData((chunk) => {
-          output += chunk;
-        });
-        await expect("openai/");
-        tty.write(source === "command" ? "/review Check the count.\r" : "Review the count.\r");
-        await expect("[review waiting]");
-        await expect("Read subject.txt");
-        tty.write("\x12");
-        await expect("▶");
-        tty.write("\r");
-        await expect("▾ Details");
-        await expect("00:00  ✓ Read subject.txt");
-        tty.write("\r");
-        await expect("▸ Details");
-        process.kill(tty.pid, "SIGUSR2");
-        await expect(finding);
-        if (source === "tool") await expect("Parent continued.");
-        tty.write("\x1b");
-        await expect("▸ Details");
-        tty.write("/quit\r");
-        await expect("\x1b[?2004l");
-        assert.doesNotMatch(output, /private read sentinel|Open reviewer/);
-      },
-      [],
-      0,
-      { cols: 42, rows: 27 },
-    );
-    await runTerminal(
-      cwd,
-      cli,
-      env,
-      async (tty, expect) => {
-        await expect(finding);
-        tty.write("/quit\r");
-      },
-      ["-c"],
-      0,
-      { cols: 42, rows: 27 },
-    );
-    // Reopen that same review with the old view selected. It must remain
-    // folded, expose the same output when opened, and not auto-launch Rex.
-    await runTerminal(
-      cwd,
-      cli,
-      { ...env, WU_INLINE_REVIEW: "0" },
-      async (tty, expect) => {
-        let output = "";
-        tty.onData((chunk) => {
-          output += chunk;
-        });
-        await expect("▸ Details");
-        assert.doesNotMatch(output, /Validate the count before use\./);
-        tty.write("/fold 1\r");
-        await expect("Open reviewer");
-        assert.match(output, /review-a[a-z0-9]{3}/);
-        await expect(finding);
-        tty.write("/quit\r");
-      },
-      ["-c"],
-    );
-    assert.equal(await readFile(join(cwd, "rex-inspected"), "utf8"), "inspected\n");
-    await assert.rejects(readFile(join(cwd, "rex-called")), { code: "ENOENT" });
-  });
+  native(
+    `inline transcript shows live and saved ${source} review without invoking Rex`,
+    async (t) => {
+      const cwd = await workspace(t);
+      const bin = join(cwd, "bin");
+      await mkdir(bin);
+      await writeFile(join(cwd, "subject.txt"), "private read sentinel");
+      await writeFile(join(bin, "rex"), '#!/bin/sh\nprintf invoked > "$WU_HOME/rex-called"\n', {
+        mode: 0o755,
+      });
+      const env = {
+        WU_AUTH: "api-key",
+        OPENAI_API_KEY: "dummy",
+        NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+        PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        REX_BLOCK: "fixture-block",
+        REX_SERVER: "fixture-server",
+        REVIEW_INLINE_TEST: source,
+      };
+      const finding = "Validate the count before use.";
+      await runTerminal(
+        cwd,
+        cli,
+        env,
+        async (tty, expect) => {
+          let output = "";
+          tty.onData((chunk) => {
+            output += chunk;
+          });
+          await expect("openai/");
+          tty.write(source === "command" ? "/review Check the count.\r" : "Review the count.\r");
+          await expect("[review waiting]");
+          await expect("Read subject.txt");
+          tty.write("\x12");
+          await expect("▶");
+          tty.write("\r");
+          await expect("▾ Details");
+          await expect("00:00  ✓ Read subject.txt");
+          tty.write("\r");
+          await expect("▸ Details");
+          process.kill(tty.pid, "SIGUSR2");
+          await expect(finding);
+          if (source === "tool") await expect("Parent continued.");
+          tty.write("\x1b");
+          await expect("▸ Details");
+          tty.write("/quit\r");
+          await expect("\x1b[?2004l");
+          assert.doesNotMatch(output, /private read sentinel|Open reviewer/);
+        },
+        [],
+        0,
+        { cols: 42, rows: 27 },
+      );
+      await runTerminal(
+        cwd,
+        cli,
+        env,
+        async (tty, expect) => {
+          await expect(finding);
+          tty.write("/quit\r");
+        },
+        ["-c"],
+        0,
+        { cols: 42, rows: 27 },
+      );
+      await assert.rejects(readFile(join(cwd, "rex-called")), { code: "ENOENT" });
+    },
+  );
 }
 
 native("a nested codemode call cannot start a reviewer", async (t) => {
@@ -1821,19 +1836,12 @@ native("expanded review details show the full sanitized scope for both entry poi
   }
 });
 
-native("live and resumed review details reopen the same task without dispatch", async (t) => {
+native("live and resumed review details describe the same task without dispatch", async (t) => {
   const { open, fake, cwd } = await fixture(t);
   await writeFile(join(cwd, "subject.txt"), "evidence");
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  const launches: [number, boolean, string | undefined][] = [];
-  const options = {
-    reviewSeat: async () => "a",
-    watchReview: (id: number, reopen = false, label?: string) => {
-      launches.push([id, reopen, label]);
-      return undefined;
-    },
-  };
+  let taskId: number | undefined;
   fake.setResponses([
     reply(call("read", { path: "subject.txt" }), { stopReason: "toolUse" }),
     async () => {
@@ -1842,7 +1850,7 @@ native("live and resumed review details reopen the same task without dispatch", 
       return reportCall(cleanReport);
     },
   ]);
-  const session = await open(undefined, false, options);
+  const session = await open();
   const run = session.review(scope);
   try {
     await started.promise;
@@ -1851,6 +1859,7 @@ native("live and resumed review details reopen the same task without dispatch", 
     const live = (await session.reviewTimelines([row.key])).get(row.key);
     assert.ok(live);
     assert.equal(live.terminal, false);
+    taskId = live.taskId;
     assert.equal(live.events[0]?.action, "Read subject.txt");
     const [event] = live.events;
     assert.ok(event);
@@ -1860,14 +1869,13 @@ native("live and resumed review details reopen the same task without dispatch", 
       (entry) => entry.kind === "tool" && entry.key === row.key,
     );
     assert.ok(pending?.kind === "tool" && pending.pending);
-    const actionLine = (state: (typeof live.events)[number]["state"], inline: boolean) => {
+    const actionLine = (state: (typeof live.events)[number]["state"]) => {
       const { details } = reviewRow(
         pending,
         { ...live, events: [{ ...event, action: longAction, state }] },
         {
           index: 1,
-          open: !inline,
-          inline,
+          open: false,
           paused: false,
           duration: "",
           page: "",
@@ -1877,41 +1885,33 @@ native("live and resumed review details reopen the same task without dispatch", 
       );
       return stripVTControlCharacters(details.flatMap((detail) => detail.render(36)).join("\n"));
     };
-    for (const state of ["requested", "ok"] as const) {
-      const line = actionLine(state, true);
+    for (const state of ["requested", "ok", "failed"] as const) {
+      const line = actionLine(state);
       assert.ok(visibleWidth(line) <= 36);
       assert.doesNotMatch(line, /\n/);
-      assert.ok(line.trimStart().startsWith(state === "requested" ? "… Read src/" : "✓ Read src/"));
+      const mark = state === "requested" ? "…" : state === "ok" ? "✓" : "×";
+      assert.ok(line.trimStart().startsWith(`${mark} Read src/`));
       assert.ok(line.endsWith("…"));
     }
-    const failed = actionLine("failed", false);
-    assert.match(failed, /× Read\s+src\//);
-    assert.doesNotMatch(failed, /\(failed\)/);
-    assert.match(live.label ?? "", /^review-a[a-z0-9]{3}$/);
-    session.reopenReview?.(live.taskId, live.label);
     finish.resolve();
     await run;
     const final = (await session.reviewTimelines([row.key])).get(row.key);
     assert.ok(final?.terminal);
     assert.equal(final.count, 2);
-    session.reopenReview?.(final.taskId, final.label);
+    assert.equal(final.taskId, taskId);
   } finally {
     finish.resolve();
     await session.close();
   }
-  const resumed = await open(undefined, false, { ...options, reviewSeat: async () => "b" });
+  const resumed = await open();
   try {
     const row = rows(await currentView(resumed), resumed.resultViews).tools[0];
     assert.ok(row);
     const saved = (await resumed.reviewTimelines([row.key])).get(row.key);
     assert.ok(saved?.terminal);
     assert.equal(saved.events[0]?.action, "Read subject.txt");
-    assert.match(saved.label ?? "", /^review-a[a-z0-9]{3}$/);
-    resumed.reopenReview?.(saved.taskId, saved.label);
-    assert.deepEqual(
-      launches,
-      [false, true, true, true].map((reopen) => [saved.taskId, reopen, saved.label]),
-    );
+    assert.equal(saved.taskId, taskId);
+    assert.equal(saved.count, 2);
     assert.equal(fake.state.callCount, 2);
   } finally {
     await resumed.close();
@@ -1937,17 +1937,17 @@ native(
         tty.write("/review Check subject\r");
         await expect("[waiting for report]");
         await expect("Read subject.txt");
-        tty.write("\x12\r");
-        await expect("Open reviewer");
-        assert.doesNotMatch(log, /private sentinel/);
-        tty.write("\x1b[B\r");
-        await expect("[reopened ");
+        tty.write("\x12");
+        await expect("▶");
+        tty.write("\r");
+        await expect("00:00  ✓ Read subject.txt");
         process.kill(tty.pid, "SIGUSR2");
         await expect("Recorded finding.");
         tty.write("\r");
-        await expect("[reopened ");
+        await expect("▸ Details");
         tty.write("\x1b");
-        await expect("Open reviewer");
+        await expect("▸ Details");
+        assert.doesNotMatch(log, /private sentinel|Open reviewer/);
         tty.write("/quit\r");
       },
     );

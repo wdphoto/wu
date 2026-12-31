@@ -369,6 +369,9 @@ for (const method of ["mouse", "mixed mouse/keyboard"]) {
           }
           tty.write("\r");
         }
+        // Closing the group moves the write from row 11 back to row 9.
+        // Wait for that painted position before invalidating it with a resize.
+        await expect("\x1b[9;1H\x1b[2K \x1b[2m4  write fixture.txt");
         output = "";
         tty.resize(100, 30);
         await expect("\x1b[2J");

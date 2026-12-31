@@ -36,12 +36,21 @@ function cut(): never {
   process.kill(process.pid, "SIGKILL");
   throw Error("Crash fixture survived SIGKILL");
 }
+// Old builds stored a viewer label in the keyed input. Persist that old
+// shape in crash fixtures so reopening exercises exact-input replay.
+function legacyReviewWrite(write: StorageWrite): StorageWrite {
+  if (write.type !== "task" || write.value.kind !== "wu.review") return write;
+  const { input } = write.value;
+  assert.ok(input && typeof input === "object" && !Array.isArray(input));
+  return { ...write, value: { ...write.value, input: { ...input, label: "review-a123" } } };
+}
+
 const openHarness = Harness.open;
 Harness.open = (storage, options, context) => {
   const commit = storage.commit.bind(storage);
   storage.commit = (batches, receive, ctx) =>
     commit(
-      batches,
+      batches.map((batch) => batch.map(legacyReviewWrite)),
       (index, seq) => {
         const batch = batches[index];
         if (batch?.some(cutAt)) cut();

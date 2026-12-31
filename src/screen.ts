@@ -415,7 +415,6 @@ export function screen(
   session: CodingSession,
   fail: (cause: unknown) => void,
   reloadQueued = () => false,
-  inlineReview = false,
 ) {
   let colors: Theme = "terminal";
   const answers: ReturnType<typeof answerSlot>[] = [];
@@ -796,7 +795,6 @@ export function screen(
         const { heading, details } = reviewRow(row, timeline, {
           index,
           open,
-          inline: inlineReview,
           paused: Boolean(session.recovery),
           duration,
           page: more,
@@ -805,12 +803,6 @@ export function screen(
         });
         body.addChild(interactive(heading, row.key, () => onToggle?.(row.key)));
         for (const detail of details) body.addChild(detail);
-        if (open && timeline && !inlineReview && session.reopenReview)
-          body.addChild(
-            interactive(new Text(accent("↳ Open reviewer"), 4, 0), "viewer:" + row.key, () =>
-              session.reopenReview?.(timeline.taskId, timeline.label),
-            ),
-          );
       } else {
         // Disclosed commands need the original, not the capped preview.
         const command =

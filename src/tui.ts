@@ -82,7 +82,6 @@ export type InteractiveOptions = {
   matchesPlanLogins?: MatchPlanLogins;
   clipboard?: (text: string) => Promise<void>;
   reloaded?: boolean;
-  inlineReview?: boolean;
   refreshRadius?: () => Promise<void> | undefined;
   signal?: AbortSignal;
 };
@@ -291,7 +290,7 @@ async function edit(
   );
   let view = transcript.merge(watch.value);
   let note: string | { kind: "context" } = session.notice ?? "";
-  let runtimeNotices = "";
+  let timelineNotice = "";
   if (options.reloaded)
     note = [note, "Wu reloaded · " + manifest.version].filter(Boolean).join("\n");
   let shell: AbortController | undefined;
@@ -332,7 +331,7 @@ async function edit(
     inspect,
     inspecting,
     clearStatus,
-  } = screen(session, exit.reject, () => !!pendingReload, options.inlineReview);
+  } = screen(session, exit.reject, () => !!pendingReload);
   function statusNote(text: string) {
     note = "";
     setStatus(text);
@@ -430,11 +429,6 @@ async function edit(
   let tools: ReturnType<typeof paint> = [];
   const offsets = new Map<string, number>();
   let stopped = false;
-  const unsubscribeNotice = session.subscribeNotice((text) => {
-    if (stopped) return;
-    runtimeNotices = runtimeNotices ? runtimeNotices + "\n" + text : text;
-    render();
-  });
   function usageSource() {
     const ref = currentRef();
     if (!ref) return;
@@ -560,7 +554,7 @@ async function edit(
           timelines = next;
         },
         () => {
-          runtimeNotices = "Review timeline unavailable.";
+          timelineNotice = "Review timeline unavailable.";
         },
       )
       .finally(() => {
@@ -579,7 +573,7 @@ async function edit(
     ensureUsage();
     try {
       const visibleNote =
-        typeof note === "object" ? note : [runtimeNotices, note].filter(Boolean).join("\n");
+        typeof note === "object" ? note : [timelineNotice, note].filter(Boolean).join("\n");
       tools = paint(
         view,
         pendingShell && typeof visibleNote === "string"
@@ -1481,7 +1475,7 @@ async function edit(
 
   async function command(cmd: string, text: string) {
     note = "";
-    runtimeNotices = "";
+    timelineNotice = "";
     clearStatus();
     const rest = text.slice(cmd.length).trim();
     const [arg, extra] =
@@ -2005,7 +1999,7 @@ async function edit(
       });
     }
     note = "";
-    runtimeNotices = "";
+    timelineNotice = "";
     clearStatus();
     // Reserve the context synchronously so rapid Enter cannot attach it twice.
     // A rejected admission leaves it available for the next attempt.
@@ -2228,7 +2222,7 @@ async function edit(
       } else if (session.recovery || busy() || running.size)
         run(async () => {
           note = "";
-          runtimeNotices = "";
+          timelineNotice = "";
           pendingReload = undefined;
           await session.abort();
         });
@@ -2236,7 +2230,7 @@ async function edit(
       else {
         shellOutput.setText("");
         note = "";
-        runtimeNotices = "";
+        timelineNotice = "";
         render();
       }
     } else return;
@@ -2285,7 +2279,6 @@ async function edit(
   } finally {
     setKeybindings(previous);
     stopped = true;
-    unsubscribeNotice();
     clearTimeout(reviewTimer);
     await loadingReviews;
     if (usageTimer) clearInterval(usageTimer);

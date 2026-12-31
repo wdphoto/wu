@@ -1,13 +1,8 @@
 import { Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { elapsed, type ReviewTimeline } from "./review-timeline.js";
-import { accent, dim, red } from "./theme.js";
+import { dim, red } from "./theme.js";
 import { ToolHeading } from "./tool-rows.js";
 import type { Row } from "./transcript.js";
-
-function action(event: ReviewTimeline["events"][number]) {
-  const suffix = event.state === "ok" ? "" : ` (${event.state})`;
-  return event.action + suffix;
-}
 
 function previewLine(text: string): Component {
   const plain = text.replace(/\s+/g, " ").trim();
@@ -28,7 +23,6 @@ export function reviewRow(
   options: {
     index: number;
     open: boolean;
-    inline: boolean;
     paused: boolean;
     duration: string;
     page: string;
@@ -36,17 +30,10 @@ export function reviewRow(
     hovered: () => boolean;
   },
 ) {
-  const { index, open, inline, paused, duration, page, color, hovered } = options;
+  const { index, open, paused, duration, page, color, hovered } = options;
   const latest = timeline?.events.at(-1);
-  const status = paused ? "Review paused" : "Reviewing";
-  const progress = row.pending
-    ? inline
-      ? status
-      : [status, latest && action(latest), !paused && "Esc to stop"].filter(Boolean).join(" · ")
-    : "";
   const outcome = timeline?.report && row.meta === "Review complete" ? timeline.report : row.meta;
-  const title =
-    progress || (outcome && (inline || outcome.startsWith("Review ")) ? outcome : "Review");
+  const title = row.pending ? (paused ? "Review paused" : "Reviewing") : outcome || "Review";
   const span =
     timeline?.start !== undefined && timeline.end !== undefined
       ? elapsed((timeline.terminal || paused ? timeline.end : Date.now()) - timeline.start)
@@ -58,8 +45,8 @@ export function reviewRow(
     [
       title === outcome ? "" : outcome,
       calls,
-      inline && timeline?.failed ? `${timeline.failed} failed` : "",
-      inline && timeline?.limited ? `${timeline.limited} truncated` : "",
+      timeline?.failed ? `${timeline.failed} failed` : "",
+      timeline?.limited ? `${timeline.limited} truncated` : "",
       span || duration,
       page,
       open ? "▾ Details" : "▸ Details",
@@ -67,18 +54,16 @@ export function reviewRow(
       .filter(Boolean)
       .join("  "),
     row.failed ? red : color,
-    inline ? "path" : "compact",
+    "path",
     hovered,
   );
   const details: Component[] = [];
-  if (inline && row.pending && latest) {
+  if (row.pending && latest) {
     const state = latest.state === "failed" ? "× " : latest.state === "requested" ? "… " : "✓ ";
     details.push(previewLine(state + latest.action));
   }
-  if (inline && !row.pending && !open && row.reviewExcerpt)
-    details.push(previewLine(row.reviewExcerpt));
+  if (!row.pending && !open && row.reviewExcerpt) details.push(previewLine(row.reviewExcerpt));
   if (open) {
-    if (timeline?.label && !inline) details.push(new Text(accent(timeline.label), 4, 0));
     details.push(new Text(dim(row.reviewScope ?? row.preview), 4, 0));
     if (timeline) {
       const earlier = timeline.count - timeline.events.length;
@@ -86,9 +71,8 @@ export function reviewRow(
       for (const event of timeline.events) {
         const stamp = elapsed(event.time - (timeline.start ?? event.time));
         const mark = event.state === "ok" ? "✓" : event.state === "failed" ? "×" : "·";
-        const requested = !inline && event.state === "requested" ? " (requested)" : "";
-        const limit = inline && event.limited ? " (truncated)" : "";
-        details.push(new Text(dim(`${stamp}  ${mark} ${event.action}${requested}${limit}`), 4, 0));
+        const limit = event.limited ? " (truncated)" : "";
+        details.push(new Text(dim(`${stamp}  ${mark} ${event.action}${limit}`), 4, 0));
       }
     }
   }
