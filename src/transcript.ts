@@ -20,6 +20,7 @@ import {
 import { live, textOf, withdrawn } from "./conversation-view.js";
 import { findingsProblem, ReviewEntry, reviewName, reviewStatus } from "./review.js";
 import { reportLabel } from "./review-report.js";
+import { reviewExcerpt } from "./review-results.js";
 
 export const clean = (text: string) =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: keep tabs and newlines, strip other controls.
@@ -60,6 +61,7 @@ type ToolRow = {
   meta?: string;
   command?: string;
   reviewScope?: string;
+  reviewExcerpt?: string;
   code?: string;
   readOffset?: number;
   readPages?: { line: number; length: number }[];
@@ -511,6 +513,12 @@ function finishTool(
   const nested = msg.toolName === "codemode" ? codemodeCalls(details) : undefined;
   if (nested?.length) addMeta(row, nestedSummary(nested));
   const content = clean(presentation?.kind === "diff" ? presentation.text : outputText);
+  if (msg.toolName === reviewName && !failed) {
+    row.reviewExcerpt = reviewExcerpt(
+      content,
+      !diagnostics.length || diagnostics.some(({ code }) => code === "review_incomplete"),
+    );
+  }
   row.failed = failed;
   if (presentation?.kind === "diff") {
     const { added, removed, firstChangedLine } = presentation;
@@ -690,7 +698,9 @@ export function rows(view: TranscriptView, views: ResultViews) {
       delete row.pending;
       const { result } = event;
       if (result.kind === "findings") {
-        row.pages = pages(clean(result.text));
+        const text = clean(result.text);
+        row.reviewExcerpt = reviewExcerpt(text, result.report !== undefined);
+        row.pages = pages(text);
         const problem = findingsProblem(result);
         if (problem) row.failed = true;
         addMeta(

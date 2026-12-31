@@ -13,18 +13,21 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai/providers/faux";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import {
   ConversationTranscript,
   createRegistry,
   Harness,
   ROOT_CONVERSATION_ID,
+  ToolResultEntry,
   UsageDoc,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { defaultToolNames } from "../dist/preferences.js";
 import { print } from "../dist/print.js";
 import { reviewReport } from "../dist/review-report.js";
+import { reviewRow } from "../dist/review-row.js";
 import { rows } from "../dist/transcript.js";
 import {
   childEnv,
@@ -296,6 +299,8 @@ native(
         assert.match(timeline.label ?? "", /^review-[a-z0-9]{3}$/);
         assert.equal(timeline.terminal, true);
         assert.equal(timeline.count, 13);
+        assert.equal(timeline.failed, 10);
+        assert.equal(timeline.limited, 0);
         const tail = [
           ["Read linked.txt", "failed"],
           ["Tool request", "failed"],
@@ -362,6 +367,65 @@ native(
     }
   },
 );
+
+native("inline review retains the truncation count beyond its recent calls", async (t) => {
+  const { open, fake, cwd } = await fixture(t);
+  await Promise.all(
+    Array.from({ length: 101 }, (_, index) =>
+      writeFile(join(cwd, `subject-${index}.txt`), "fixture"),
+    ),
+  );
+  fake.setResponses([
+    reply(call("find", { query: "subject-" }), { stopReason: "toolUse" }),
+    reply(
+      Array.from({ length: 8 }, (_, index) =>
+        call("read", { path: `subject-${index}.txt` }, { id: `read-${index}` }),
+      ),
+      { stopReason: "toolUse" },
+    ),
+    reportCall(cleanReport),
+  ]);
+  const session = await open();
+  const panel = screen(
+    session,
+    (cause) => {
+      throw cause;
+    },
+    undefined,
+    true,
+  );
+  try {
+    await session.review(scope);
+    const view = await currentView(session);
+    const keys = rows(view, session.resultViews).tools.map(({ key }) => key);
+    const timeline = await session.reviewTimelines(keys);
+    const [saved] = timeline.values();
+    assert.ok(saved);
+    assert.equal(saved.count, 10);
+    assert.equal(saved.limited, 1);
+    assert.ok(saved.events.every(({ limited }) => !limited));
+    panel.render(
+      view,
+      "",
+      new Set(),
+      new Map(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      timeline,
+    );
+    const output = stripVTControlCharacters(panel.ui.render(80).join("\n"));
+    assert.match(output, /No issues found/);
+    assert.match(output, /1 truncated/);
+    assert.match(output, /Checked the count validation/);
+    assert.doesNotMatch(output, /subject-100\.txt|Open reviewer/);
+  } finally {
+    panel.dispose();
+    await session.close();
+  }
+});
 
 native("review is gated by scope, tool preference and read-only mode", async (t) => {
   const { fake, open } = await fixture(t);
@@ -609,23 +673,56 @@ native("model-started rows distinguish partial and unstructured review results",
   const { fake, open } = await fixture(t);
   const session = await open();
   try {
+    const report = { ...cleanReport, complete: false, limitations: ["No baseline."] };
     fake.setResponses([
+      reportCall(report),
       reviewCall(),
-      reportCall({ ...cleanReport, complete: false, limitations: ["No baseline."] }),
+      reportCall(report),
       reply("Parent continued after partial findings."),
       reviewCall(),
       reply(finding),
       reply("Parent continued after prose."),
     ]);
+    assert.match((await session.review(scope)) ?? "", /Review incomplete/);
     assert.equal(
       await session.send("Review the count."),
       "Parent continued after partial findings.",
     );
     assert.equal(await session.send("Review another count."), "Parent continued after prose.");
-    const [partial, legacy] = rows(await currentView(session), session.resultViews).output.filter(
+    const view = await currentView(session);
+    const [standalone, partial, legacy] = rows(view, session.resultViews).output.filter(
       (row) => row.kind === "tool" && row.name === "review",
     );
-    assert.ok(partial?.kind === "tool" && legacy?.kind === "tool");
+    assert.ok(standalone?.kind === "tool" && partial?.kind === "tool" && legacy?.kind === "tool");
+    const resultOnly = {
+      ...view,
+      items: view.items.filter(
+        (item) =>
+          item.kind === "entry" &&
+          ToolResultEntry.is(item.entry) &&
+          item.entry.data.diagnostics.some(({ code }) => code === "review_incomplete"),
+      ),
+    };
+    const [orphan] = rows(resultOnly, session.resultViews).output;
+    assert.ok(orphan?.kind === "tool");
+    assert.match(orphan.meta ?? "", /call not in view/);
+    const timelines = await session.reviewTimelines([standalone.key, partial.key]);
+    for (const row of [standalone, partial, orphan]) {
+      const { details } = reviewRow(row, timelines.get(row.key), {
+        index: 1,
+        open: false,
+        inline: true,
+        paused: false,
+        duration: "",
+        page: "",
+        color: (text) => text,
+        hovered: () => false,
+      });
+      assert.match(
+        details.flatMap((detail) => detail.render(80)).join("\n"),
+        /Checked the count validation/,
+      );
+    }
     assert.match(partial.meta ?? "", /Review incomplete/);
     assert.doesNotMatch(partial.meta ?? "", /Review complete/);
     assert.match(partial.pages?.join("\n") ?? "", /No baseline/);
@@ -1292,6 +1389,40 @@ native(
   },
 );
 
+native("inline review keeps the draft and reports cancellation without a verdict", async (t) => {
+  const cwd = await workspace(t);
+  await runTerminal(
+    cwd,
+    join(import.meta.dirname, "interactive.ts"),
+    { REVIEW_TEST: "1", WU_INLINE_REVIEW: "1" },
+    async (tty, expect) => {
+      let output = "";
+      tty.onData((chunk) => {
+        output += chunk;
+      });
+      await expect("idle");
+      tty.write("/review Check the count.\r");
+      await expect("[review ready]");
+      process.kill(tty.pid, "SIGUSR2");
+      await expect("Count can be negative.");
+      tty.write("/review Recheck the count.\r");
+      await expect("[second review ready]");
+      tty.write("draft kept");
+      await expect("draft kept");
+      tty.write("\x1b");
+      await expect("Review stopped");
+      tty.write(" still");
+      await expect("draft kept still");
+      tty.write("\x15/quit\r");
+      await expect("[cooked]");
+      assert.doesNotMatch(output, /Discarded review finding/);
+    },
+    [],
+    0,
+    { cols: 36, rows: 26 },
+  );
+});
+
 native("the picker previews root requests and reopens both saved review outcomes", async (t) => {
   const { cwd } = await fixture(t);
   await withHome(cwd, async () => {
@@ -1483,6 +1614,7 @@ native(
       PATH: cwd,
       REX_BLOCK: "fixture-block",
       REX_SERVER: "fixture-server",
+      WU_INLINE_REVIEW: "1",
     };
     for (const source of ["command", "tool", "failed", "failed-command"]) {
       const command = source.endsWith("command");
@@ -1505,6 +1637,107 @@ native(
     }
   },
 );
+
+for (const source of ["command", "tool"]) {
+  native(`inline preview shows live and saved ${source} review without starting Rex`, async (t) => {
+    const cwd = await workspace(t);
+    const bin = join(cwd, "bin");
+    await mkdir(bin);
+    await writeFile(join(cwd, "subject.txt"), "private read sentinel");
+    await writeFile(
+      join(bin, "rex"),
+      `#!/bin/sh
+if [ "$*" = 'block inspect fixture-block --json --autostart=false' ]; then
+  printf 'inspected\\n' >> "$WU_HOME/rex-inspected"
+  printf '{"block":{"label":"Arlo"}}\\n'
+else
+  printf '%s\\n' "$*" >> "$WU_HOME/rex-called"
+  exit 1
+fi
+`,
+      { mode: 0o755 },
+    );
+    const env = {
+      WU_AUTH: "api-key",
+      OPENAI_API_KEY: "dummy",
+      NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+      PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      REX_BLOCK: "fixture-block",
+      REX_SERVER: "fixture-server",
+      WU_INLINE_REVIEW: "1",
+      REVIEW_INLINE_TEST: source,
+    };
+    const finding = "Validate the count before use.";
+    await runTerminal(
+      cwd,
+      cli,
+      env,
+      async (tty, expect) => {
+        let output = "";
+        tty.onData((chunk) => {
+          output += chunk;
+        });
+        await expect("openai/");
+        tty.write(source === "command" ? "/review Check the count.\r" : "Review the count.\r");
+        await expect("[review waiting]");
+        await expect("Read subject.txt");
+        tty.write("\x12");
+        await expect("▶");
+        tty.write("\r");
+        await expect("▾ Details");
+        await expect("00:00  ✓ Read subject.txt");
+        tty.write("\r");
+        await expect("▸ Details");
+        process.kill(tty.pid, "SIGUSR2");
+        await expect(finding);
+        if (source === "tool") await expect("Parent continued.");
+        tty.write("\x1b");
+        await expect("▸ Details");
+        tty.write("/quit\r");
+        await expect("\x1b[?2004l");
+        assert.doesNotMatch(output, /private read sentinel|Open reviewer/);
+      },
+      [],
+      0,
+      { cols: 42, rows: 27 },
+    );
+    await runTerminal(
+      cwd,
+      cli,
+      env,
+      async (tty, expect) => {
+        await expect(finding);
+        tty.write("/quit\r");
+      },
+      ["-c"],
+      0,
+      { cols: 42, rows: 27 },
+    );
+    // Reopen that same review with the old view selected. It must remain
+    // folded, expose the same output when opened, and not auto-launch Rex.
+    await runTerminal(
+      cwd,
+      cli,
+      { ...env, WU_INLINE_REVIEW: "0" },
+      async (tty, expect) => {
+        let output = "";
+        tty.onData((chunk) => {
+          output += chunk;
+        });
+        await expect("▸ Details");
+        assert.doesNotMatch(output, /Validate the count before use\./);
+        tty.write("/fold 1\r");
+        await expect("Open reviewer");
+        assert.match(output, /review-a[a-z0-9]{3}/);
+        await expect(finding);
+        tty.write("/quit\r");
+      },
+      ["-c"],
+    );
+    assert.equal(await readFile(join(cwd, "rex-inspected"), "utf8"), "inspected\n");
+    await assert.rejects(readFile(join(cwd, "rex-called")), { code: "ENOENT" });
+  });
+}
 
 native("a nested codemode call cannot start a reviewer", async (t) => {
   const { fake, open } = await fixture(t);
@@ -1619,7 +1852,41 @@ native("live and resumed review details reopen the same task without dispatch", 
     assert.ok(live);
     assert.equal(live.terminal, false);
     assert.equal(live.events[0]?.action, "Read subject.txt");
-    assert.equal(live.events[0]?.state, "ok");
+    const [event] = live.events;
+    assert.ok(event);
+    assert.equal(event.state, "ok");
+    const longAction = "Read src/very-long-directory/very-long-subdirectory/index.ts";
+    const pending = rows(await currentView(session), session.resultViews).output.find(
+      (entry) => entry.kind === "tool" && entry.key === row.key,
+    );
+    assert.ok(pending?.kind === "tool" && pending.pending);
+    const actionLine = (state: (typeof live.events)[number]["state"], inline: boolean) => {
+      const { details } = reviewRow(
+        pending,
+        { ...live, events: [{ ...event, action: longAction, state }] },
+        {
+          index: 1,
+          open: !inline,
+          inline,
+          paused: false,
+          duration: "",
+          page: "",
+          color: (text) => text,
+          hovered: () => false,
+        },
+      );
+      return stripVTControlCharacters(details.flatMap((detail) => detail.render(36)).join("\n"));
+    };
+    for (const state of ["requested", "ok"] as const) {
+      const line = actionLine(state, true);
+      assert.ok(visibleWidth(line) <= 36);
+      assert.doesNotMatch(line, /\n/);
+      assert.ok(line.trimStart().startsWith(state === "requested" ? "… Read src/" : "✓ Read src/"));
+      assert.ok(line.endsWith("…"));
+    }
+    const failed = actionLine("failed", false);
+    assert.match(failed, /× Read\s+src\//);
+    assert.doesNotMatch(failed, /\(failed\)/);
     assert.match(live.label ?? "", /^review-a[a-z0-9]{3}$/);
     session.reopenReview?.(live.taskId, live.label);
     finish.resolve();

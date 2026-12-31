@@ -588,7 +588,7 @@ try {
     process.env.THINK_QUEUE_TEST === "model"
       ? () => ({ route: "faux", configured: true })
       : undefined,
-    options,
+    { ...options, inlineReview: process.env.WU_INLINE_REVIEW === "1" },
   );
   if (process.env.RELOAD_CASE) process.stderr.write(`[exit ${outcome}]`);
   else assert.equal(outcome, "quit");

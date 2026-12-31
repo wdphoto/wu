@@ -26,7 +26,8 @@ import {
 } from "@earendil-works/pi-tui";
 import type { CodingSession } from "./session.js";
 import { hasQueuedWrite, live } from "./conversation-view.js";
-import { elapsed, type ReviewTimeline } from "./review-timeline.js";
+import type { ReviewTimeline } from "./review-timeline.js";
+import { reviewRow } from "./review-row.js";
 import { reviewName } from "./review.js";
 import manifest from "../package.json" with { type: "json" };
 import { reflowOverflow, graphemes } from "./terminal-width.js";
@@ -414,6 +415,7 @@ export function screen(
   session: CodingSession,
   fail: (cause: unknown) => void,
   reloadQueued = () => false,
+  inlineReview = false,
 ) {
   let colors: Theme = "terminal";
   const answers: ReturnType<typeof answerSlot>[] = [];
@@ -790,81 +792,44 @@ export function screen(
             : row.durationMs >= 1000
               ? formatDuration(row.durationMs)
               : "";
-      const latest = timeline?.events.at(-1);
-      const progress =
-        row.pending && review
-          ? [
-              session.recovery ? "Review paused" : "Reviewing",
-              latest &&
-                `${latest.action}${latest.state === "failed" ? " (failed)" : latest.state === "requested" ? " (requested)" : ""}`,
-              !session.recovery && "Esc to stop",
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : "";
-      const span =
-        timeline?.start !== undefined && timeline.end !== undefined
-          ? elapsed(
-              (timeline.terminal || session.recovery ? timeline.end : Date.now()) - timeline.start,
-            )
-          : "";
-      const calls = timeline ? `${timeline.count} call${timeline.count === 1 ? "" : "s"}` : "";
-      const outcome =
-        timeline?.report && row.meta === "Review complete" ? timeline.report : row.meta;
-      const reviewTitle = progress || (outcome?.startsWith("Review ") ? outcome : "Review");
-      const meta = [
-        review && reviewTitle === outcome ? "" : outcome,
-        calls,
-        span || duration,
-        more,
-        review ? (open ? "▾ Details" : "▸ Details") : "",
-      ]
-        .filter(Boolean)
-        .join("  ");
-      // Live previews stay compact. Disclosed commands need the original, not the capped preview.
-      const command =
-        row.command && !/[\r\n]/.test(row.command)
-          ? row.command.replaceAll("\t", "   ")
-          : undefined;
-      const heading = new ToolHeading(
-        index + "  ",
-        review ? reviewTitle : command ? "bash " + command : row.preview,
-        meta,
-        row.failed ? red : toolColor,
-        command
-          ? "command"
-          : row.name === "read" || row.name === "edit" || row.name === "write"
-            ? "path"
-            : "compact",
-        () => hoveredKey === row.key,
-      );
-      body.addChild(interactive(heading, row.key, () => onToggle?.(row.key)));
-      if (open && review) {
-        if (timeline?.label) body.addChild(new Text(accent(timeline.label), 4, 0));
-        body.addChild(new Text(dim(row.reviewScope ?? row.preview), 4, 0));
-        if (timeline) {
-          const earlier = timeline.count - timeline.events.length;
-          if (earlier) body.addChild(new Text(dim(`${earlier} earlier calls`), 4, 0));
-          for (const event of timeline.events) {
-            const stamp = elapsed(event.time - (timeline.start ?? event.time));
-            const mark = event.state === "ok" ? "✓" : event.state === "failed" ? "×" : "·";
-            body.addChild(
-              new Text(
-                dim(
-                  `${stamp}  ${mark} ${event.action}${event.state === "requested" ? " (requested)" : ""}`,
-                ),
-                4,
-                0,
-              ),
-            );
-          }
-          if (session.reopenReview)
-            body.addChild(
-              interactive(new Text(accent("↳ Open reviewer"), 4, 0), "viewer:" + row.key, () =>
-                session.reopenReview?.(timeline.taskId, timeline.label),
-              ),
-            );
-        }
+      if (review) {
+        const { heading, details } = reviewRow(row, timeline, {
+          index,
+          open,
+          inline: inlineReview,
+          paused: Boolean(session.recovery),
+          duration,
+          page: more,
+          color: toolColor,
+          hovered: () => hoveredKey === row.key,
+        });
+        body.addChild(interactive(heading, row.key, () => onToggle?.(row.key)));
+        for (const detail of details) body.addChild(detail);
+        if (open && timeline && !inlineReview && session.reopenReview)
+          body.addChild(
+            interactive(new Text(accent("↳ Open reviewer"), 4, 0), "viewer:" + row.key, () =>
+              session.reopenReview?.(timeline.taskId, timeline.label),
+            ),
+          );
+      } else {
+        // Disclosed commands need the original, not the capped preview.
+        const command =
+          row.command && !/[\r\n]/.test(row.command)
+            ? row.command.replaceAll("\t", "   ")
+            : undefined;
+        const heading = new ToolHeading(
+          index + "  ",
+          command ? "bash " + command : row.preview,
+          [row.meta, duration, more].filter(Boolean).join("  "),
+          row.failed ? red : toolColor,
+          command
+            ? "command"
+            : row.name === "read" || row.name === "edit" || row.name === "write"
+              ? "path"
+              : "compact",
+          () => hoveredKey === row.key,
+        );
+        body.addChild(interactive(heading, row.key, () => onToggle?.(row.key)));
       }
       if (open && count > 1 && onPage) {
         const label = page > 1 ? "Earlier page" : "Latest page";

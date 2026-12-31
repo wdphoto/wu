@@ -82,6 +82,7 @@ export type InteractiveOptions = {
   matchesPlanLogins?: MatchPlanLogins;
   clipboard?: (text: string) => Promise<void>;
   reloaded?: boolean;
+  inlineReview?: boolean;
   refreshRadius?: () => Promise<void> | undefined;
   signal?: AbortSignal;
 };
@@ -331,7 +332,7 @@ async function edit(
     inspect,
     inspecting,
     clearStatus,
-  } = screen(session, exit.reject, () => !!pendingReload);
+  } = screen(session, exit.reject, () => !!pendingReload, options.inlineReview);
   function statusNote(text: string) {
     note = "";
     setStatus(text);

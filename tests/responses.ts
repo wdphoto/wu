@@ -1,5 +1,6 @@
 // Script tool requests on the provider side. Wu still has to admit,
 // execute and persist each one before requesting the next response.
+import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 
 const check = {
@@ -74,7 +75,19 @@ globalThis.fetch = async (_url, init) => {
                 "Parent continuation.",
               ]
             : undefined;
-      const step = script ? script[next++] : process.env.DOGFOOD ? walkthrough[next++] : "Hello";
+      const inline = process.env.REVIEW_INLINE_TEST;
+      const reviewSteps = inline
+        ? [
+            ...(inline === "tool"
+              ? [{ name: "review", arguments: { scope: "Check the count." } }]
+              : []),
+            { name: "read", arguments: { path: "subject.txt" } },
+            "Validate the count before use.",
+            ...(inline === "tool" ? ["Parent continued."] : []),
+          ]
+        : undefined;
+      const steps = reviewSteps ?? script;
+      const step = steps ? steps[next++] : process.env.DOGFOOD ? walkthrough[next++] : "Hello";
       if (step === undefined) throw Error("Unexpected extra provider request");
       if (typeof step !== "string") {
         const tool = {
@@ -92,6 +105,11 @@ globalThis.fetch = async (_url, init) => {
         return;
       }
       const answer = step;
+      if (reviewSteps && answer === "Validate the count before use.") {
+        const release = once(process, "SIGUSR2");
+        process.stderr.write("[review waiting]");
+        await release;
+      }
       emit("response.output_item.added", { item });
       emit("response.output_text.delta", {
         delta: process.env.LARGE_RESPONSE ? "x".repeat(2 ** 20) : answer,

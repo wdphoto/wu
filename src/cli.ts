@@ -257,12 +257,14 @@ async function main(
     pendingStartupOverride = undefined;
     if (model && !models.getModel(model.provider, model.modelId))
       throw Error("Unknown model: " + modelRefText(model));
-    const watchRex =
+    // Temporary comparison switch; both views read the same owned review task.
+    const inlineReview = process.env.WU_INLINE_REVIEW === "1";
+    const inRex =
       !values.print && !readOnly && Boolean(process.env.REX_BLOCK && process.env.REX_SERVER);
     const openOptions: OpenSessionOptions = {
-      ...(watchRex
+      ...(inRex ? { reviewSeat } : {}),
+      ...(inRex && !inlineReview
         ? {
-            reviewSeat,
             watchReview: async (taskId: number, reopen = false, label?: string) => {
               const launched = await launchReviewWatch({
                 file: targetFile,
@@ -327,6 +329,7 @@ async function main(
     }
     const next = await interactive(session, (ref) => providers.authInfo(ref), {
       reloaded,
+      inlineReview,
       refreshRadius,
       matchesPlanLogins: providers.matchesPlanLogins,
       signal,

@@ -10,6 +10,7 @@ Versions 0.0.50 through 0.0.54 are development builds, not published releases.
 
 ### Changed
 
+- The `WU_INLINE_REVIEW=1` development preview keeps live review activity and a short outcome in the transcript without opening a Rex split. The existing presentation remains the default for comparison.
 - Consecutive successful reads now collapse to a single numbered summary. Expand it for filenames, then open individual results. The draft has a two-cell inset inside its frame when space permits.
 - Assistant code blocks now have language labels and syntax highlighting. The default theme uses terminal colors for code and the output rate. Dark and light themes add code shading and a rate fade. Thinking shows a folded line count while replies stream, not just after they finish.
 - Sent prompts now appear in a full-width highlighted band instead of a `>` gutter. The default theme reverses the terminal’s own colors for the band. Prompt text stays literal, including Markdown.

@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
   ROOT_CONVERSATION_ID,
   ToolTask,
+  ToolResultEntry,
   type Storage,
   type Cursor,
   type TaskId,
@@ -9,6 +10,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { reviewTaskName, storedReviewLabel } from "./review.js";
 import { reportLabel, reviewReport } from "./review-report.js";
+import { limitedReviewCall } from "./review-call-result.js";
 import { boundedNotice } from "./rex-watch.js";
 
 // A partial response can contain a tool call that Durable never dispatched.
@@ -39,13 +41,21 @@ export function reviewAction(name: string, args: unknown) {
       return "Tool request";
   }
 }
-type Event = { id: string; action: string; time: number; state: "requested" | "ok" | "failed" };
+type Event = {
+  id: string;
+  action: string;
+  time: number;
+  state: "requested" | "ok" | "failed";
+  limited?: boolean;
+};
 export type ReviewTimeline = {
   taskId: TaskId;
   label?: string;
   terminal: boolean;
   events: Event[];
   count: number;
+  failed: number;
+  limited: number;
   start?: number;
   end?: number;
   last?: EntryId;
@@ -96,6 +106,8 @@ export function reviewTimelines(storage: Storage) {
             label: storedReviewLabel(task.input),
             events: [],
             count: 0,
+            failed: 0,
+            limited: 0,
             terminal: false,
           });
         if (!keys.size) return;
@@ -157,10 +169,21 @@ export function reviewTimelines(storage: Storage) {
               if (next.events.length > 8) next.events.shift();
             }
           if (msg.role === "toolResult") {
+            const limited = limitedReviewCall(
+              msg,
+              ToolResultEntry.is(entry) ? entry.data.diagnostics.map(({ code }) => code) : [],
+            );
+            // Count committed results even if their request has aged out
+            // of the eight-row display window.
+            if (msg.isError) next.failed++;
+            if (limited) next.limited++;
             const event = next.events.findLast(
               (e) => e.id === msg.toolCallId && e.state === "requested",
             );
-            if (event) event.state = msg.isError ? "failed" : "ok";
+            if (event) {
+              event.state = msg.isError ? "failed" : "ok";
+              if (limited) event.limited = true;
+            }
           }
         }
       }

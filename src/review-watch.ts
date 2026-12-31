@@ -16,6 +16,7 @@ import { stripVTControlCharacters } from "node:util";
 import { apply, assertValidOp } from "@earendil-works/chord/delta";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { elapsed, isReviewToolTurn, reviewAction } from "./review-timeline.js";
+import { limitedReviewCall } from "./review-call-result.js";
 import { lostReview, reviewTaskName, storedReviewLabel } from "./review.js";
 import { reportLabel, reviewReport } from "./review-report.js";
 
@@ -613,22 +614,6 @@ function scopeText(task: ReadTask, entries: readonly ReadEntry[]) {
   return "";
 }
 
-// Saved diff inventories carry completeness in the JSON payload, not details.
-// Path patches and arbitrary read output are not inventory records.
-function partialInventory(result: Raw | undefined) {
-  if (result?.toolName !== "diff" || result.isError) return false;
-  const content = result.content;
-  const first = Array.isArray(content) ? content[0] : undefined;
-  const text = isRecord(first) && first.type === "text" ? first.text : content;
-  if (typeof text !== "string" || !text.startsWith("{")) return false;
-  try {
-    const inventory = parseJson(text);
-    return isRecord(inventory) && Array.isArray(inventory.files) && inventory.truncated === true;
-  } catch {
-    return false;
-  }
-}
-
 function toolResultDiagnostics(entry: ReadEntry): Raw[] {
   if (!isRecord(entry.data) || !Array.isArray(entry.data.diagnostics)) return [];
   return entry.data.diagnostics.filter(isRecord);
@@ -910,12 +895,10 @@ export function renderView(
       const row = typeof id === "string" ? calls.get(id) : undefined;
       const output: string[] = [];
       renderToolResult(output, entry, true);
-      const truncated =
-        partialInventory(result) ||
-        (isRecord(result?.details) && result.details.truncated === true) ||
-        toolResultDiagnostics(entry).some(
-          ({ code }) => code === "truncated" || code === "review_skill_truncated",
-        );
+      const truncated = limitedReviewCall(
+        result,
+        toolResultDiagnostics(entry).map(({ code }) => code),
+      );
       if (row?.call && result) {
         if (result.isError) {
           row.text += " · failed";
