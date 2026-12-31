@@ -155,7 +155,7 @@ test("dequeue skips input placed after the inbox snapshot and restores only succ
     await cancelled;
     steered.release();
     assert.deepEqual(await Promise.all([first, steer]), ["Steered answer.", "Steered answer."]);
-    assert.equal(await session.readyToReload(), true);
+    assert.equal(await session.readyForLocalAction(), true);
     assert.deepEqual(withdrawn(await viewOf(session)), []);
   } finally {
     round.release();
@@ -302,7 +302,7 @@ test("a failed turn resolves a queued compaction summary without leaving it stuc
     gate.release();
     await assert.rejects(turn, /model_error|permanent|error/);
     await assert.rejects(compact, /active turn failed/);
-    assert.equal(await session.readyToReload(), false);
+    assert.equal(await session.readyForLocalAction(), false);
   } finally {
     gate.release();
     await session.close();

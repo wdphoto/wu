@@ -2147,7 +2147,7 @@ async function openSessionAttempt(
         get lastOutcome() {
           return lastOutcome;
         },
-        async readyToReload(priorFailure?: TaskId) {
+        async readyForLocalAction(prior: { run?: TaskId; compaction?: TaskId } = {}) {
           // Idle covers owned tasks, not pending inbox writes. Never hold the
           // admission line while waiting for work (or Escape) to settle.
           await root.waitForIdle(ctx);
@@ -2156,10 +2156,11 @@ async function openSessionAttempt(
               const state = await tx.doc(LiveDoc, root.id);
               return (
                 !state.run &&
-                !state.runFailure &&
+                // A failure predating the local request is not an outcome of
+                // the work it waited for. Reload still supplies no run baseline.
+                (!state.runFailure || state.runFailure.taskId === prior.run) &&
                 !state.compactions?.length &&
-                // Durable keeps an old failure visible until a summary succeeds.
-                (!state.compactionFailure || state.compactionFailure.taskId === priorFailure) &&
+                (!state.compactionFailure || state.compactionFailure.taskId === prior.compaction) &&
                 !(await tx.doc(InboxDoc, root.id)).items.length &&
                 !(await tx.doc(CommandReviewDoc, root.id)).active
               );

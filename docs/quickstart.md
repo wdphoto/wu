@@ -66,7 +66,7 @@ A request not to edit is just an instruction. For enforced project read limits o
 
 ## Run your own commands
 
-In the idle editor, one `!` shares the result. Two keep it local.
+One `!` shares the result with your next prompt. Two keep it local.
 
 | Type in Wu | What happens |
 | --- | --- |
@@ -76,7 +76,7 @@ In the idle editor, one `!` shares the result. Two keep it local.
 
 For example, run `!git diff --stat`, then ask “Which of these files should I review first?” Use `!!` instead if you only want to see the result yourself.
 
-Both forms run `/bin/sh` in the directory where Wu started, with a limited environment. Esc stops the command. Output is capped at 16 KiB. Unsent attachments disappear when you leave. Print mode doesn’t interpret these shortcuts.
+If a turn is active, Wu shows one queued shell command and waits for existing work to finish. `/shell cancel` takes it back without stopping the turn. Both forms run `/bin/sh` in the directory where Wu started, with a limited environment. Esc stops the command. Output is capped at 16 KiB. Unsent attachments disappear when you leave. Print mode doesn’t interpret these shortcuts.
 
 ## Resume a session
 

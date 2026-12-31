@@ -38,6 +38,51 @@ fake.setResponses([
   reply("Ready again."),
 ]);
 
+const shellQueueScenario = process.env.SHELL_QUEUE_TEST;
+if (shellQueueScenario) {
+  fake.setResponses([
+    async (_, options) => {
+      if (shellQueueScenario === "hold-withdrawal") {
+        const signal = options?.signal;
+        assert.ok(signal);
+        process.stderr.write("[turn waiting]");
+        await once(signal, "abort");
+        process.stderr.write("[provider cancelled]");
+        return reply("Cancelled answer.");
+      }
+      const release = once(process, "SIGUSR2");
+      process.stderr.write("[turn waiting]");
+      await release;
+      if (shellQueueScenario === "fail" || shellQueueScenario === "review-after-failure")
+        return reply("", { stopReason: "error", errorMessage: "permanent failure" });
+      if (shellQueueScenario === "length")
+        return reply("Partial answer.", { stopReason: "length" });
+      return reply("First done.");
+    },
+    async ({ messages }) => {
+      if (shellQueueScenario === "review-after-failure") {
+        const release = once(process, "SIGUSR2");
+        process.stderr.write("[review waiting]");
+        await release;
+        return reply("Review finished cleanly.");
+      }
+      const input = JSON.stringify(messages.at(-1));
+      if (input.includes("Follow up")) {
+        assert.doesNotMatch(input, /User shell|local-private-marker/);
+        const release = once(process, "SIGUSR2");
+        process.stderr.write("[follow-up waiting]");
+        await release;
+        return reply("Follow-up done.");
+      }
+      await writeFile("shell-context.json", JSON.stringify(messages));
+      return reply("Later prompt done.");
+    },
+    async ({ messages }) => {
+      await writeFile("shell-context.json", JSON.stringify(messages));
+      return reply("Later prompt done.");
+    },
+  ]);
+}
 if (process.env.METER_TEST)
   fake.setResponses([reply("Streaming. " + "live ".repeat(50) + "Finished.")]);
 if (process.env.REVIEW_TIMELINE_TEST) {
@@ -221,7 +266,7 @@ async function holdDequeue() {
   process.stderr.write("[dequeue held]");
   await releaseDequeue.promise;
 }
-if (shutdownBoundary === "abort") {
+if (shutdownBoundary === "abort" || shellQueueScenario === "hold-withdrawal") {
   const openHarness = Harness.open;
   Harness.open = async (...args) => {
     const harness = await openHarness(...args);
@@ -229,7 +274,15 @@ if (shutdownBoundary === "abort") {
     let aborted = 0;
     harness.abortSubmission = async (...args) => {
       const outcome = await abortSubmission(...args);
-      if (outcome === "aborted" && ++aborted === 2) await holdDequeue();
+      if (outcome === "aborted") {
+        aborted++;
+        if (shutdownBoundary === "abort" && aborted === 2) await holdDequeue();
+        if (shellQueueScenario === "hold-withdrawal" && aborted === 1) {
+          const release = once(process, "SIGUSR2");
+          process.stderr.write("[withdrawal held]");
+          await release;
+        }
+      }
       return outcome;
     };
     return harness;
@@ -254,6 +307,26 @@ const session = await open(
     : undefined,
   false,
 );
+if (shellQueueScenario === "hold-idle") {
+  const ready = session.readyForLocalAction;
+  const shutdown = Promise.withResolvers<void>();
+  session.readyForLocalAction = async (prior) => {
+    const result = await ready(prior);
+    assert.equal(result, true, "the held check would otherwise authorize the shell to run");
+    const release = once(process, "SIGUSR2");
+    process.stderr.write("[shell idle check held]");
+    await Promise.race([release, shutdown.promise]);
+    process.stderr.write("[shell idle check released]");
+    return result;
+  };
+  const close = session.close;
+  session.close = async () => {
+    shutdown.resolve();
+    // Let the deliberately stale successful snapshot return to the stopped TUI.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await close();
+  };
+}
 if (shutdownBoundary) {
   const finished = Promise.withResolvers<void>();
   let dequeuing = false;
@@ -331,9 +404,9 @@ if (scenario) {
       },
     ]);
   }
-  const ready = session.readyToReload;
+  const ready = session.readyForLocalAction;
   let checks = 0;
-  session.readyToReload = async (priorFailure) => {
+  session.readyForLocalAction = async (priorFailure) => {
     const result = await ready(priorFailure);
     if (scenario === "tools" || scenario === "compact" || scenario === "literal") {
       const snapshot = await session.root.watch(ctx);
@@ -523,7 +596,11 @@ if (session.recovery) {
         return reply("Recovered follow-up answer.");
       },
     ]);
-  } else if (process.env.COPIED_RECOVERY_TEST !== "abort") {
+  } else if (
+    shellQueueScenario !== "length" &&
+    shellQueueScenario !== "manual-compaction" &&
+    process.env.COPIED_RECOVERY_TEST !== "abort"
+  ) {
     fake.setResponses([reply("Finished the command."), reply("Follow-up answered.")]);
   }
 }

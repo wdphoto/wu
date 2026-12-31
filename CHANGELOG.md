@@ -10,6 +10,7 @@ Versions 0.0.50 through 0.0.56 are development builds, not published releases.
 
 ### Changed
 
+- Shell commands entered during a turn can queue until Wu is idle without interrupting the model. `/shell cancel` takes the command back before it runs.
 - Reviews now stay in the transcript. The row shows the latest recorded action and the outcome; expand it for recent calls and the full report. The separate Rex review viewer and temporary preview switch are removed.
 - Consecutive successful reads now collapse to a single numbered summary. Expand it for filenames, then open individual results. The draft has a two-cell inset inside its frame when space permits.
 - Assistant code blocks now have language labels and syntax highlighting. The default theme uses terminal colors for code and the output rate. Dark and light themes add code shading and a rate fade. Thinking shows a folded line count while replies stream, not just after they finish.

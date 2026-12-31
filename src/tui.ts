@@ -57,7 +57,7 @@ import { reviewCommand } from "./review-command.js";
 import { commandName } from "./commands.js";
 import { thinkingLevels } from "./preferences.js";
 
-const help = `/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId|cancel] · /thinking [level] · /theme [dark|light|terminal] · /reload [cancel] · /compact [instructions] · ${reviewCommand.usage} · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit`;
+const help = `/new · /continue · /resume · /session · /usage · /context · /instructions · /model [provider/modelId|cancel] · /thinking [level] · /theme [dark|light|terminal] · /reload [cancel] · /shell cancel · /compact [instructions] · ${reviewCommand.usage} · /earlier · /fold N · /more N · /restore N · /dismiss [N] · /copy · /mcp [login|logout|reconnect|enable|disable server] · /hotkeys · Ctrl+X copy · Ctrl+G external editor · Ctrl+T thinking · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab cycles thinking · Ctrl+P/N prompt history · Ctrl+R inspect · Ctrl+O all tools · !command share with next prompt · !!command local only · Esc abort · /quit`;
 const hotkeys =
   "Enter steer · Alt+Enter follow-up · Alt+Up edit queued prompts · Ctrl+L model picker · Option+M provider models · Option+P providers · Option+L thinking levels · Shift+Tab thinking · Ctrl+P/N history · Ctrl+R inspect rows (↑/↓ move, Enter act, Esc return) · Ctrl+O tools · Ctrl+X copy last answer · Ctrl+G external editor · Ctrl+T thinking visibility · Esc abort";
 
@@ -289,6 +289,10 @@ async function edit(
     root.entries(query, limit, undefined, context),
   );
   let view = transcript.merge(watch.value);
+  // Standalone and background compactions can outlast /continue's waiter.
+  const recoveredCompactions = new Set(
+    session.recovery ? live(view).compactions?.map(({ taskId }) => taskId) : undefined,
+  );
   let note: string | { kind: "context" } = session.notice ?? "";
   let timelineNotice = "";
   if (options.reloaded)
@@ -296,6 +300,9 @@ async function edit(
   let shell: AbortController | undefined;
   let shellWork: Promise<void> | undefined;
   let pendingShell = "";
+  let queuedShell:
+    | { text: string; prior: { run?: TaskId; compaction?: TaskId }; checking?: boolean }
+    | undefined;
   /** Text restored from history; it is resent literally, never as a command or template. */
   let literalDraft: string | undefined;
   /** Exact normalized restored text resent when the literal draft is untouched. */
@@ -331,7 +338,13 @@ async function edit(
     inspect,
     inspecting,
     clearStatus,
-  } = screen(session, exit.reject, () => !!pendingReload);
+  } = screen(session, exit.reject, () => {
+    if (queuedShell) {
+      const preview = truncateToWidth(clean(queuedShell.text).replace(/\s+/g, " "), 44);
+      return `Shell queued · /shell cancel · ${preview}`;
+    }
+    if (pendingReload) return "Reload queued · /reload cancel";
+  });
   function statusNote(text: string) {
     note = "";
     setStatus(text);
@@ -598,6 +611,7 @@ async function edit(
         timelines,
       );
       syncReviews();
+      void drainShell();
     } catch (error) {
       exit.reject(error);
     }
@@ -1516,6 +1530,7 @@ async function edit(
     if (next) {
       if (running.size > 1 || (!session.recovery && busy())) throw Error("Esc to stop work first");
       pendingReload = undefined;
+      queuedShell = undefined;
       exit.resolve(next);
     } else if (cmd === "/theme") {
       if (arg) {
@@ -1722,7 +1737,10 @@ async function edit(
       standaloneReviews++;
       try {
         const result = await session.foregroundCommand.run(session, rest);
-        if (result) note = result;
+        if (result) {
+          note = result;
+          cancelQueuedShell("Shell not run: review did not finish cleanly");
+        }
         // Keep a runtime launch warning that arrived while the review ran.
       } finally {
         standaloneReviews--;
@@ -1752,7 +1770,7 @@ async function edit(
     const revisionAtCheck = revision;
     let ready = false;
     try {
-      ready = await session.readyToReload(request.priorFailure);
+      ready = await session.readyForLocalAction({ compaction: request.priorFailure });
     } catch {
       // An unavailable snapshot is not permission to leave this session.
     }
@@ -1782,8 +1800,10 @@ async function edit(
     render();
   }
 
-  function run(action: () => Promise<void>) {
+  function run(action: () => Promise<void>, kind?: "conversation-work") {
     if (pendingReload?.checking) pendingReload = { priorFailure: pendingReload.priorFailure };
+    // The old idle snapshot must not be used after another local action starts.
+    if (queuedShell?.checking) queuedShell = { ...queuedShell, checking: false };
     const work = Promise.resolve()
       .then(action)
       .catch((err) => {
@@ -1794,6 +1814,8 @@ async function edit(
           // keeps the primary turn failure visible in the note.
           if (!note) note = err.message;
         } else note = String(err);
+        if (kind === "conversation-work" && !(err instanceof Cancelled))
+          cancelQueuedShell("Shell not run: waiting work failed");
       })
       .finally(() => {
         running.delete(work);
@@ -1805,9 +1827,9 @@ async function edit(
   }
   // A newer draft may have been typed and then deliberately erased.
   let revision = 0;
-  // A reload control is not a replacement prompt. Pi clears the editor
-  // before submit, so capture the retry owner on Enter and restore it only
-  // for that control. A user clearing a different draft loses the old owner.
+  // Reload and shell controls aren't replacement prompts. Pi clears the
+  // editor before submit, so capture the retry owner before that clear.
+  // A user clearing a different draft loses the old owner.
   let retryOwner: symbol | undefined;
   let ownerBeforeSubmit: symbol | undefined;
   editor.onDraftChange = (value) => {
@@ -1822,6 +1844,55 @@ async function edit(
       literalEditor = undefined;
     }
   };
+  function startShell(text: string) {
+    shellOutput.setText("");
+    clearStatus();
+    shell = new AbortController();
+    note = "Shell running · Esc to stop";
+    shellWork = runShell(text, shell);
+    render();
+  }
+  function cancelQueuedShell(message: string) {
+    const request = queuedShell;
+    if (!request) return;
+    queuedShell = undefined;
+    // A pending Alt+Up handoff will read the editor and resend it as literal
+    // prompt text later. Don't put a local command in a draft it owns.
+    const canRestore =
+      !dequeuing && !editorWork && !editor.getExpandedText() && literalDraft === undefined;
+    if (canRestore) editor.setText(request.text);
+    note = [typeof note === "string" ? note : "", message + (canRestore ? " · draft kept" : "")]
+      .filter(Boolean)
+      .join("\n");
+  }
+  async function drainShell() {
+    const request = queuedShell;
+    // Track local sends through their receipts as well as the Durable watch:
+    // its idle frame can arrive before a failed send or a follow-up settles.
+    if (
+      !request ||
+      request.checking ||
+      stopped ||
+      options.signal?.aborted ||
+      running.size ||
+      busy() ||
+      editorWork
+    )
+      return;
+    request.checking = true;
+    const ready = await session.readyForLocalAction(request.prior).catch(() => false);
+    // Cancel, shutdown, or another admission can win while the check is in flight.
+    if (queuedShell !== request || stopped || options.signal?.aborted) return;
+    request.checking = false;
+    if (running.size || busy() || editorWork) return;
+    if (!ready || session.recovery || pendingReload || !session.checkoutAvailable()) {
+      cancelQueuedShell("Shell not run: session or checkout unavailable");
+      render();
+      return;
+    }
+    queuedShell = undefined;
+    startShell(request.text);
+  }
   async function runShell(text: string, controller: AbortController) {
     const local = text.startsWith("!!");
     const command = text.slice(local ? 2 : 1);
@@ -1849,13 +1920,28 @@ async function edit(
   // A model/thinking selection is in flight (deferred run() or Radius wait).
   // Picker shortcuts must not overtake it or snapshot the old pin.
   let selecting = 0;
+  function isShellDraft() {
+    // A paste marker can trigger automatic quoting on Enter. Quoting protects
+    // dispatch, but isn't permission to merge that text into a prompt.
+    return literalDraft === undefined && /^\\*!/.test(editor.getExpandedText().trimStart());
+  }
   function dequeue() {
     if (dequeuing) return;
+    if (isShellDraft()) {
+      statusNote("Clear the shell draft before Alt+Up");
+      return;
+    }
     dequeuing = true;
     run(async () => {
       try {
+        let keptShellDraft = false;
         const { restored, skipped } = await session.dequeue((texts) => {
           if (stopped) return false;
+          // The draft may have changed while Durable settled the withdrawals.
+          if (isShellDraft()) {
+            keptShellDraft = true;
+            return false;
+          }
           const draft = editor.getExpandedText();
           // An existing restored literal draft keeps its exact stored raw text,
           // without the display-only backslash that quotes a leading `!`.
@@ -1869,6 +1955,10 @@ async function edit(
           return true;
         });
         if (stopped) return;
+        if (keptShellDraft) {
+          statusNote("Shell draft kept · use /restore for withdrawn prompts");
+          return;
+        }
         const restoredNote = restored
           ? `restored ${restored} queued prompt${restored === 1 ? "" : "s"} to the editor`
           : "";
@@ -1914,6 +2004,17 @@ async function edit(
     literalRaw = undefined;
     literalEditor = undefined;
     const cmd = literal ? undefined : commandName(text);
+    if (cmd === "/shell") {
+      // Like /reload cancel, this control isn't a new submission. A still
+      // pending prompt may need to restore its draft on rejected admission.
+      retryOwner = ownerBeforeSubmit;
+      note = "";
+      if (text.slice(cmd.length).trim() !== "cancel") note = "Use /shell cancel.";
+      else if (!queuedShell) note = "No shell queued";
+      else cancelQueuedShell("Shell canceled");
+      render();
+      return;
+    }
     // These controls neither submit a second prompt nor consume the shell
     // reservation. Keeping one as a draft would displace a rejected send.
     const reloadControl =
@@ -1933,27 +2034,50 @@ async function edit(
       render();
       return;
     }
+    const startsWork =
+      cmd === "/compact" || cmd === "/continue" || cmd === session.foregroundCommand.name;
+    if (queuedShell && (!cmd || startsWork || cmd === "/reload")) {
+      editor.setText(value);
+      restoreLiteral(literalReset, literalRawReset);
+      note = "Draft kept until shell runs · /shell cancel to take it back";
+      render();
+      return;
+    }
     shellOutput.setText("");
     if (!literal && input.startsWith("!")) {
-      if (
-        running.size ||
-        busy() ||
-        (!text.startsWith("!!") && pendingShell.length + text.length > 48000)
-      ) {
+      const local = text.startsWith("!!");
+      const command = text.slice(local ? 2 : 1);
+      let refusal: string | undefined;
+      if (session.readOnly) refusal = "Shell unavailable in read-only mode.";
+      else if (!session.checkoutAvailable())
+        refusal = "Shell unavailable: checkout changed or unavailable.";
+      else if (!command.trim()) refusal = "Expected a shell command.";
+      // Resumed sends have no live receipt callback to report a length stop.
+      else if (
+        resuming ||
+        live(view).compactions?.some(({ taskId }) => recoveredCompactions.has(taskId))
+      )
+        refusal = "Draft kept · wait for recovered work to settle";
+      else if (pendingReload) refusal = "Draft kept · /reload cancel before queueing shell";
+      else if (!local && pendingShell.length + text.length > 48000)
+        refusal = "Send pending shell context first.";
+      if (refusal) {
         editor.setText(value);
-        note =
-          running.size || busy()
-            ? "Shell unavailable while busy."
-            : "Send pending shell context first.";
+        note = refusal;
         render();
-        return;
+      } else if (running.size || busy()) {
+        const state = live(view);
+        queuedShell = {
+          text,
+          prior: { run: state.runFailure?.taskId, compaction: state.compactionFailure?.taskId },
+        };
+        editor.setText("");
+        note = "";
+        render();
+      } else {
+        editor.setText("");
+        startShell(text);
       }
-      editor.setText("");
-      clearStatus();
-      shell = new AbortController();
-      note = "Shell running · Esc to stop";
-      shellWork = runShell(text, shell);
-      render();
       return;
     }
     remember(text);
@@ -1990,13 +2114,16 @@ async function edit(
     if (cmd) {
       const selectionCommand = cmd === "/model" || cmd === "/thinking";
       if (selectionCommand) selecting++;
-      return run(async () => {
-        try {
-          await command(cmd, text);
-        } finally {
-          if (selectionCommand) selecting--;
-        }
-      });
+      return run(
+        async () => {
+          try {
+            await command(cmd, text);
+          } finally {
+            if (selectionCommand) selecting--;
+          }
+        },
+        startsWork ? "conversation-work" : undefined,
+      );
     }
     note = "";
     timelineNotice = "";
@@ -2034,6 +2161,8 @@ async function edit(
               if (outcome.stopReason !== "stop") pendingReload = undefined;
               if (outcome.incomplete)
                 note = "Reply stopped at the output limit; output is incomplete.";
+              if (outcome.stopReason !== "stop")
+                cancelQueuedShell("Shell not run: incomplete turn");
             },
           },
         );
@@ -2049,7 +2178,7 @@ async function edit(
       } finally {
         sends--;
       }
-    });
+    }, "conversation-work");
   }
   editor.onSubmit = (value) => submit(value, "steer");
   editor.pickerOpen = () => picker !== undefined;
@@ -2219,15 +2348,22 @@ async function edit(
     } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       if (session.recovery && matchesKey(data, "ctrl+c")) {
         if (!running.size) exit.resolve("quit");
-      } else if (session.recovery || busy() || running.size)
+      } else if (session.recovery || busy() || running.size) {
+        note = "";
+        cancelQueuedShell("Shell not run: stopped");
         run(async () => {
-          note = "";
           timelineNotice = "";
           pendingReload = undefined;
           await session.abort();
         });
-      else if (matchesKey(data, "ctrl+c")) exit.resolve("quit");
-      else {
+      } else if (matchesKey(data, "ctrl+c")) {
+        queuedShell = undefined;
+        exit.resolve("quit");
+      } else if (queuedShell) {
+        note = "";
+        cancelQueuedShell("Shell canceled");
+        render();
+      } else {
         shellOutput.setText("");
         note = "";
         timelineNotice = "";

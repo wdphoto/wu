@@ -20,6 +20,7 @@ const coreDescriptions = {
   "/restore": undefined,
   "/resume": "Choose session",
   "/session": "Show session details",
+  "/shell": undefined,
   "/theme": "Choose dark, light or terminal",
   "/thinking": "Set thinking level",
   "/usage": "Last turn tokens",
