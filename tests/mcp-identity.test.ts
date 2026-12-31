@@ -138,14 +138,12 @@ test("plain names split the server and tool unambiguously", {
       mcpServers: {
         a: {
           command: process.execPath,
-          args: [fixtureServer],
-          env: { TOOL_NAMES: "b__c", CALL_LOG: log },
+          args: [fixtureServer, "--calls", "--names=" + "b__c"],
           exposure: "direct",
         },
         a__b: {
           command: process.execPath,
-          args: [fixtureServer],
-          env: { TOOL_NAMES: "c", CALL_LOG: log },
+          args: [fixtureServer, "--calls", "--names=" + "c"],
           exposure: "direct",
         },
       },
@@ -287,7 +285,7 @@ for (const initial of [["a-b"], ["a-b", "a_b"]]) {
   });
 }
 
-async function writeStdioConfig(cwd: string, server: string, names: string[], log: string) {
+async function writeStdioConfig(cwd: string, server: string, names: string[]) {
   const path = join(cwd, ".wu-test-mcp.json");
   await writeFile(
     path,
@@ -295,8 +293,7 @@ async function writeStdioConfig(cwd: string, server: string, names: string[], lo
       mcpServers: {
         [server]: {
           command: process.execPath,
-          args: [fixtureServer],
-          env: { TOOL_NAMES: names.join(","), CALL_LOG: log },
+          args: [fixtureServer, "--calls", "--names=" + names.join(",")],
           exposure: "direct",
         },
       },
@@ -349,10 +346,10 @@ test("reopening with a reversed colliding list keeps the prepared raw target", {
   const cwd = await workspace(t);
   const file = join(cwd, "session.sqlite");
   const log = join(cwd, "calls");
-  await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"], log);
+  await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"]);
   await crash(cwd, file, "mcp-prepared");
   assert.equal(existsSync(log), false);
-  const path = await writeStdioConfig(cwd, "fixture", ["a.b", "a_b", "a-b"], log);
+  const path = await writeStdioConfig(cwd, "fixture", ["a.b", "a_b", "a-b"]);
   const { open, fake } = fauxSession(cwd, file);
   fake.setResponses([reply("done")]);
   const session = await open(undefined, false, {
@@ -376,10 +373,10 @@ for (const next of ["a_b", `a_b_${oldHash}`]) {
     const cwd = await workspace(t);
     const file = join(cwd, "session.sqlite");
     const log = join(cwd, "calls");
-    await writeStdioConfig(cwd, "fixture", ["a-b"], log);
+    await writeStdioConfig(cwd, "fixture", ["a-b"]);
     await crash(cwd, file, "mcp-prepared");
     assert.equal(existsSync(log), false);
-    const path = await writeStdioConfig(cwd, "fixture", [next], log);
+    const path = await writeStdioConfig(cwd, "fixture", [next]);
     const { open, fake } = fauxSession(cwd, file);
     fake.setResponses([reply("done")]);
     const session = await open(undefined, false, {
@@ -403,10 +400,10 @@ test("reopening after a server rename cannot redirect the prepared call", {
   const cwd = await workspace(t);
   const file = join(cwd, "session.sqlite");
   const log = join(cwd, "calls");
-  await writeStdioConfig(cwd, "a-b", ["echo"], log);
+  await writeStdioConfig(cwd, "a-b", ["echo"]);
   await crash(cwd, file, "mcp-prepared", { MCP_TARGET_DESCRIPTION: "example echo" });
   assert.equal(existsSync(log), false);
-  const path = await writeStdioConfig(cwd, "a_b", ["echo"], log);
+  const path = await writeStdioConfig(cwd, "a_b", ["echo"]);
   const { open, fake } = fauxSession(cwd, file);
   fake.setResponses([reply("done")]);
   const session = await open(undefined, false, {
@@ -464,7 +461,7 @@ test("a pending legacy generation cannot dispatch after upgrade", {
   const cwd = await workspace(t);
   const file = join(cwd, "session.sqlite");
   const log = join(cwd, "calls");
-  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"], log);
+  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"]);
   await crash(cwd, file, "mcp-legacy-pending-generation");
   assert.equal(existsSync(log), false);
   clearMcpNaming(file);
@@ -493,7 +490,7 @@ test("a pending call from pre-fix naming is refused after upgrade", {
   const cwd = await workspace(t);
   const file = join(cwd, "session.sqlite");
   const log = join(cwd, "calls");
-  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"], log);
+  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"]);
   await crash(cwd, file, "mcp-prepared-legacy");
   assert.equal(existsSync(log), false);
   clearMcpNaming(file);
@@ -527,7 +524,7 @@ test("a taskless legacy sequential MCP slot is refused after upgrade", {
   const cwd = await workspace(t);
   const file = join(cwd, "session.sqlite");
   const log = join(cwd, "calls");
-  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"], log);
+  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"]);
   await crash(cwd, file, "mcp-prepared-legacy-sequential");
   assert.equal(existsSync(log), false);
   clearMcpNaming(file);
@@ -553,7 +550,7 @@ test("a taskless legacy codemode script still runs without MCP", {
   const cwd = await workspace(t);
   const file = join(cwd, "session.sqlite");
   const log = join(cwd, "calls");
-  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"], log);
+  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"]);
   await crash(cwd, file, "mcp-prepared-legacy-sequential-script");
   clearMcpNaming(file);
   const { open, fake } = fauxSession(cwd, file);
@@ -580,7 +577,7 @@ test("a legacy pending script cannot resolve an old MCP name after upgrade", {
   const cwd = await workspace(t);
   const file = join(cwd, "session.sqlite");
   const log = join(cwd, "calls");
-  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"], log);
+  const path = await writeStdioConfig(cwd, "fixture", ["a-b", "a_b"]);
   await crash(cwd, file, "mcp-prepared-legacy-codemode");
   assert.equal(existsSync(log), false);
   clearMcpNaming(file);

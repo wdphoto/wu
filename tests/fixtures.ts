@@ -1,7 +1,7 @@
 /** Share the recipe, not the state. Each test gets its own files and model queue. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -26,6 +26,20 @@ export async function workspace(t: TestContext) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   // On macOS the child sees /private/var, not /var. Session keys need identical paths.
   return realpath(dir);
+}
+
+// Only for serial tests: TMPDIR is process-wide. Keep spills separate from
+// project files and let workspace clean them up even if an assertion fails.
+export async function spillDirectory(t: TestContext, marker: string) {
+  const dir = join(await workspace(t), marker);
+  await mkdir(dir, { mode: 0o700 });
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  });
+  return dir;
 }
 
 export function fauxSession(

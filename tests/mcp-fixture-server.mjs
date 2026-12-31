@@ -1,12 +1,35 @@
 // Deterministic stdio MCP fixture for Wu's offline tests.
-import { appendFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, writeFileSync } from "node:fs";
 import process from "node:process";
 
-if (process.env.MARKER) writeFileSync(process.env.MARKER, "started");
-
-if (process.env.PID_LOG) appendFileSync(process.env.PID_LOG, `${process.pid}\n`);
+// Only explicit arguments control the fixture. A real MCP child inherits the
+// host environment, which must never supply paths for test writes.
+const controls = process.argv.slice(2);
+function appendLog(file, line) {
+  const flags =
+    constants.O_CREAT |
+    constants.O_WRONLY |
+    constants.O_APPEND |
+    constants.O_NOFOLLOW |
+    constants.O_NONBLOCK;
+  const fd = openSync(file, flags, 0o600);
+  try {
+    // Check and append through the same descriptor. O_NOFOLLOW alone permits hard links.
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) throw Error("Expected a private fixture log");
+    writeFileSync(fd, `${line}\n`);
+  } finally {
+    closeSync(fd);
+  }
+}
+if (controls.includes("--started")) writeFileSync("started", "started", { flag: "wx" });
+if (controls.includes("--pids")) appendLog("pids", process.pid);
 let extraTool = false;
-const customTools = process.env.TOOL_NAMES?.split(",").filter(Boolean);
+const customTools = controls
+  .find((arg) => arg.startsWith("--names="))
+  ?.slice("--names=".length)
+  .split(",")
+  .filter(Boolean);
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=";
 
@@ -96,7 +119,7 @@ function reply(id, result) {
 }
 
 async function call(name, args) {
-  if (process.env.CALL_LOG) appendFileSync(process.env.CALL_LOG, `${name}\n`);
+  if (controls.includes("--calls")) appendLog("calls", name);
   if (customTools?.length) {
     if (customTools.includes(name)) return { content: [{ type: "text", text: `receipt ${name}` }] };
     throw new Error(`Unknown fixture tool ${name}`);
@@ -110,7 +133,15 @@ async function call(name, args) {
     };
   if (name === "fail")
     return { content: [{ type: "text", text: "fixture failure" }], isError: true };
-  if (name === "big") return { content: [{ type: "text", text: "x".repeat(25_000) }] };
+  if (name === "big")
+    return {
+      content: [
+        {
+          type: "text",
+          text: "HEAD" + "x".repeat(12_494) + "CENTER" + "x".repeat(12_492) + "TAIL",
+        },
+      ],
+    };
   if (name === "image") return { content: [{ type: "image", data: png, mimeType: "image/png" }] };
   if (name === "wait") {
     await new Promise((resolve) => setTimeout(resolve, Number(args.ms) || 0));
@@ -169,8 +200,8 @@ process.stdin.on("data", (chunk) => {
     } else if (message.method === "ping") {
       reply(message.id, {});
     } else if (message.method === "tools/list") {
-      if (process.env.HOLD_LIST) {
-        writeFileSync(process.env.HOLD_LIST, String(process.pid));
+      if (controls.includes("--discovery")) {
+        writeFileSync("discovery", String(process.pid), { flag: "wx" });
         continue;
       }
       reply(message.id, { tools: tools() });

@@ -3,8 +3,8 @@ import { Harness } from "@earendil-works/pi-durable";
 import { lockSession } from "../dist/storage.js";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, readdir, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -18,7 +18,15 @@ import { live } from "../dist/session.js";
 import { screen } from "../dist/screen.js";
 import { rows } from "../dist/transcript.js";
 import { project } from "../dist/storage.js";
-import { crash, fixture, fauxSession, runCli, withHome, workspace } from "./fixtures.ts";
+import {
+  crash,
+  fixture,
+  fauxSession,
+  runCli,
+  withHome,
+  workspace,
+  spillDirectory,
+} from "./fixtures.ts";
 
 const withCodemode = [...defaultToolNames, "codemode"] as const;
 
@@ -94,17 +102,28 @@ text(list.output);`,
 
 test("codemode reads a Bash spill while the model gets only the direct call's tail", async (t) => {
   const { cwd, fake, open } = await fixture(t);
+  const spills = await spillDirectory(t, "truncated-middle-marker");
   // Leave more than a preview on either side of the marker, but stay below 1 MiB.
   const padding = "x".repeat(60_000);
   const output = `${padding}middle-marker${padding}end-marker`;
   await writeFile(join(cwd, "sample.txt"), output);
   const command = "cat sample.txt";
   let direct = "";
+  let notice = "";
   let nested = "";
   fake.setResponses([
     reply(call("bash", { command }), { stopReason: "toolUse" }),
     ({ messages }) => {
-      direct = JSON.stringify(messages.at(-1)?.content);
+      const result = messages.at(-1);
+      if (result?.role === "toolResult") {
+        // Only the first part is the preview. The notice can contain marker text in its path.
+        const [tail, ...details] = result.content;
+        if (tail?.type === "text") direct = tail.text;
+        notice = details
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n");
+      }
       return reply(
         call("codemode", {
           code: `const r = await tools.bash({ command: ${JSON.stringify(command)} });
@@ -124,9 +143,22 @@ text([r.output.length, r.output.includes("middle-marker"), r.truncated].join(":"
   } finally {
     await session.close();
   }
-  assert.ok(direct.includes("end-marker"));
+  const logs = (await readdir(spills, { recursive: true })).filter((name) => name.endsWith(".log"));
+  assert.equal(logs.length, 2);
+  for (const log of logs) {
+    const path = join(spills, log);
+    // Bash protects each log with a private parent rather than a file mode.
+    assert.notEqual(dirname(path), spills);
+    assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
+    assert.equal(await readFile(path, "utf8"), output);
+  }
+  const saved = logs.map((log) => join(spills, log)).find((path) => notice.includes(path));
+  assert.ok(saved);
+  const warning = notice.replaceAll(saved, "");
+  assert.match(warning, /truncated/i);
+  assert.doesNotMatch(warning, /middle-marker|end-marker/);
+  assert.ok(direct.endsWith("end-marker"));
   assert.ok(!direct.includes("middle-marker"));
-  assert.ok(/truncated/i.test(direct));
   assert.ok(nested.includes(`${output.length}:true:false`));
   assert.doesNotMatch(nested, /middle-marker|end-marker/);
 });

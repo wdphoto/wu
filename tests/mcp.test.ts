@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -22,7 +33,15 @@ import { McpManager } from "../dist/mcp.js";
 import { runMcpCommand } from "../dist/mcp-cli.js";
 import manifest from "../package.json" with { type: "json" };
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { cli, crash, fauxSession, runCli, withHome, workspace } from "./fixtures.ts";
+import {
+  cli,
+  crash,
+  fauxSession,
+  runCli,
+  withHome,
+  workspace,
+  spillDirectory,
+} from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 import { barrier } from "./gates.ts";
 
@@ -53,6 +72,53 @@ async function waitUntil(condition: () => boolean, description: string) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
+
+test("stdio fixture ignores inherited controls and refuses redirected logs", async (t) => {
+  const root = await workspace(t);
+  const cwd = join(root, "checkout");
+  await mkdir(cwd);
+  const targets = {
+    MARKER: join(root, "marker"),
+    HOLD_LIST: join(root, "hold"),
+    PID_LOG: join(root, "pids"),
+    CALL_LOG: join(root, "calls"),
+  };
+  for (const path of Object.values(targets)) await writeFile(path, "untouched");
+  const input = [
+    { id: 1, method: "tools/list" },
+    { id: 2, method: "tools/call", params: { name: "echo", arguments: { text: "control" } } },
+  ]
+    .map((message) => JSON.stringify(message) + "\n")
+    .join("");
+  function run(...args: string[]) {
+    const result = spawnSync(process.execPath, [fixtureServer, ...args], {
+      cwd,
+      input,
+      encoding: "utf8",
+      timeout: 5000,
+      env: { ...targets, TOOL_NAMES: "inherited-name" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  }
+  const normal = run();
+  for (const path of Object.values(targets))
+    assert.equal(await readFile(path, "utf8"), "untouched");
+  assert.match(normal, /"tools":/);
+  assert.doesNotMatch(normal, /inherited-name/);
+  assert.match(normal, /echo:control/);
+  assert.deepEqual(await readdir(cwd), []);
+  await symlink(targets.CALL_LOG, join(cwd, "calls"));
+  const controlled = run("--started", "--calls");
+  assert.equal(await readFile(join(cwd, "started"), "utf8"), "started");
+  assert.match(controlled, /"isError":true/);
+  assert.equal(await readFile(targets.CALL_LOG, "utf8"), "untouched");
+  await unlink(join(cwd, "calls"));
+  await link(targets.CALL_LOG, join(cwd, "calls"));
+  const hardLinked = run("--calls");
+  assert.equal(await readFile(targets.CALL_LOG, "utf8"), "untouched");
+  assert.match(hardLinked, /"isError":true/);
+});
 
 test("mcp config validates entries, exposures, auth and Wu-owned path", async (t) => {
   const dir = await workspace(t);
@@ -199,8 +265,24 @@ test("direct MCP tools are declared to the model and use resolved env", async (t
   }
 });
 
+async function checkMcpSpill(dir: string) {
+  const files = (await readdir(dir)).filter((name) => name.startsWith("wu-mcp-"));
+  assert.equal(files.length, 1);
+  const [file] = files;
+  assert.ok(file);
+  const path = join(dir, file);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal(
+    await readFile(path, "utf8"),
+    "HEAD" + "x".repeat(12494) + "CENTER" + "x".repeat(12492) + "TAIL",
+  );
+  return path;
+}
+
 test("MCP output limits, errors, images and tools/list changes", async (t) => {
   const dir = await workspace(t);
+  // The saved path is part of the message, not part of the preview.
+  const spills = await spillDirectory(t, 'CENTER"');
   const path = await writeConfig(dir, fixtureConfig({ exposure: "direct" }));
   const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
   let bigResult = "";
@@ -216,19 +298,18 @@ test("MCP output limits, errors, images and tools/list changes", async (t) => {
       { stopReason: "toolUse" },
     ),
     ({ messages }) => {
-      const results = messages.filter((message) => message.role === "toolResult") as unknown as {
-        content: unknown;
-        isError?: boolean;
-      }[];
-      const big = results.find((item) => JSON.stringify(item.content).includes("wu-mcp-"));
-      bigResult = JSON.stringify(big?.content ?? "");
-      const fail = results.find((item) => JSON.stringify(item.content).includes("fixture failure"));
-      failError = fail?.isError === true;
-      imageSeen = results.some(
-        (item) =>
-          Array.isArray(item.content) &&
-          item.content.some((part: { type?: string }) => part.type === "image"),
-      );
+      const results = messages.filter((message) => message.role === "toolResult");
+      const big = results.find((item) => item.toolName === "mcp__fixture__big");
+      bigResult =
+        big?.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n") ?? "";
+      const fail = results.find((item) => item.toolName === "mcp__fixture__fail");
+      failError =
+        fail?.isError === true &&
+        fail.content.some((part) => part.type === "text" && part.text.includes("fixture failure"));
+      imageSeen = results.some((item) => item.content.some((part) => part.type === "image"));
       return reply(call("mcp__fixture__change", {}), { stopReason: "toolUse" });
     },
     reply("done"),
@@ -237,7 +318,12 @@ test("MCP output limits, errors, images and tools/list changes", async (t) => {
   try {
     assert.equal(await session.send("exercise mcp"), "done");
     assert.ok(bigResult.length < 22_000, "large output is bounded");
-    assert.match(bigResult, /wu-mcp-/);
+    const saved = await checkMcpSpill(spills);
+    assert.ok(bigResult.includes(saved));
+    const preview = bigResult.replaceAll(saved, "");
+    assert.match(preview, /HEAD/);
+    assert.match(preview, /TAIL/);
+    assert.doesNotMatch(preview, /CENTER/);
     assert.equal(failError, true);
     assert.equal(imageSeen, true);
     await waitUntil(
@@ -253,6 +339,7 @@ test("MCP output limits, errors, images and tools/list changes", async (t) => {
 
 test("codemode exposure activates codemode and waits for pending MCP namespaces", async (t) => {
   const dir = await workspace(t);
+  const spills = await spillDirectory(t, "script");
   const path = await writeConfig(dir, fixtureConfig({}));
   const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
   let scriptResult = "";
@@ -297,6 +384,7 @@ catch (error) { text(error.message); }`,
     assert.match(scriptResult, /true:fixture failure/);
     assert.match(scriptResult, /image\/png:iVBORw0K/);
     assert.match(scriptResult, /full-length=25000/);
+    await checkMcpSpill(spills);
     assert.match(scriptResult, /structuredOutput that does not match its schema/);
   } finally {
     await session.close();
@@ -333,9 +421,9 @@ test("deferred MCP exposure installs tool_search and loads a tool", async (t) =>
 
 test("tool_search loads deferred tools but never promotes codemode-exposed tools", async (t) => {
   const dir = await workspace(t);
-  const callLog = join(dir, "calls.log");
+  const callLog = join(dir, "calls");
   const path = await writeConfig(dir, {
-    code: stdio("code", { exposure: "codemode", env: { CALL_LOG: callLog } }),
+    code: stdio("code", { exposure: "codemode", args: [fixtureServer, "--calls"] }),
     defer: stdio("defer", { exposure: "deferred" }),
   });
   const { fake, open } = await fauxSession(dir, join(dir, "session.sqlite"));
@@ -380,7 +468,7 @@ test("read-only sessions never load MCP config or start servers", async (t) => {
   const path = await writeConfig(dir, {
     fixture: stdio("fixture", {
       exposure: "direct",
-      env: { MARKER: marker },
+      args: [fixtureServer, "--started"],
     }),
   });
   const previous = process.cwd();
@@ -410,9 +498,9 @@ test("changing checkout blocks MCP tool execution", {
   await writeFile(join(cwd, "AGENTS.md"), "original");
   const started = join(dir, "started");
   const go = join(dir, "go");
-  const callLog = join(dir, "mcp-calls.log");
+  const callLog = join(dir, "moved", "calls");
   const path = await writeConfig(dir, {
-    fixture: stdio("fixture", { exposure: "codemode", env: { CALL_LOG: callLog } }),
+    fixture: stdio("fixture", { exposure: "codemode", args: [fixtureServer, "--calls"] }),
   });
   const file = join(dir, "session.sqlite");
   const { fake, open } = await fauxSession(cwd, file);
@@ -443,6 +531,7 @@ return await tools.mcp__fixture__echo({ text: "must-not-run" });`,
     await writeFile(go, "go");
     assert.equal(await turn, "blocked");
     assert.equal(existsSync(callLog), false);
+    assert.equal(existsSync(join(cwd, "calls")), false);
   } finally {
     await session.close();
   }
@@ -723,7 +812,7 @@ test("stateless MCP catches changes before each acknowledgement and reaps both c
   const log = join(cwd, "pids");
   const configPath = await writeConfig(
     cwd,
-    fixtureConfig({ protocol: "2026-07-28", env: { PID_LOG: log } }),
+    fixtureConfig({ protocol: "2026-07-28", args: [fixtureServer, "--pids"] }),
   );
   const manager = new McpManager({ cwd, configPath, authPath: join(cwd, "auth.json") });
   const refreshed = () => manager.status()[0]?.tools.includes("extra") === true;
@@ -744,7 +833,10 @@ test("stateless MCP catches changes before each acknowledgement and reaps both c
 test("shutdown cancels pending discovery and a queued reconnect", { timeout: 8000 }, async (t) => {
   const cwd = await workspace(t);
   const marker = join(cwd, "discovery");
-  const configPath = await writeConfig(cwd, fixtureConfig({ env: { HOLD_LIST: marker } }));
+  const configPath = await writeConfig(
+    cwd,
+    fixtureConfig({ args: [fixtureServer, "--discovery"] }),
+  );
   const manager = new McpManager({ cwd, configPath, authPath: join(cwd, "auth.json") });
   manager.start();
   try {
@@ -767,7 +859,7 @@ test("recovery keeps a committed legacy MCP string without reissuing the call", 
   const log = join(cwd, "calls");
   await writeFile(
     join(cwd, ".wu-test-mcp.json"),
-    JSON.stringify({ mcpServers: fixtureConfig({ env: { CALL_LOG: log } }) }),
+    JSON.stringify({ mcpServers: fixtureConfig({ args: [fixtureServer, "--calls"] }) }),
   );
   const { file, open, fake } = fauxSession(cwd);
   await crash(cwd, file, "mcp-legacy");
@@ -798,7 +890,7 @@ for (const exposure of ["direct", "codemode"]) {
     const log = join(cwd, "calls");
     await writeFile(
       join(cwd, ".wu-test-mcp.json"),
-      JSON.stringify({ mcpServers: fixtureConfig({ exposure, env: { CALL_LOG: log } }) }),
+      JSON.stringify({ mcpServers: fixtureConfig({ exposure, args: [fixtureServer, "--calls"] }) }),
     );
     const { file, open, fake } = fauxSession(cwd);
     await crash(cwd, file, exposure === "direct" ? "mcp" : "mcp-nested");
