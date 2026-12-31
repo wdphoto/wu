@@ -6,12 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Stu
 
 ## [Unreleased]
 
-Versions 0.0.50 through 0.0.56 are development builds, not published releases.
+## [0.0.57] - 2026-12-30
+
+Versions 0.0.50 through 0.0.56 were development builds, not published releases.
 
 ### Changed
 
 - Shell commands entered during a turn can queue until Wu is idle without interrupting the model. `/shell cancel` takes the command back before it runs.
-- Reviews now stay in the transcript. The row shows the latest recorded action and the outcome; expand it for recent calls and the full report. The separate Rex review viewer and temporary preview switch are removed.
+- Reviews now stay in the transcript. The row shows the latest recorded action while a review runs and the outcome when it finishes. Expand it for recent calls and the full report. The separate Rex review viewer and temporary preview switch are removed.
 - Consecutive successful reads now collapse to a single numbered summary. Expand it for filenames, then open individual results. The draft has a two-cell inset inside its frame when space permits.
 - Assistant code blocks now have language labels and syntax highlighting. The default theme uses terminal colors for code and the output rate. Dark and light themes add code shading and a rate fade. Thinking shows a folded line count while replies stream, not just after they finish.
 - Sent prompts now appear in a full-width highlighted band instead of a `>` gutter. The default theme reverses the terminal’s own colors for the band. Prompt text stays literal, including Markdown.
@@ -443,7 +445,8 @@ An offline comparison of two system prompts did not establish a model behavior i
 
 - The first Wu prototype: an interactive terminal and print mode with local file and shell tools, OpenAI login, and resumable sessions.
 
-[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.49...stage
+[Unreleased]: https://github.com/wdphoto/wu/compare/v0.0.57...stage
+[0.0.57]: https://github.com/wdphoto/wu/compare/v0.0.49...v0.0.57
 [0.0.49]: https://github.com/wdphoto/wu/compare/v0.0.48...v0.0.49
 [0.0.48]: https://github.com/wdphoto/wu/compare/v0.0.40...v0.0.48
 [0.0.43]: https://github.com/wdphoto/wu/compare/1b91225f3a9b58eef1f47567ac7fe057f1619d60...299317a275f60e2f8d2f0b9b22cca81e9149139b

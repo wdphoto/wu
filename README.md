@@ -1,6 +1,6 @@
 # Wu
 
-Wu is an experimental coding harness for the terminal that is built on [Pi](https://github.com/earendil-works/pi). It uses [Chord](https://github.com/earendil-works/pi/tree/main/packages/chord) to compose its features and [Pi Durable](https://github.com/earendil-works/pi/tree/main/packages/durable) to do the voodoo that Wu do.
+Wu is an experimental coding harness built on [Pi](https://github.com/earendil-works/pi). It uses [Chord](https://github.com/earendil-works/pi/tree/main/packages/chord) to compose its features and [Pi Durable](https://github.com/earendil-works/pi/tree/main/packages/durable) to do the voodoo that Wu do.
 
 **Wu may be for the children, but please use under adult supervision.**
 
