@@ -144,8 +144,42 @@ test("old history is inspect-only in a replacement checkout", async (t) => {
       assert.equal(close.mock.callCount(), 0);
       assert.ok((await readFile(file)).equals(before), "inspection changed the source database");
       assert.ok((await walBytes()).equals(walBefore), "inspection changed the source WAL");
-      assert.equal(runCli(cwd, ["-c", "-p", "next"]).status, 1);
-      assert.equal(existsSync(join(cwd, "landed.txt")), false);
+
+      const history = await project(cwd);
+      assert.equal(history.sessions.length, 0);
+      assert.deepEqual(
+        history.inspectable.map(({ file, inspectOnly }) => [file, inspectOnly]),
+        [[file, "checkout-changed"]],
+      );
+      const offline = {
+        WU_AUTH: "api-key",
+        OPENAI_API_KEY: "unused",
+        NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+      };
+      // The default child home is cwd. Give it writable history so accidentally
+      // checking that home cannot produce the same no-session diagnostic.
+      const decoy = runCli(cwd, ["-p", "other home"], offline);
+      assert.equal(decoy.status, 0, decoy.stderr);
+      const refused = runCli(cwd, ["-c", "-p", "next"], { WU_HOME: home });
+      assert.equal(refused.status, 1);
+      assert.equal(refused.stdout, "");
+      assert.equal(refused.stderr, "wu: No sessions here yet. Start with wu.\n");
+
+      const env = { ...offline, WU_HOME: home };
+      const fresh = runCli(cwd, ["-p", "replacement prompt"], env);
+      assert.equal(fresh.status, 0, fresh.stderr);
+      const [saved] = history.sessions;
+      assert.ok(saved && saved.file !== file);
+      assert.equal(saved.preview, "replacement prompt");
+      const continued = runCli(cwd, ["-c", "-p", "next"], env);
+      assert.equal(continued.status, 0, continued.stderr);
+      assert.equal(continued.stdout, "Hello\n");
+      assert.deepEqual(
+        history.sessions.map(({ file, preview }) => [file, preview]),
+        [[saved.file, "next"]],
+      );
+      assert.ok((await readFile(file)).equals(before), "selection changed the original database");
+      assert.ok((await walBytes()).equals(walBefore), "selection changed the original WAL");
     } finally {
       await original.close();
     }
