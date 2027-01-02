@@ -20,19 +20,26 @@ import {
   rotation,
   tokenUrl,
 } from "./openai-oauth-fixture.ts";
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 
 const realFetch = globalThis.fetch;
+const radiusConfig = "GET https://radius.pi.dev/v1/config";
 
 function stubFetch(
   t: TestContext,
+  expected: string,
+  count: number,
   handler: (url: string, init?: RequestInit) => Promise<Response>,
 ) {
+  let calls = 0;
   globalThis.fetch = async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const { url, method } = requestTarget(input, init);
+    if (`${method} ${url}` !== expected || ++calls > count) unexpectedRequest();
     return handler(url, init);
   };
   t.after(() => {
     globalThis.fetch = realFetch;
+    assert.equal(calls, count, expected);
   });
 }
 
@@ -310,7 +317,7 @@ test("built-in context overrides change 272k windows, not the model route or cre
   const originalKey = await openProviders({ env: keyEnv });
 
   const requests: (string | null)[] = [];
-  stubFetch(t, async (url, init) => {
+  stubFetch(t, "POST https://api.openai.com/v1/responses", 4, async (url, init) => {
     assert.equal(url, "https://api.openai.com/v1/responses");
     const headers = new Headers(init?.headers);
     assert.equal(headers.has("X-Do-Not-Send"), false);
@@ -556,7 +563,7 @@ test("routes each request to the selected provider's endpoint and credential", a
     }),
   );
   const calls: { url: string; authorization: string | null; model: string }[] = [];
-  stubFetch(t, async (url, init) => {
+  stubFetch(t, "POST http://127.0.0.1:19992/v1/chat/completions", 1, async (url, init) => {
     calls.push({
       url,
       authorization: new Headers(init?.headers).get("authorization"),
@@ -631,7 +638,7 @@ test("Radius refresh replaces baseline, survives failures and handles removal", 
       },
     ],
   };
-  stubFetch(t, async (url, init) => {
+  stubFetch(t, radiusConfig, 3, async (url, init) => {
     requests.push({ url, authorization: new Headers(init?.headers).get("authorization") });
     if (config instanceof Error) throw config;
     return Response.json(config);
@@ -685,7 +692,7 @@ test("Radius refresh timeout and abort preserve the catalog", async (t) => {
   );
   let requests = 0;
   let started = Promise.withResolvers<void>();
-  stubFetch(t, (_url, init) => {
+  stubFetch(t, radiusConfig, 2, (_url, init) => {
     requests++;
     started.resolve();
     return new Promise<Response>((_resolve, reject) => {
@@ -730,11 +737,7 @@ test("stale Radius auth never refreshes or falls back to RADIUS_API_KEY", async 
       },
     }),
   );
-  let fetched = 0;
-  stubFetch(t, async () => {
-    fetched++;
-    throw Error("no network expected");
-  });
+  // Leave the fatal offline guard in place; even a caught request must fail.
   const runtime = await openProviders({
     agentDir: dir,
     env: { RADIUS_API_KEY: "radius-env-key" },
@@ -743,12 +746,10 @@ test("stale Radius auth never refreshes or falls back to RADIUS_API_KEY", async 
   const result = await runtime.refresh();
   assert.ok(result.errors.has("radius"));
   assert.match(String(result.errors.get("radius")), /login radius/);
-  assert.equal(fetched, 0);
   assert.ok(runtime.models.getModel("radius", "claude-fable-5"));
   await assert.rejects(runtime.authorize({ provider: "radius", modelId: "claude-fable-5" }), {
     message: /^(?!.*sentinel).*\/login radius/,
   });
-  assert.equal(fetched, 0);
 });
 
 test("Radius OAuth refresh uses the read-only stored access token", async (t) => {
@@ -765,7 +766,7 @@ test("Radius OAuth refresh uses the read-only stored access token", async (t) =>
   await writeFile(join(dir, "auth.json"), auth);
   const requests: string[] = [];
   let unavailable = false;
-  stubFetch(t, async (url, init) => {
+  stubFetch(t, radiusConfig, 2, async (url, init) => {
     requests.push(url + " " + new Headers(init?.headers).get("authorization"));
     if (unavailable) return Response.json({ error: "unavailable" }, { status: 503 });
     return Response.json({
@@ -791,7 +792,8 @@ test("Radius OAuth refresh uses the read-only stored access token", async (t) =>
   const result = await runtime.refresh();
   assert.equal(result.aborted, false);
   assert.equal(result.errors.size, 0);
-  assert.deepEqual(requests, ["https://radius.pi.dev/v1/config Bearer radius-oauth-access"]);
+  const expected = "https://radius.pi.dev/v1/config Bearer radius-oauth-access";
+  assert.deepEqual(requests, [expected]);
   assert.deepEqual(
     runtime.models.getModels("radius").map((model) => model.id),
     ["radius-oauth-model"],
@@ -799,6 +801,7 @@ test("Radius OAuth refresh uses the read-only stored access token", async (t) =>
   assert.equal(await readFile(join(dir, "auth.json"), "utf8"), auth);
   unavailable = true;
   assert.ok((await runtime.refresh()).errors.has("radius"));
+  assert.deepEqual(requests, [expected, expected]);
   const cached = runtime.models.getModel("radius", "radius-oauth-model");
   assert.ok(cached);
   await writeFile(join(dir, "auth.json"), "{}");
@@ -841,7 +844,7 @@ test("provider error bodies are neither displayed nor persisted", async (t) => {
       },
     }),
   );
-  stubFetch(t, async () =>
+  stubFetch(t, "POST http://127.0.0.1:19996/v1/chat/completions", 1, async () =>
     Response.json(
       { error: { message: "diagnostic-secret-sentinel", code: "invalid_api_key" } },
       { status: 401 },
@@ -972,7 +975,7 @@ test("Radius catalog stays bound to the auth route that discovered it", async (t
     }),
   );
   const requests: string[] = [];
-  stubFetch(t, async (_url, init) => {
+  stubFetch(t, radiusConfig, 1, async (_url, init) => {
     requests.push(new Headers(init?.headers).get("authorization") ?? "");
     return Response.json({
       baseUrl: "https://radius.example/v1",
@@ -1009,7 +1012,7 @@ test("Radius refresh drops control-bearing catalog entries but keeps slash and c
     join(dir, "auth.json"),
     JSON.stringify({ radius: { type: "api_key", key: "radius-key" } }),
   );
-  stubFetch(t, async () =>
+  stubFetch(t, radiusConfig, 1, async () =>
     Response.json({
       baseUrl: "https://radius.example/v1",
       models: [
@@ -1064,7 +1067,7 @@ test("Radius catalog binds to the credential that fetched it even if auth change
       },
     }),
   );
-  stubFetch(t, async () => {
+  stubFetch(t, radiusConfig, 1, async () => {
     await writeFile(join(dir, "auth.json"), "{}");
     return Response.json({
       baseUrl: "https://radius.example/v1",
@@ -1118,7 +1121,9 @@ test("Radius does not restore legacy OAuth catalog without a gateway-tagged publ
       },
     }),
   );
-  stubFetch(t, async () => Response.json({ error: { message: "unavailable" } }, { status: 503 }));
+  stubFetch(t, radiusConfig, 1, async () =>
+    Response.json({ error: { message: "unavailable" } }, { status: 503 }),
+  );
   const runtime = await openProviders({
     agentDir: dir,
     env: { RADIUS_API_KEY: "ambient-key" },
@@ -1136,7 +1141,7 @@ test("Radius in-flight key discovery binds to the key that fetched it", async (t
     JSON.stringify({ radius: { type: "api_key", key: "stored-radius-key" } }),
   );
   let runtime: Awaited<ReturnType<typeof openProviders>> | undefined;
-  stubFetch(t, async (_url, init) => {
+  stubFetch(t, radiusConfig, 1, async (_url, init) => {
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer stored-radius-key");
     await writeFile(join(dir, "auth.json"), "{}");
     const concurrent = await runtime?.models.getAuth("radius");
@@ -1172,7 +1177,7 @@ test("Radius catalog rejects a different stored key from the same source", async
     join(dir, "auth.json"),
     JSON.stringify({ radius: { type: "api_key", key: "stored-radius-a" } }),
   );
-  stubFetch(t, async () =>
+  stubFetch(t, radiusConfig, 1, async () =>
     Response.json({
       baseUrl: "https://radius.example/v1",
       models: [
@@ -1205,7 +1210,7 @@ test("Radius catalog model authorization headers are stripped", async (t) => {
     join(dir, "auth.json"),
     JSON.stringify({ radius: { type: "api_key", key: "radius-key" } }),
   );
-  stubFetch(t, async () =>
+  stubFetch(t, radiusConfig, 1, async () =>
     Response.json({
       baseUrl: "https://radius.example/v1",
       models: [
@@ -1230,9 +1235,9 @@ test("Radius catalog model authorization headers are stripped", async (t) => {
   assert.equal(model.headers?.["X-Trace"], "ok");
 });
 
-function captureCompletions(t: TestContext) {
+function captureCompletions(t: TestContext, count: number) {
   const bodies: Record<string, unknown>[] = [];
-  stubFetch(t, async (_url, init) => {
+  stubFetch(t, "POST http://127.0.0.1:19991/v1/chat/completions", count, async (_url, init) => {
     bodies.push(JSON.parse(String(init?.body)));
     const base = {
       id: "chatcmpl-think",
@@ -1280,7 +1285,7 @@ for (const [format, field, wire] of [
     };
     await writeFile(join(dir, "models.json"), JSON.stringify({ providers: { local } }));
     const runtime = await openProviders({ agentDir: dir, env: {} });
-    const bodies = captureCompletions(t);
+    const bodies = captureCompletions(t, 2);
     const session = await openSession(
       join(dir, "test.sqlite"),
       dir,
@@ -1335,7 +1340,7 @@ test("template model switches offer only controls that Pi can send", async (t) =
   };
   await writeFile(join(dir, "models.json"), JSON.stringify({ providers: { local } }));
   const runtime = await openProviders({ agentDir: dir, env: {} });
-  const bodies = captureCompletions(t);
+  const bodies = captureCompletions(t, 3);
   const session = await openSession(
     join(dir, "test.sqlite"),
     dir,
@@ -1444,7 +1449,7 @@ test("thinking choices only advertise levels the selected adapter serializes", a
       },
     }),
   );
-  const bodies = captureCompletions(t);
+  const bodies = captureCompletions(t, 6);
   const runtime = await openProviders({ agentDir: dir, env: {} });
   const limited = await openSession(
     join(dir, "limited.sqlite"),
@@ -1548,7 +1553,7 @@ test("guarded streams strip provider diagnostics from forwarded partials", async
     JSON.stringify({ radius: { type: "api_key", key: "radius-key" } }),
   );
   let requestUrl = "";
-  stubFetch(t, async (url, init) => {
+  stubFetch(t, "POST https://radius.pi.dev/v1/messages", 1, async (url, init) => {
     requestUrl = url;
     assert.match(url, /\/messages$/);
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer radius-key");
@@ -1604,7 +1609,7 @@ test("guarded failed streams omit raw upstream errors from forwarded partials", 
     join(dir, "auth.json"),
     JSON.stringify({ radius: { type: "api_key", key: "radius-key" } }),
   );
-  stubFetch(t, async () => {
+  stubFetch(t, "POST https://radius.pi.dev/v1/messages", 1, async () => {
     const usage = {
       input: 0,
       output: 1,
@@ -1657,7 +1662,7 @@ test("authorize renews expired OpenAI OAuth through pi-ai without falling back t
   await writeFile(path, old);
   let reject = true;
   let calls = 0;
-  stubFetch(t, async (url, init) => {
+  stubFetch(t, `POST ${tokenUrl}`, 2, async (url, init) => {
     assert.equal(url, tokenUrl);
     checkRefresh(init);
     calls++;

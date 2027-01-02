@@ -488,7 +488,7 @@ test("CLI resume flags apply --model under lock, ignore WU_MODEL, and keep stdou
   assert.deepEqual(settings.ref, { provider: "openai", modelId: "gpt-5.4" });
   assert.equal(settings.thinkingLevel, "low");
 
-  const invalid = runCli(cwd, ["-c", "--model", "openai/nope", "-p", "next"], offline);
+  const invalid = runCli(cwd, ["-c", "--model", "openai/nope", "-p", "next"], env);
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stdout, "");
   assert.match(invalid.stderr, /Unknown model: openai\/nope/);
@@ -501,14 +501,14 @@ test("CLI resume flags apply --model under lock, ignore WU_MODEL, and keep stdou
   settings = await inspect();
   assert.deepEqual(settings.ref, { provider: "openai", modelId: "gpt-5.4" });
 
-  const ambiguous = runCli(cwd, ["--model", "gpt-5.4", "-p", "hi"], offline);
+  const ambiguous = runCli(cwd, ["--model", "gpt-5.4", "-p", "hi"], env);
   assert.equal(ambiguous.status, 1);
   assert.equal(ambiguous.stdout, "");
   assert.match(ambiguous.stderr, /Ambiguous model "gpt-5\.4".*openai\/gpt-5\.4/);
 
   const file = await withHome(cwd, async () => (await project(cwd)).fresh());
   await crash(cwd, file);
-  const interrupted = runCli(cwd, ["-c", "--model", "openai/gpt-5.4", "-p", "next"], offline);
+  const interrupted = runCli(cwd, ["-c", "--model", "openai/gpt-5.4", "-p", "next"], env);
   assert.equal(interrupted.status, 1);
   assert.equal(interrupted.stdout, "");
   assert.match(interrupted.stderr, /active, queued or interrupted/);
@@ -528,7 +528,7 @@ test("interactive resume override shows the thinking reset note and /new uses la
   await runTerminal(
     cwd,
     cli,
-    offline,
+    env,
     async (tty, expect) => {
       await expect("Thinking high is not supported by openai/gpt-4.1; reset to no override.");
       await expect("gpt-4.1");
@@ -543,7 +543,7 @@ test("interactive resume override shows the thinking reset note and /new uses la
   await runTerminal(
     cwd,
     cli,
-    { ...offline, WU_MODEL: "openai/gpt-5.4-pro" },
+    { ...env, WU_MODEL: "openai/gpt-5.4-pro" },
     async (tty, expect) => {
       await expect("gpt-4.1");
       tty.write("/new\r");
@@ -626,7 +626,7 @@ test("compaction in progress accepts model and thinking changes", async (t) => {
 
 test("thinking inspection distinguishes no override from explicit off", async (t) => {
   const cwd = await workspace(t);
-  await runTerminal(cwd, cli, { ...offline, WU_MODEL: "openai/gpt-4.1" }, async (tty, expect) => {
+  await runTerminal(cwd, cli, { ...env, WU_MODEL: "openai/gpt-4.1" }, async (tty, expect) => {
     await expect("gpt-4.1");
     tty.write("/thinking\r");
     await expect("Thinking: no override");
@@ -798,7 +798,7 @@ test("launch --model does not rewrite a session chosen through interactive /resu
   await runTerminal(
     cwd,
     cli,
-    offline,
+    env,
     async (tty, expect) => {
       await expect("luna");
       tty.write("/resume\r");

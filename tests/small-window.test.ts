@@ -1,4 +1,5 @@
 import test from "node:test";
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -35,14 +36,15 @@ test("an 8k compatible model runs a tool round and compacts across turns with bo
       },
     }),
   );
-  const calls: { url: string; auth: string | null; model: string; cap: number }[] = [];
+  const calls: { auth: string | null; model: string; cap: number }[] = [];
   let first = true;
   globalThis.fetch = async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const { url, method } = requestTarget(input, init);
+    if (method !== "POST" || url !== "http://127.0.0.1:19996/v1/chat/completions")
+      unexpectedRequest();
     const body = JSON.parse(String(init?.body));
     const cap = body.max_completion_tokens ?? body.max_tokens;
     calls.push({
-      url,
       auth: new Headers(init?.headers).get("authorization"),
       model: body.model,
       cap,
@@ -160,7 +162,6 @@ test("an 8k compatible model runs a tool round and compacts across turns with bo
     assert.match(JSON.stringify(tool?.model), /small-ok/);
     assert.ok(calls.length >= 6);
     for (const call of calls) {
-      assert.equal(call.url, "http://127.0.0.1:19996/v1/chat/completions");
       assert.equal(call.auth, "Bearer local-key");
       assert.equal(call.model, "small:1");
       assert.ok(call.cap >= 256 && call.cap <= 512);

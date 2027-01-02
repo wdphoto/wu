@@ -414,7 +414,7 @@ for (const source of timestampSources) {
         for (const value of ["true", "null", "1.0", '"1"', "9223372036854775807"]) {
           changeTimestamp(value);
           const before = await Promise.all([readFile(older), readFile(newer)]);
-          const result = runCli(cwd, ["-c", "-p", "must not fall back"], offline);
+          const result = runCli(cwd, ["-c", "-p", "must not fall back"], env);
           assert.equal(result.status, 1, `${value}: ${result.stderr || result.stdout}`);
           assert.equal(result.stdout, "");
           assert.match(result.stderr, /Cannot determine the latest session/);

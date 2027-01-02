@@ -445,10 +445,10 @@ test("native transport settles an unexpected upgrade without a second POST", {
   timeout: 5000,
 }, async (t) => {
   const { open, fake } = await fixture(t);
-  let posts = 0;
+  const posts: { url: unknown; method: unknown }[] = [];
   let destroyed = false;
-  const mock = t.mock.method(https, "request", () => {
-    posts++;
+  const mock = t.mock.method(https, "request", (input: unknown, options: { method: unknown }) => {
+    posts.push({ url: input, method: options.method });
     const call = new EventEmitter();
     return Object.assign(call, {
       end() {
@@ -481,7 +481,7 @@ test("native transport settles an unexpected upgrade without a second POST", {
     ]);
     session = await open(undefined, false, { ollamaWeb: { key: async () => fixtureKey } });
     assert.equal(await session.send(topic), "done");
-    assert.equal(posts, 1);
+    assert.deepEqual(posts, [{ url: "https://ollama.com/api/web_search", method: "POST" }]);
     assert.equal(destroyed, true);
   } finally {
     mock.mock.restore();
@@ -492,17 +492,17 @@ test("native transport settles an unexpected upgrade without a second POST", {
 
 test("native transport accepts mislabeled JSON without leaking its body", async (t) => {
   const { open, fake } = await fixture(t);
-  let posts = 0;
+  const posts: { url: unknown; method: unknown }[] = [];
   let sent: Record<string, string | string[] | undefined> = {};
   const mock = t.mock.method(
     https,
     "request",
     (
-      _input: unknown,
-      options: { headers: Record<string, string | string[] | undefined> },
+      input: unknown,
+      options: { method: unknown; headers: Record<string, string | string[] | undefined> },
       callback: (response: unknown) => void,
     ) => {
-      posts++;
+      posts.push({ url: input, method: options.method });
       sent = options.headers;
       const call = new EventEmitter();
       return Object.assign(call, {
@@ -536,7 +536,7 @@ test("native transport accepts mislabeled JSON without leaking its body", async 
     ]);
     session = await open(undefined, false, { ollamaWeb: { key: async () => fixtureKey } });
     assert.equal(await session.send("fetch"), "done");
-    assert.equal(posts, 1);
+    assert.deepEqual(posts, [{ url: "https://ollama.com/api/web_fetch", method: "POST" }]);
     assert.equal(sent.accept, "application/json");
   } finally {
     mock.mock.restore();

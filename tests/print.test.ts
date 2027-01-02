@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -17,7 +18,14 @@ const env = {
 };
 
 test("a nested upstream error body is neither shown nor treated as an account rejection", async (t) => {
-  const result = runCli(await workspace(t), ["-p", "hi"], { ...env, REJECT_MODEL: "nested" });
+  const cwd = await workspace(t);
+  const capture = join(cwd, "nested-request.json");
+  const result = runCli(cwd, ["-p", "hi"], {
+    ...env,
+    REJECT_MODEL: "nested",
+    CAPTURE_REQUEST: capture,
+  });
+  assert.ok((await stat(capture)).size > 0);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Provider request failed/);
   assert.doesNotMatch(result.stderr, /Invalid schema|invalid_request_error|model_not_found|\{/);
@@ -47,7 +55,7 @@ test("closing a live print pipe cancels work and releases the session", {
   const cwd = await workspace(t);
   const child = spawn(process.execPath, [cli, "-p", "hi"], {
     cwd,
-    env: { ...childEnv(cwd), ...env, HOLD_STREAM: "1" },
+    env: childEnv(cwd, { ...env, HOLD_STREAM: "1" }),
     timeout: 7000,
   });
   t.after(() => {
@@ -69,7 +77,7 @@ test("SIGINT exits after cleanup even with a full stdout pipe", { timeout: 10000
   const cwd = await workspace(t);
   const child = spawn(process.execPath, [cli, "-p", "hi"], {
     cwd,
-    env: { ...childEnv(cwd), ...env, HOLD_STREAM: "1", LARGE_RESPONSE: "1" },
+    env: childEnv(cwd, { ...env, HOLD_STREAM: "1", LARGE_RESPONSE: "1" }),
     timeout: 6000,
   });
   t.after(() => {

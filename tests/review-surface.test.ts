@@ -16,7 +16,6 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import {
-  ConversationTranscript,
   createRegistry,
   Harness,
   ROOT_CONVERSATION_ID,
@@ -31,6 +30,7 @@ import { reviewRow } from "../dist/review-row.js";
 import { rows } from "../dist/transcript.js";
 import {
   childEnv,
+  currentView,
   cli,
   fauxSession,
   openTestSession,
@@ -68,18 +68,6 @@ async function fixture(t: TestContext) {
   const cwd = await workspace(t);
   process.chdir(cwd);
   return fauxSession(cwd);
-}
-
-async function currentView(session: Awaited<ReturnType<typeof openTestSession>>) {
-  const transcript = new ConversationTranscript((query, limit, context) =>
-    session.root.entries(query, limit, undefined, context),
-  );
-  const watch = await session.root.watch(ctx);
-  try {
-    return transcript.merge(watch.value);
-  } finally {
-    await watch.stop();
-  }
 }
 
 native("reviewer can locate and page source beyond 50 KiB", async (t) => {
@@ -416,46 +404,6 @@ native("inline review retains the truncation count beyond its recent calls", asy
     assert.doesNotMatch(output, /subject-100\.txt|Open reviewer/);
   } finally {
     panel.dispose();
-    await session.close();
-  }
-});
-
-native("inline review distinguishes a partial diff inventory from file contents", async (t) => {
-  const { open, fake, cwd } = await fixture(t);
-  const git = spawnSync("/usr/bin/git", ["init", "-q"], {
-    cwd,
-    env: { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-  });
-  assert.equal(git.status, 0, git.stderr?.toString());
-  await writeFile(
-    join(cwd, "inventory.json"),
-    JSON.stringify({ head: "unborn", files: [], truncated: true }),
-  );
-  // Overflow the inventory's text budget with eligible changed paths.
-  await Promise.all(
-    Array.from({ length: 101 }, (_, i) =>
-      writeFile(join(cwd, `subject-${i}-${"x".repeat(180)}.txt`), "fixture"),
-    ),
-  );
-  fake.setResponses([
-    reply([call("diff", {}), call("read", { path: "inventory.json" })], { stopReason: "toolUse" }),
-    reportCall(cleanReport),
-  ]);
-  const session = await open();
-  try {
-    await session.review(scope);
-    const row = rows(await currentView(session), session.resultViews).tools[0];
-    assert.ok(row);
-    const timeline = (await session.reviewTimelines([row.key])).get(row.key);
-    assert.equal(timeline?.limited, 1);
-    assert.deepEqual(
-      timeline?.events.slice(0, 2).map(({ action, state, limited }) => [action, state, !!limited]),
-      [
-        ["Diff working tree", "ok", true],
-        ["Read inventory.json", "ok", false],
-      ],
-    );
-  } finally {
     await session.close();
   }
 });
@@ -1740,7 +1688,7 @@ for (const source of ["command", "tool"]) {
       await runTerminal(
         cwd,
         cli,
-        env,
+        { ...env, NODE_OPTIONS: undefined },
         async (tty, expect) => {
           await expect(finding);
           tty.write("/quit\r");

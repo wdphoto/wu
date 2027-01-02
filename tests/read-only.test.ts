@@ -195,7 +195,10 @@ native("read-only print and terminal preserve mode and still save sessions", asy
   const result = runCli(cwd, ["--read-only", "-p", "hello"], env);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "Hello\n");
-  assert.match(runCli(cwd, ["-c", "-p", "continue"], env).stderr, /No sessions/);
+  assert.match(
+    runCli(cwd, ["-c", "-p", "continue"], { ...env, NODE_OPTIONS: undefined }).stderr,
+    /No sessions/,
+  );
   await runTerminal(
     cwd,
     cli,

@@ -16,10 +16,13 @@ import { runTerminal } from "./terminal.ts";
 const banner = "👐 " + manifest.version;
 const native = process.platform === "darwin" ? test : test.skip;
 
-const responsesEnv = {
-  NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
+const noRequests = {
   WU_AUTH: "api-key",
   OPENAI_API_KEY: "unused",
+};
+const responsesEnv = {
+  ...noRequests,
+  NODE_OPTIONS: `--import=${new URL("./responses.ts", import.meta.url).href}`,
 };
 
 test("reload reexecs the exact session and picks up new files", async (t) => {
@@ -91,7 +94,7 @@ native("reload preserves read-only mode", async (t) => {
   await runTerminal(
     cwd,
     cli,
-    responsesEnv,
+    noRequests,
     async (tty, expect) => {
       await expect(banner);
       await expect("read-only");
@@ -109,7 +112,7 @@ test("reload does not reapply a launch model override", async (t) => {
   await runTerminal(
     cwd,
     cli,
-    responsesEnv,
+    noRequests,
     async (tty, expect) => {
       await expect(banner);
       tty.write("/session\r");
@@ -221,7 +224,7 @@ test("reload reopens the exact session chosen with -r without reopening picker",
   await runTerminal(
     cwd,
     cli,
-    responsesEnv,
+    noRequests,
     async (tty, expect) => {
       tty.onData((chunk) => {
         data += chunk;
@@ -290,7 +293,7 @@ test("reload fails clearly when its saved session disappears", async (t) => {
     cwd,
     cli,
     {
-      ...responsesEnv,
+      ...noRequests,
       WU_RELOAD_SESSION: missing,
       WU_RELOAD_DEV: String(stat.dev),
       WU_RELOAD_INO: String(stat.ino),
@@ -314,7 +317,7 @@ test("reload does not delete a replacement database of an untouched session", as
   await runTerminal(
     cwd,
     cli,
-    responsesEnv,
+    noRequests,
     async (tty, expect) => {
       await expect(banner);
       await expect("luna");
@@ -364,7 +367,7 @@ test("reload does not delete an in-place replaced untouched session database", a
   await runTerminal(
     cwd,
     cli,
-    responsesEnv,
+    noRequests,
     async (tty, expect) => {
       await expect(banner);
       await expect("luna");
@@ -388,7 +391,7 @@ test("reload rejects a nonregular replacement path without reading it", async (t
   await runTerminal(
     cwd,
     cli,
-    responsesEnv,
+    noRequests,
     async (tty, expect) => {
       await expect(banner);
       await expect("luna");
@@ -467,12 +470,11 @@ test("reload does not treat a missing completed session as blank", async (t) => 
 async function crashStreamingCli(cwd: string) {
   const pty = spawn(process.execPath, [cli], {
     cwd,
-    env: {
-      ...childEnv(cwd),
+    env: childEnv(cwd, {
       TERM: "xterm-256color",
       ...responsesEnv,
       HOLD_STREAM: "1",
-    },
+    }),
     cols: 100,
     rows: 30,
   });
@@ -503,7 +505,7 @@ test("reload preserves paused recovery", async (t) => {
   await runTerminal(
     cwd,
     cli,
-    responsesEnv,
+    noRequests,
     async (tty, expect) => {
       await expect(banner);
       await expect("interrupted session");

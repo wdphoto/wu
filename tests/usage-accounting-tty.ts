@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { interactive } from "../dist/tui.js";
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 import { openTestSession } from "./fixtures.ts";
 import { metered, quotaKey, reply, usageProvider } from "./usage-accounting-fixture.ts";
 
@@ -8,9 +9,13 @@ const fake = usageProvider("ollama-cloud");
 fake.steps.push(reply("First answer.", metered(1)), reply("Second answer.", metered(2)));
 let reads = 0;
 globalThis.fetch = async (input, init) => {
-  assert.equal(String(input), "https://ollama.com/api/balance");
-  assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${quotaKey}`);
-  assert.equal(init?.redirect, "manual");
+  const { url, method } = requestTarget(input, init);
+  if (method !== "GET" || url !== "https://ollama.com/api/balance") unexpectedRequest();
+  if (
+    new Headers(init?.headers).get("authorization") !== `Bearer ${quotaKey}` ||
+    init?.redirect !== "manual"
+  )
+    unexpectedRequest();
   if (++reads >= 3) return new Response(null, { status: 503 });
   return Response.json({
     included: {

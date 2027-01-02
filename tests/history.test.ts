@@ -49,7 +49,7 @@ test("the editor recalls this conversation after reopening, not commands or anot
 
 test("history restores a multiline draft and its insertion point", async (t) => {
   const cwd = await workspace(t);
-  await runTerminal(cwd, cli, offline, async (tty, expect) => {
+  await runTerminal(cwd, cli, { ...offline, TWO_PROMPTS: "1" }, async (tty, expect) => {
     await expect("luna");
     tty.write("\x1b[200~old top\nold bottom\x1b[201~\r");
     await expect("Hello");
@@ -100,7 +100,7 @@ test("a history paste marker cannot turn draft contents into a shell command", a
   await runTerminal(
     cwd,
     cli,
-    offline,
+    { ...offline, NODE_OPTIONS: undefined },
     async (tty, expect) => {
       await expect("luna");
       tty.write("\x1b[200~!!printf unexpected #" + "x".repeat(1010) + "\x1b[201~");

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { openProviders } from "../dist/providers.js";
 import { openTestSession as openSession, runCli, workspace } from "./fixtures.ts";
 
+import { requestTarget, unexpectedRequest } from "./offline.ts";
+
 const offline = {
   GOOGLE_CLOUD_API_KEY: "vertex-key",
   GOOGLE_CLOUD_PROJECT: "ambient-project",
@@ -48,6 +50,7 @@ test("a malformed Vertex override is rejected without replacing the saved pin", 
     ["-c", "--model", "google-vertex/gemini-3-flash-preview", "-p", "next"],
     {
       ...offline,
+      NODE_OPTIONS: undefined,
       GOOGLE_VERTEX_BASE_URL: "not a url",
     },
   );
@@ -71,10 +74,15 @@ test("Vertex route pin follows GOOGLE_VERTEX_BASE_URL and ignores project in API
   process.env.GOOGLE_VERTEX_BASE_URL = "https://first.example";
   let requests = 0;
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    requests++;
-    assert.match(url, new RegExp(`^https://${requests === 1 ? "first" : "first"}\\.example/`));
+  globalThis.fetch = async (input, init) => {
+    const { url, method } = requestTarget(input, init);
+    if (
+      method !== "POST" ||
+      url !==
+        "https://first.example/v1/publishers/google/models/gemini-3-flash-preview:streamGenerateContent?alt=sse" ||
+      ++requests > 2
+    )
+      unexpectedRequest();
     const body = `data: ${JSON.stringify({
       candidates: [
         { content: { role: "model", parts: [{ text: "fixture answer" }] }, finishReason: "STOP" },

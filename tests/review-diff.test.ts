@@ -1,18 +1,35 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { renameSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import childProcess, { execFileSync } from "node:child_process";
 import { link, mkdir, readFile, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import { workspace } from "./fixtures.ts";
+import {
+  fauxAssistantMessage as reply,
+  fauxToolCall as call,
+} from "@earendil-works/pi-ai/providers/faux";
+import { rows } from "../dist/transcript.js";
+import { workspace, fauxSession, currentView } from "./fixtures.ts";
 import { projectReader } from "../dist/project-read.js";
 import { reviewDiff } from "../dist/review-diff.js";
 
 const native = process.platform === "darwin" ? test : test.skip;
+native("Git evidence tests run without Node network permission", () => {
+  assert.equal(
+    process.permission?.has("net"),
+    false,
+    "Run with node tests/run.ts tests/review-diff.test.ts",
+  );
+});
+
+// This file runs with Node network permissions denied so Wu can apply its own
+// Git sandbox. Give every Git setup subprocess an OS network boundary too.
+const gitSetup = ["-p", "(version 1)(allow default)(deny network-outbound)", "/usr/bin/git"];
 function git(...args: string[]) {
   return execFileSync(
-    "/usr/bin/git",
-    ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+    "/usr/bin/sandbox-exec",
+    [...gitSetup, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
     { env: { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } },
   )
     .toString()
@@ -173,12 +190,12 @@ native("a non-UTF-8 index path leaves eligible changes available", async (t) => 
   git("init", "-q");
   // APFS itself may reject these bytes. Git can still have them in the index.
   const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
-  const oid = execFileSync("/usr/bin/git", ["hash-object", "-w", "--stdin"], {
+  const oid = execFileSync("/usr/bin/sandbox-exec", [...gitSetup, "hash-object", "-w", "--stdin"], {
     env,
     input: "old",
     encoding: "utf8",
   }).trim();
-  execFileSync("/usr/bin/git", ["update-index", "-z", "--index-info"], {
+  execFileSync("/usr/bin/sandbox-exec", [...gitSetup, "update-index", "-z", "--index-info"], {
     env,
     input: Buffer.concat([Buffer.from(`100644 ${oid}\tbad-`), Buffer.from([255, 0])]),
   });
@@ -326,5 +343,53 @@ native("status rejects a worktree switched immediately before Git starts", async
   } finally {
     childProcess.spawn = spawn;
     syncBuiltinESMExports();
+  }
+});
+
+native("inline review distinguishes a partial diff inventory from file contents", async (t) => {
+  const previous = process.cwd();
+  t.after(() => process.chdir(previous));
+  const cwd = await workspace(t);
+  process.chdir(cwd);
+  const { open, fake } = fauxSession(cwd);
+  git("init", "-q");
+  await writeFile(
+    join(cwd, "inventory.json"),
+    JSON.stringify({ head: "unborn", files: [], truncated: true }),
+  );
+  // Overflow the inventory's text budget with eligible changed paths.
+  await Promise.all(
+    Array.from({ length: 101 }, (_, i) =>
+      writeFile(join(cwd, `subject-${i}-${"x".repeat(180)}.txt`), "fixture"),
+    ),
+  );
+  fake.setResponses([
+    reply([call("diff", {}), call("read", { path: "inventory.json" })], { stopReason: "toolUse" }),
+    reply(
+      call("review_report", {
+        complete: true,
+        summary: "Checked the count validation and its callers.",
+        findings: [],
+        limitations: [],
+      }),
+      { stopReason: "toolUse" },
+    ),
+  ]);
+  const session = await open();
+  try {
+    await session.review("Review subject.txt for a concrete correctness issue.");
+    const row = rows(await currentView(session), session.resultViews).tools[0];
+    assert.ok(row);
+    const timeline = (await session.reviewTimelines([row.key])).get(row.key);
+    assert.equal(timeline?.limited, 1);
+    assert.deepEqual(
+      timeline?.events.slice(0, 2).map(({ action, state, limited }) => [action, state, !!limited]),
+      [
+        ["Diff working tree", "ok", true],
+        ["Read inventory.json", "ok", false],
+      ],
+    );
+  } finally {
+    await session.close();
   }
 });

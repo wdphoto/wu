@@ -36,4 +36,6 @@ Type `/help` in Wu for commands or `/hotkeys` for shortcuts.
 
 ## Development
 
-Run `npm run check` and `npm test`. Use `npm run pi:drift` to compare the [pinned dependencies](package.json) with published Pi releases and upstream changes.
+Run `npm run check` and `npm test`. The offline suite requires macOS `sandbox-exec` and a Node build with network permissions (tested on Node 26). For focused tests, run `npm run build` then `node tests/run.ts tests/session.test.ts`. Direct `node --test` skips the runner’s environment and network protections.
+
+Use `npm run pi:drift` to compare the [pinned dependencies](package.json) with published Pi releases and upstream changes.

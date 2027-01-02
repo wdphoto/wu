@@ -1,5 +1,6 @@
 // Script tool requests on the provider side. Wu still has to admit,
 // execute and persist each one before requesting the next response.
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 
@@ -18,9 +19,40 @@ const walkthrough = [
   check,
   "Verified locally.",
 ];
-let next = 0;
+const review = process.env.REVIEW_PRINT;
+const script =
+  review === "command" || review === "failed-command"
+    ? [review === "command" ? "CLI finding: validate the count." : ""]
+    : review === "tool" || review === "failed"
+      ? [
+          { name: "review", arguments: { scope: "Check the count." } },
+          review === "tool" ? "CLI finding: validate the count." : "",
+          "Parent continuation.",
+        ]
+      : undefined;
+const inline = process.env.REVIEW_INLINE_TEST;
+const reviewSteps = inline
+  ? [
+      ...(inline === "tool" ? [{ name: "review", arguments: { scope: "Check the count." } }] : []),
+      { name: "read", arguments: { path: "subject.txt" } },
+      "Validate the count before use.",
+      ...(inline === "tool" ? ["Parent continued."] : []),
+    ]
+  : undefined;
+const steps =
+  reviewSteps ??
+  script ??
+  (process.env.DOGFOOD ? walkthrough : process.env.TWO_PROMPTS ? ["Hello", "Hello"] : ["Hello"]);
+// execve preserves the environment, not module state. A reload must not
+// grant a second response to an already-consumed prompt.
+let next = Number(process.env.WU_TEST_RESPONSE_INDEX ?? 0);
 /** Offline Responses stream for the actual CLI, including pi-ai's decoder. */
-globalThis.fetch = async (_url, init) => {
+globalThis.fetch = async (input, init) => {
+  const { url, method } = requestTarget(input, init);
+  const step = steps[next++];
+  if (url !== "https://api.openai.com/v1/responses" || method !== "POST" || step === undefined)
+    unexpectedRequest();
+  process.env.WU_TEST_RESPONSE_INDEX = String(next);
   if (process.env.CAPTURE_REQUEST) {
     const body = init?.body;
     const text =
@@ -64,31 +96,6 @@ globalThis.fetch = async (_url, init) => {
         const data = JSON.stringify({ type, output_index: 0, ...fields });
         controller.enqueue(Buffer.from(`event: ${type}\ndata: ${data}\n\n`));
       }
-      const review = process.env.REVIEW_PRINT;
-      const script =
-        review === "command" || review === "failed-command"
-          ? [review === "command" ? "CLI finding: validate the count." : ""]
-          : review === "tool" || review === "failed"
-            ? [
-                { name: "review", arguments: { scope: "Check the count." } },
-                review === "tool" ? "CLI finding: validate the count." : "",
-                "Parent continuation.",
-              ]
-            : undefined;
-      const inline = process.env.REVIEW_INLINE_TEST;
-      const reviewSteps = inline
-        ? [
-            ...(inline === "tool"
-              ? [{ name: "review", arguments: { scope: "Check the count." } }]
-              : []),
-            { name: "read", arguments: { path: "subject.txt" } },
-            "Validate the count before use.",
-            ...(inline === "tool" ? ["Parent continued."] : []),
-          ]
-        : undefined;
-      const steps = reviewSteps ?? script;
-      const step = steps ? steps[next++] : process.env.DOGFOOD ? walkthrough[next++] : "Hello";
-      if (step === undefined) throw Error("Unexpected extra provider request");
       if (typeof step !== "string") {
         const tool = {
           type: "function_call",

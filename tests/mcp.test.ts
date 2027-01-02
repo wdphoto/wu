@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import {
@@ -44,6 +45,8 @@ import {
 } from "./fixtures.ts";
 import { runTerminal } from "./terminal.ts";
 import { barrier } from "./gates.ts";
+import { unexpectedRequest } from "./offline.ts";
+import { discoveryTraffic, mcpPost } from "./mcp-http.ts";
 
 const fixtureServer = join(import.meta.dirname, "mcp-fixture-server.mjs");
 
@@ -537,8 +540,7 @@ return await tools.mcp__fixture__echo({ text: "must-not-run" });`,
   }
 });
 
-function httpRpc(body: unknown) {
-  const message = body as { id?: number; method?: string; params?: Record<string, unknown> };
+function httpRpc(message: ReturnType<typeof mcpPost>) {
   const id = message.id;
   if (message.method === "initialize") {
     return {
@@ -571,43 +573,63 @@ function httpRpc(body: unknown) {
     };
   }
   if (message.method === "tools/call") {
-    const args = message.params?.arguments as { text?: string } | undefined;
+    const args = record(message.params) ? message.params.arguments : undefined;
+    if (!record(args)) unexpectedRequest();
     return {
       jsonrpc: "2.0",
       id,
-      result: { content: [{ type: "text", text: `http:${String(args?.text ?? "")}` }] },
+      result: { content: [{ type: "text", text: `http:${String(args.text ?? "")}` }] },
     };
   }
   return { jsonrpc: "2.0", id, result: {} };
 }
 
-async function httpServer(
-  options: { requireBearer?: string; capture?: (headers: IncomingMessage["headers"]) => void } = {},
-) {
+async function httpServer(port: number, options: { requireBearer?: string } = {}) {
+  const calls: unknown[] = [];
+  const observed = { discovered: false, challenged: false };
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    options.capture?.(req.headers);
-    if (options.requireBearer && req.headers.authorization !== `Bearer ${options.requireBearer}`) {
-      res.writeHead(401, { "www-authenticate": 'Bearer realm="wu-fixture"' });
-      res.end(JSON.stringify({ error: "invalid_token" }));
-      return;
-    }
-    if (req.method !== "POST") {
-      res.writeHead(405);
-      res.end();
-      return;
-    }
+    if (req.url !== "/mcp" || !["POST", "GET", "DELETE"].includes(req.method ?? ""))
+      unexpectedRequest();
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      const response = httpRpc(JSON.parse(body));
+      if (req.method !== "POST" && body) unexpectedRequest();
+      const rpc = req.method === "POST" ? mcpPost(body) : undefined;
+      if (rpc?.method === "tools/call")
+        calls.push({
+          method: req.method,
+          path: req.url,
+          header: req.headers["x-wu-test"],
+          name: record(rpc.params) ? rpc.params.name : undefined,
+        });
+      // Count attempted calls even when the server rejects the bearer.
+      if (
+        options.requireBearer &&
+        req.headers.authorization !== `Bearer ${options.requireBearer}`
+      ) {
+        observed.challenged = true;
+        res.writeHead(401, { "www-authenticate": 'Bearer realm="wu-fixture"' });
+        res.end(JSON.stringify({ error: "invalid_token" }));
+        return;
+      }
+      if (!rpc) {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      if (rpc.method === "tools/list") observed.discovered = true;
+      const response = httpRpc(rpc);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(response));
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  server.listen(port, "127.0.0.1");
+  await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw Error("no server address");
   return {
+    calls,
+    observed,
     url: `http://127.0.0.1:${address.port}/mcp`,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
@@ -615,8 +637,9 @@ async function httpServer(
 
 test("streamable HTTP transport uses headers, Wu-owned OAuth tokens and reports auth needs", async (t) => {
   const dir = await workspace(t);
-  const seen: IncomingMessage["headers"][] = [];
-  const server = await httpServer({ capture: (headers) => seen.push(headers) });
+  const [plain, auth, missing] = process.env.WU_TEST_MCP_PORTS?.split(",").map(Number) ?? [0, 0, 0];
+  assert.ok(plain !== undefined && auth !== undefined && missing !== undefined);
+  const server = await httpServer(plain);
   t.after(() => server.close());
   const path = await writeConfig(dir, {
     remote: {
@@ -643,12 +666,11 @@ test("streamable HTTP transport uses headers, Wu-owned OAuth tokens and reports 
   const session = await open(undefined, false, { mcpConfigPath: path, mcpStartupWaitMs: 5000 });
   try {
     assert.equal(await session.send("http"), "done");
-    assert.ok(seen.some((headers) => headers["x-wu-test"] === "header-value"));
   } finally {
     await session.close();
   }
 
-  const authServer = await httpServer({ requireBearer: "oauth-token" });
+  const authServer = await httpServer(auth, { requireBearer: "oauth-token" });
   t.after(() => authServer.close());
   const authPath = join(dir, "mcp-auth.json");
   const store = new McpOAuthCredentialStore(authPath);
@@ -681,7 +703,7 @@ test("streamable HTTP transport uses headers, Wu-owned OAuth tokens and reports 
     await direct.close();
   }
 
-  const needsAuthServer = await httpServer({ requireBearer: "missing" });
+  const needsAuthServer = await httpServer(missing, { requireBearer: "missing" });
   t.after(() => needsAuthServer.close());
   const needsConfig = join(dir, "needs-auth.json");
   await writeFile(
@@ -716,6 +738,17 @@ test("streamable HTTP transport uses headers, Wu-owned OAuth tokens and reports 
   } finally {
     await needs.close();
   }
+  // Node runs after hooks in registration order. Drain all three listeners
+  // before asserting so even a misrouted late call fails without leaking one.
+  t.after(() => {
+    assert.deepEqual(server.calls, [
+      { method: "POST", path: "/mcp", header: "header-value", name: "echo" },
+    ]);
+    assert.ok(authServer.observed.discovered);
+    assert.deepEqual(authServer.calls, []);
+    assert.ok(needsAuthServer.observed.challenged);
+    assert.deepEqual(needsAuthServer.calls, []);
+  });
 });
 
 test("wu mcp CLI adds, lists, reconnects and removes a stdio server", async (t) => {
@@ -1149,26 +1182,36 @@ for (const mode of ["provider wait", "OAuth refresh"]) {
         },
       });
     let pause = false;
+    let renewals = 0;
+    const discovery = discoveryTraffic("connected");
     const calls: string[] = [];
     t.mock.method(
       globalThis,
       "fetch",
       async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
         if (String(_input) === "https://auth.invalid/token") {
+          if (!oauth || init?.method !== "POST" || ++renewals > 1) unexpectedRequest();
           return Response.json({ access_token: "new", token_type: "Bearer", expires_in: 3600 });
         }
-        if (init?.method === "GET") return new Response(null, { status: 405 });
-        const body: unknown = JSON.parse(String(init?.body));
-        assert.ok(record(body));
+        if (String(_input) !== url) unexpectedRequest();
+        if (init?.method === "GET" && init.body == null) {
+          discovery.take("GET");
+          return new Response(null, { status: 405 });
+        }
+        if (init?.method !== "POST" || typeof init.body !== "string") unexpectedRequest();
+        const body = mcpPost(init.body);
+        if (body.method !== "tools/call") discovery.take(body.method);
         if (!Object.hasOwn(body, "id")) return new Response(null, { status: 202 });
         if (body.method === "tools/call") {
-          assert.ok(record(body.params) && record(body.params.arguments));
+          if (!record(body.params) || body.params.name !== "echo" || !record(body.params.arguments))
+            unexpectedRequest();
           calls.push(String(body.params.arguments.text));
           if (oauth && calls.length === 1) {
             await held.pause();
             return new Response(null, { status: 401 });
           }
           if (body.params.arguments.text === "later") return Response.json(httpRpc(body));
+          discovery.listChanged();
           return Response.json([
             httpRpc(body),
             { jsonrpc: "2.0", method: "notifications/tools/list_changed" },
@@ -1244,7 +1287,11 @@ for (const mode of ["provider wait", "OAuth refresh"]) {
     assert.equal(server.state, "connected");
     if (oauth) assert.equal(credentials.tokens("fixture", url)?.access_token, "new");
     await server.callTool("echo", { text: "later" }, {}, "tools");
-    assert.deepEqual(calls, oauth ? ["model", "script", "later"] : ["script", "later"]);
+    t.after(() => {
+      discovery.verify();
+      assert.equal(renewals, oauth ? 1 : 0);
+      assert.deepEqual(calls, oauth ? ["model", "script", "later"] : ["script", "later"]);
+    });
   });
 }
 
@@ -1255,25 +1302,31 @@ for (const mode of ["discovery", "tool call", "normal close", "other provider"] 
     const endpoint = "https://mcp.invalid/mcp";
     const config = await writeConfig(cwd, { fixture: { url: endpoint, auth: { provider } } });
     let signedIn = true;
-    const rpc: string[] = [];
+    const discovery = discoveryTraffic(mode === "discovery" ? "initialize only" : "connected");
     const deletes: (string | null)[] = [];
     t.mock.method(
       globalThis,
       "fetch",
       async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-        assert.equal(String(input), endpoint);
+        if (String(input) !== endpoint || (init?.method !== "POST" && init?.body != null))
+          unexpectedRequest();
         const headers = new Headers(init?.headers);
         if (init?.method === "DELETE") {
           deletes.push(headers.get("authorization"));
           return new Response(null, { status: 204 });
         }
-        if (init?.method === "GET") return new Response(null, { status: 405 });
-        assert.equal(init?.method, "POST");
-        assert.equal(headers.get("authorization"), "Bearer provider-fixture");
-        assert.equal(typeof init?.body, "string");
-        const body: unknown = JSON.parse(String(init?.body));
-        assert.ok(record(body) && typeof body.method === "string");
-        rpc.push(body.method);
+        if (init?.method === "GET") {
+          discovery.take("GET");
+          return new Response(null, { status: 405 });
+        }
+        if (
+          init?.method !== "POST" ||
+          typeof init.body !== "string" ||
+          headers.get("authorization") !== "Bearer provider-fixture"
+        )
+          unexpectedRequest();
+        const body = mcpPost(init.body);
+        discovery.take(body.method);
         if (body.method === "initialize") {
           if (mode === "discovery") signedIn = false;
           return Response.json(httpRpc(body), {
@@ -1295,18 +1348,15 @@ for (const mode of ["discovery", "tool call", "normal close", "other provider"] 
       await manager.waitForAll();
       const connection = manager.connection("fixture");
       assert.ok(connection);
-      assert.equal(rpc[0], "initialize");
+      discovery.verify();
       if (mode === "discovery") {
         assert.equal(connection.state, "needs-auth");
-        assert.deepEqual(rpc, ["initialize"]);
       } else {
         assert.equal(connection.state, "connected");
-        assert.ok(rpc.includes("tools/list"));
         if (mode === "tool call") {
           signedIn = false;
           await assert.rejects(connection.callTool("echo", {}, {}, "tools"), /requires sign-in/);
           assert.equal(connection.state, "needs-auth");
-          assert.ok(!rpc.includes("tools/call"));
         }
       }
     } finally {

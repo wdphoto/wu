@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 import { once } from "node:events";
 import { appendFile } from "node:fs/promises";
 import { codexToken } from "./provider-usage-fixture.ts";
@@ -7,12 +7,13 @@ import "./radius-stub.ts";
 const radiusFetch = globalThis.fetch;
 let codexCalls = 0;
 globalThis.fetch = async (input, init) => {
-  const url = String(input);
+  const { url, method } = requestTarget(input, init);
+  if (method !== "GET") unexpectedRequest();
   if (url.startsWith("https://radius.pi.dev/")) return radiusFetch(input, init);
   const headers = new Headers(init?.headers);
-  assert.equal(init?.redirect, "manual");
+  if (init?.redirect !== "manual") unexpectedRequest();
   if (url === "https://opencode.ai/inference/go/v1/usage") {
-    assert.equal(headers.get("authorization"), "Bearer go-fixture");
+    if (headers.get("authorization") !== "Bearer go-fixture") unexpectedRequest();
     const now = Date.now();
     return Response.json({
       usage: {
@@ -35,7 +36,7 @@ globalThis.fetch = async (input, init) => {
     });
   }
   if (url === "https://ollama.com/api/balance") {
-    assert.equal(headers.get("authorization"), "Bearer ollama-fixture");
+    if (headers.get("authorization") !== "Bearer ollama-fixture") unexpectedRequest();
     return Response.json({
       included: {
         balance_usd: "7.50",
@@ -44,8 +45,8 @@ globalThis.fetch = async (input, init) => {
       },
     });
   }
-  assert.equal(headers.get("authorization"), `Bearer ${codexToken}`);
-  assert.equal(headers.get("chatgpt-account-id"), "wu-test-account");
+  if (headers.get("authorization") !== `Bearer ${codexToken}`) unexpectedRequest();
+  if (headers.get("chatgpt-account-id") !== "wu-test-account") unexpectedRequest();
   if (url === "https://chatgpt.com/backend-api/wham/usage/chatpass/apps") {
     return Response.json({
       items: [
@@ -62,13 +63,13 @@ globalThis.fetch = async (input, init) => {
       ],
     });
   }
-  assert.equal(url, "https://chatgpt.com/backend-api/wham/usage");
+  if (url !== "https://chatgpt.com/backend-api/wham/usage") unexpectedRequest();
   const call = codexCalls++;
   const log = process.env.WU_TEST_USAGE_LOG;
   if (log) await appendFile(log, "codex\n");
   if (process.env.WU_TEST_DELAY_CODEX && call === 0) {
     const signal = init?.signal;
-    assert.ok(signal);
+    if (!signal) unexpectedRequest();
     if (!signal.aborted) await once(signal, "abort");
     if (log) await appendFile(log, "aborted\n");
     // Mimic a late response despite cancellation, with a recognizably stale quota.

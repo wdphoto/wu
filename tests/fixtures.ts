@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { projectReader } from "../dist/project-read.js";
@@ -19,6 +21,18 @@ export function openTestSession(...args: Parameters<typeof openSession>) {
     mcpAuthPath: join(cwd, ".wu-test-mcp-auth.json"),
     ...options,
   });
+}
+
+export async function currentView(session: Awaited<ReturnType<typeof openTestSession>>) {
+  const transcript = new ConversationTranscript((query, limit, context) =>
+    session.root.entries(query, limit, undefined, context),
+  );
+  const watch = await session.root.watch(ctx);
+  try {
+    return transcript.merge(watch.value);
+  } finally {
+    await watch.stop();
+  }
 }
 
 export async function workspace(t: TestContext) {
@@ -103,23 +117,27 @@ export async function withHome<T>(cwd: string, action: () => Promise<T>) {
 
 export const cli = join(import.meta.dirname, "../dist/cli.js");
 
-export function childEnv(cwd: string) {
+export function childEnv(cwd: string, env: NodeJS.ProcessEnv = {}) {
+  const preload = `--import=${new URL("./offline.ts", import.meta.url).href}`;
   return {
     HOME: cwd,
     PI_CODING_AGENT_DIR: cwd,
     WU_HOME: cwd,
-    NODE_OPTIONS: `--import=${new URL("./offline.ts", import.meta.url).href}`,
+    TMPDIR: tmpdir(),
+    ...env,
+    NODE_OPTIONS: [preload, env.NODE_OPTIONS].filter(Boolean).join(" "),
   };
 }
 
 export function runCli(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}) {
   const result = spawnSync(process.execPath, [cli, ...args], {
     cwd,
-    env: { ...childEnv(cwd), ...env },
+    env: childEnv(cwd, env),
     encoding: "utf8",
     timeout: 5000,
   });
   assert.ifError(result.error);
+  assert.notEqual(result.status, 97, result.stderr);
   return result;
 }
 
@@ -160,7 +178,7 @@ export async function crash(
   const script = join(import.meta.dirname, "crash.ts");
   const result = spawnSync(process.execPath, [script, cwd, file, phase], {
     cwd,
-    env: { ...childEnv(cwd), ...env },
+    env: childEnv(cwd, env),
     timeout: 6000,
     encoding: "utf8",
   });

@@ -1,3 +1,4 @@
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 import { openTestSession as openSession } from "./fixtures.ts";
 // Crash during the first provider request so the session keeps pending work
 // with the original route pin.
@@ -7,7 +8,13 @@ import { openaiRef } from "./openai-oauth-fixture.ts";
 
 const [cwd, file, mode] = process.argv.slice(2);
 if (!cwd || !file) throw Error("Expected cwd and session file");
-globalThis.fetch = async () => {
+globalThis.fetch = async (input, init) => {
+  const { url, method } = requestTarget(input, init);
+  const expected =
+    mode === "openai"
+      ? "https://api.openai.com/v1/responses"
+      : "http://127.0.0.1:19997/v1/chat/completions";
+  if (method !== "POST" || url !== expected) unexpectedRequest();
   process.kill(process.pid, "SIGKILL");
   throw Error("Crash fixture survived SIGKILL");
 };

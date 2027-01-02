@@ -570,7 +570,7 @@ for (const [signal, status] of [
         );
       const child = fork(cli, args, {
         cwd,
-        env: { ...childEnv(cwd), NODE_OPTIONS: cliOAuth, WU_TEST_GATE_RENEWAL: "1" },
+        env: childEnv(cwd, { NODE_OPTIONS: cliOAuth, WU_TEST_GATE_RENEWAL: "1" }),
         silent: true,
         execArgv: [],
       });

@@ -15,6 +15,9 @@ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { defaultToolNames } from "../dist/preferences.js";
 import { crash, fauxSession, workspace } from "./fixtures.ts";
 
+import { sessionTraffic } from "./mcp-http.ts";
+import { unexpectedRequest } from "./offline.ts";
+
 const fixtureServer = join(import.meta.dirname, "mcp-fixture-server.mjs");
 const oldHash = createHash("sha256").update("fixture\0a-b").digest("hex").slice(0, 8);
 
@@ -28,6 +31,7 @@ async function httpFixture(
   t: Parameters<typeof workspace>[0],
   exposure: "direct" | "deferred",
   names: string[],
+  clients = 1,
 ) {
   const cwd = await workspace(t);
   const { open, fake, file } = fauxSession(cwd, join(cwd, "session.sqlite"));
@@ -36,24 +40,21 @@ async function httpFixture(
     join(cwd, ".wu-test-mcp.json"),
     JSON.stringify({ mcpServers: { fixture: { url, exposure } } }),
   );
-  const state = { clients: 0, targets: [] as string[], names: [...names] };
+  const traffic = sessionTraffic(url, clients);
+  t.after(traffic.verify);
+  const state = { targets: [] as string[], names: [...names] };
   t.mock.method(
     globalThis,
     "fetch",
     async (input: Parameters<typeof fetch>[0], init: RequestInit = {}) => {
-      assert.equal(String(input), url);
-      if (init.method === "GET") return new Response(null, { status: 405 });
-      if (init.method === "DELETE") return new Response(null, { status: 204 });
-      const body = JSON.parse(String(init.body)) as {
-        id?: number;
-        method: string;
-        params?: { name?: string };
-      };
-      if (body.id === undefined) return new Response(null, { status: 202 });
+      const body = traffic.receive(input, init);
+      if (body.method === "GET") return new Response(null, { status: 405 });
+      if (body.method === "DELETE") return new Response(null, { status: 204 });
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
       const headers: Record<string, string> = {};
       let result: unknown;
       if (body.method === "initialize") {
-        headers["Mcp-Session-Id"] = `client-${++state.clients}`;
+        headers["Mcp-Session-Id"] = body.session;
         result = {
           protocolVersion: "2025-11-25",
           capabilities: { tools: {} },
@@ -68,11 +69,19 @@ async function httpFixture(
           })),
         };
       } else if (body.method === "tools/call") {
-        const target = String(body.params?.name);
+        const params = body.params;
+        if (
+          !params ||
+          typeof params !== "object" ||
+          !("name" in params) ||
+          typeof params.name !== "string"
+        )
+          unexpectedRequest();
+        const target = params.name;
         state.targets.push(target);
         result = { content: [{ type: "text", text: `receipt ${target}` }] };
       } else {
-        throw Error(`Unexpected ${body.method}`);
+        unexpectedRequest();
       }
       return Response.json({ jsonrpc: "2.0", id: body.id, result }, { headers });
     },
@@ -88,7 +97,7 @@ for (const exposure of ["direct", "deferred"] as const) {
     test(`prepared ${exposure} MCP call stays on its raw target after ${change}`, {
       timeout: 5000,
     }, async (t) => {
-      const { state, s, fake } = await httpFixture(t, exposure, ["a-b", "a_b", "echo"]);
+      const { state, s, fake } = await httpFixture(t, exposure, ["a-b", "a_b", "echo"], 2);
       let offeredName = "";
       let nextDescription: string | undefined;
       let firstError = false;
@@ -249,7 +258,7 @@ for (const initial of [["a-b"], ["a-b", "a_b"]]) {
   test(`removal and reuse do not redirect a prepared call (${initial.join(", ")})`, {
     timeout: 5000,
   }, async (t) => {
-    const { state, s, fake } = await httpFixture(t, "direct", initial);
+    const { state, s, fake } = await httpFixture(t, "direct", initial, 2);
     let oldName = "";
     let newName = "";
     let firstError = false;
@@ -425,7 +434,7 @@ test("distinct raw names with unpaired surrogates keep distinct names", {
 }, async (t) => {
   const oldRaw = "x\ud800";
   const newRaw = "x\ufffd";
-  const { state, s, fake } = await httpFixture(t, "direct", [oldRaw]);
+  const { state, s, fake } = await httpFixture(t, "direct", [oldRaw], 2);
   let oldName = "";
   fake.setResponses([
     async ({ messages }) => {

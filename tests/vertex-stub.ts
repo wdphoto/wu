@@ -1,7 +1,16 @@
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 // Offline Google Vertex fetch stub for CLI stdout checks.
-globalThis.fetch = async (input) => {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  if (!url.startsWith("https://vertex.example/")) throw Error(`Unexpected fetch ${url}`);
+let requested = false;
+globalThis.fetch = async (input, init) => {
+  const { url, method } = requestTarget(input, init);
+  if (
+    requested ||
+    method !== "POST" ||
+    url !==
+      "https://vertex.example/v1/publishers/google/models/gemini-3-flash-preview:streamGenerateContent?alt=sse"
+  )
+    unexpectedRequest();
+  requested = true;
   if (process.env.VERTEX_FAIL === "1")
     return Response.json(
       { error: { code: 400, message: "diagnostic-secret-sentinel" } },

@@ -40,7 +40,7 @@ export async function runTerminal(
 ) {
   const tty = spawn(process.execPath, [script, ...args], {
     cwd,
-    env: { ...childEnv(cwd), ...env, TERM: "xterm-256color" },
+    env: childEnv(cwd, { ...env, TERM: "xterm-256color" }),
     cols: size.cols,
     rows: size.rows,
   });
@@ -81,6 +81,7 @@ export async function runTerminal(
   try {
     await interact(tty, expect);
     await waitFor(() => !!exit, "clean shutdown");
+    assert.notEqual(exit?.exitCode, 97, "Unexpected offline request in PTY");
     assert.equal(exit?.exitCode, expectedCode);
     assert.ok(!exit?.signal);
   } finally {

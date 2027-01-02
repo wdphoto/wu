@@ -18,9 +18,12 @@ import {
   rotatedAccess,
   rotation,
   tokenUrl,
-  urlOf,
 } from "./openai-oauth-fixture.ts";
 
+import { expectPost, unexpectedRequest } from "./offline.ts";
+
+const localChat = "http://127.0.0.1:19997/v1/chat/completions";
+const responses = "https://api.openai.com/v1/responses";
 const realFetch = globalThis.fetch;
 
 function streamChunk(fields: object) {
@@ -77,7 +80,8 @@ async function staticModel(t: test.TestContext) {
 test("active work fails before rerouting when auth source changes mid-turn", async (t) => {
   const dir = await staticModel(t);
   let requests = 0;
-  globalThis.fetch = async (_input, init) => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     const auth = new Headers(init?.headers).get("authorization");
     if (requests === 1) {
@@ -167,7 +171,8 @@ test("interrupted work refuses to continue after its auth route changes", async 
 
   await writeFile(join(dir, "auth.json"), "{}");
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "rerouted");
   };
@@ -205,7 +210,8 @@ test("interrupted work refuses continuation when the selected API adapter change
   delete config.providers.local.models[0].compat;
   await writeFile(configPath, JSON.stringify(config));
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "rerouted");
   };
@@ -244,7 +250,8 @@ test("interrupted work refuses continuation when a stored static API key is repl
     JSON.stringify({ local: { type: "api_key", key: "replacement-key" } }),
   );
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "rerouted");
   };
@@ -295,7 +302,8 @@ test("interrupted work refuses continuation when case-duplicate static headers r
   assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
   await writeHeaders({ authorization: "Bearer second", Authorization: "Bearer first" });
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "rerouted");
   };
@@ -330,7 +338,8 @@ test("interrupted work without a route pin refuses /continue and can be discarde
   assert.ifError(crashed.error);
   assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "fresh answer");
   };
@@ -382,10 +391,10 @@ test("Azure endpoint changes inside stored credential env fail before rerouting 
       },
     }),
   );
-  const urls: string[] = [];
-  globalThis.fetch = async (input) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    urls.push(url);
+  let requests = 0;
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, "https://first.example/openai/v1/responses?api-version=v1");
+    requests++;
     const emit = (type: string, fields: object) =>
       `event: ${type}\ndata: ${JSON.stringify({ type, output_index: 0, ...fields })}\n\n`;
     return new Response(
@@ -421,8 +430,7 @@ test("Azure endpoint changes inside stored credential env fail before rerouting 
       session.send("run the tool"),
       /credentials or endpoint changed while work was active/,
     );
-    assert.equal(urls.length, 1);
-    assert.match(urls[0] ?? "", /^https:\/\/first\.example\//);
+    assert.equal(requests, 1);
   } finally {
     await session.close();
   }
@@ -441,7 +449,8 @@ test("unrelated environment changes do not block interrupted recovery", async (t
   assert.ifError(crashed.error);
   assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "recovered answer");
   };
@@ -496,10 +505,10 @@ test("Azure Chat Completions endpoint changes fail before rerouting mid-turn", a
       },
     }),
   );
-  const urls: string[] = [];
-  globalThis.fetch = async (input) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    urls.push(url);
+  let requests = 0;
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, "https://first.example/openai/v1/chat/completions");
+    requests++;
     const base = {
       id: "chatcmpl-azure",
       object: "chat.completion.chunk",
@@ -559,8 +568,7 @@ test("Azure Chat Completions endpoint changes fail before rerouting mid-turn", a
       session.send("run the tool"),
       /credentials or endpoint changed while work was active/,
     );
-    assert.equal(urls.length, 1);
-    assert.match(urls[0] ?? "", /^https:\/\/first\.example\//);
+    assert.equal(requests, 1);
   } finally {
     await session.close();
   }
@@ -568,9 +576,11 @@ test("Azure Chat Completions endpoint changes fail before rerouting mid-turn", a
 
 test("an idle conversation does not silently switch auth routes on the next prompt", async (t) => {
   const dir = await staticModel(t);
-  let phase = 1;
-  globalThis.fetch = async () => {
-    assert.equal(phase, 1);
+  let firstSent = false;
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
+    if (firstSent) unexpectedRequest();
+    firstSent = true;
     return textStream("model", "first answer");
   };
   t.after(() => {
@@ -591,9 +601,9 @@ test("an idle conversation does not silently switch auth routes on the next prom
     await session.close();
   }
   await writeFile(join(dir, "auth.json"), "{}");
-  phase = 2;
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "should not send");
   };
@@ -624,12 +634,11 @@ for (const interrupted of [false, true]) {
       globalThis,
       "fetch",
       async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-        if (urlOf(input) === tokenUrl) {
+        if (expectPost(input, init, tokenUrl, responses) === tokenUrl) {
           refreshes++;
           checkRefresh(init);
           return rotation();
         }
-        assert.equal(urlOf(input), "https://api.openai.com/v1/responses");
         used.push(new Headers(init?.headers).get("authorization"));
         return answer("Same route");
       },
@@ -685,16 +694,17 @@ test("OpenAI refresh refusal or cancellation never dispatches inference", async 
   await writeFile(path, before);
   const refresh = barrier();
   let count = 0;
-  let requests = 0;
-  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0]) => {
-    if (urlOf(input) !== tokenUrl) {
-      requests++;
-      return answer("Unexpected request");
-    }
-    if (++count === 1) return new Response("secret invalid_grant", { status: 400 });
-    await refresh.pause();
-    return rotation();
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      expectPost(input, init, tokenUrl);
+      if (count >= 2) unexpectedRequest();
+      if (++count === 1) return new Response("secret invalid_grant", { status: 400 });
+      await refresh.pause();
+      return rotation();
+    },
+  );
   const runtime = await openProviders({ agentDir: cwd, env: { OPENAI_API_KEY: "sk-never" } });
   const session = await openSession(
     join(cwd, "abort.sqlite"),
@@ -712,7 +722,7 @@ test("OpenAI refresh refusal or cancellation never dispatches inference", async 
     await refresh.started;
     await session.abort();
     await sending;
-    assert.equal(requests, 0);
+    assert.equal(count, 2);
     refresh.release();
   } finally {
     refresh.release();
@@ -720,7 +730,7 @@ test("OpenAI refresh refusal or cancellation never dispatches inference", async 
     await runtime.settleCredentialWrites();
   }
   assert.match(await readFile(path, "utf8"), /new-access-sentinel/);
-  assert.equal(requests, 0);
+  assert.equal(count, 2);
 });
 
 test("a tool round can renew OpenAI OAuth and continue on the active route", async (t) => {
@@ -733,11 +743,10 @@ test("a tool round can renew OpenAI OAuth and continue on the active route", asy
     globalThis,
     "fetch",
     async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-      if (urlOf(input) === tokenUrl) {
+      if (expectPost(input, init, tokenUrl, responses) === tokenUrl) {
         refreshes++;
         return rotation();
       }
-      assert.equal(urlOf(input), "https://api.openai.com/v1/responses");
       requests.push(new Headers(init?.headers).get("authorization"));
       if (requests.length !== 1) return answer("Active route kept");
       await writeFile(path, JSON.stringify({ openai: expiredOpenAI }));
@@ -818,7 +827,8 @@ test("Escape while first-prompt route verification is held admits no prompt or p
   const dir = await staticModel(t);
   const file = join(dir, "cancel-route.sqlite");
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "next answer");
   };
@@ -889,7 +899,8 @@ test("Escape during pending route verification discards recovery without inferen
   assert.ifError(crashed.error);
   assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
   let requests = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input, init) => {
+    expectPost(input, init, localChat);
     requests++;
     return textStream("model", "fresh answer");
   };

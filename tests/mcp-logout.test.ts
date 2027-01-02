@@ -1,4 +1,6 @@
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { unexpectedRequest } from "./offline.ts";
+import { sessionTraffic } from "./mcp-http.ts";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -31,32 +33,31 @@ for (const action of ["reconnect", "close", "cancel replacement"])
     let clients = 0;
     const ended: string[] = [];
     const authenticated: boolean[] = [];
+    const traffic = sessionTraffic(url, action === "reconnect" ? 2 : 1);
+    t.after(traffic.verify);
     t.mock.method(globalThis, "fetch", async (input: unknown, init: RequestInit) => {
-      assert.equal(String(input), url);
-      if (init.method === "GET") return new Response(null, { status: 405 });
-      if (init.method === "DELETE") {
-        const id = new Headers(init.headers).get("mcp-session-id");
-        assert.ok(id);
-        if (id === "client-1") await held.pause();
-        ended.push(id);
+      const { method, id, session } = traffic.receive(input, init);
+      if (method === "GET") return new Response(null, { status: 405 });
+      if (method === "DELETE") {
+        if (session === "client-1") await held.pause();
+        ended.push(session);
         if (action === "cancel replacement") throw Error("offline termination failed");
         return new Response(null, { status: 204 });
       }
-      assert.equal(typeof init.body, "string");
-      const { id, method } = JSON.parse(String(init.body));
-      if (id === undefined) return new Response(null, { status: 202 });
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
       const headers = new Headers();
       let result: unknown;
       if (method === "initialize") {
         authenticated.push(new Headers(init.headers).has("authorization"));
-        headers.set("Mcp-Session-Id", `client-${++clients}`);
+        clients++;
+        headers.set("Mcp-Session-Id", session);
         result = {
           protocolVersion: "2025-11-25",
           capabilities: { tools: {} },
           serverInfo: { name: "fixture", version: "1" },
         };
       } else if (method === "tools/list") result = { tools: [] };
-      else throw Error(`Unexpected ${method}`);
+      else unexpectedRequest();
       return Response.json({ jsonrpc: "2.0", id, result }, { headers });
     });
     const shutdown = Promise.withResolvers<void>();

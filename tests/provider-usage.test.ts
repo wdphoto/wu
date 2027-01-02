@@ -7,8 +7,9 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { openProviders } from "../dist/providers.js";
 import { loadPlanUsage } from "../dist/plan-usage.js";
 import { cli, workspace } from "./fixtures.ts";
-import { expiredOpenAI, rotation, tokenUrl, urlOf } from "./openai-oauth-fixture.ts";
+import { expiredOpenAI, rotation, tokenUrl } from "./openai-oauth-fixture.ts";
 import { codexToken, nativeToken } from "./provider-usage-fixture.ts";
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 import { runTerminal } from "./terminal.ts";
 
 function oauth(access: string) {
@@ -443,12 +444,17 @@ test("quota uses the just-renewed OpenAI login, then fails closed if renewal fai
   await writeFile(path, old);
   let refreshes = 0;
   let quota = 0;
-  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0]) => {
-    assert.equal(urlOf(input), tokenUrl);
-    return ++refreshes === 1
-      ? rotation(nativeToken)
-      : new Response("secret invalid_grant", { status: 400 });
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const { url, method } = requestTarget(input, init);
+      if (method !== "POST" || url !== tokenUrl || refreshes >= 2) unexpectedRequest();
+      return ++refreshes === 1
+        ? rotation(nativeToken)
+        : new Response("secret invalid_grant", { status: 400 });
+    },
+  );
   const { models, matchesPlanLogins } = await openProviders({ agentDir: cwd, env: {} });
   const model = models.getModel("openai", "gpt-6-sol");
   assert.ok(model);

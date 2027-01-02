@@ -1,11 +1,13 @@
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 // Offline Radius /v1/config and usage stub for CLI verification tests.
 import { once } from "node:events";
 
 let contextCalls = 0;
+let configCalls = 0;
 globalThis.fetch = async (input, init) => {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const { url, method } = requestTarget(input, init);
   const auth = new Headers(init?.headers).get("authorization");
-  if (auth !== "Bearer radius-key") throw Error(`Unexpected fetch ${url} (${auth ?? "no auth"})`);
+  if (method !== "GET" || auth !== "Bearer radius-key") unexpectedRequest();
   if (url === "https://radius.pi.dev/v1/context") {
     if (process.env.RADIUS_USAGE_SLOW === "1" && contextCalls++ > 0)
       await new Promise((resolve) => setTimeout(resolve, 250));
@@ -29,8 +31,7 @@ globalThis.fetch = async (input, init) => {
   }
   if (url === "https://radius.pi.dev/v1/organizations/org_1/billing/balance")
     return Response.json({ ok: true, currency: "USD", balance: { available: 4.25 } });
-  if (url !== "https://radius.pi.dev/v1/config")
-    throw Error(`Unexpected fetch ${url} (${auth ?? "no auth"})`);
+  if (url !== "https://radius.pi.dev/v1/config" || ++configCalls > 1) unexpectedRequest();
   if (process.env.RADIUS_HOLD === "1") {
     const signal = init?.signal ?? undefined;
     const release = once(process, "SIGUSR2", { signal });

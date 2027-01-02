@@ -8,8 +8,9 @@ import {
   rotatedAccess,
   rotation,
   tokenUrl,
-  urlOf,
 } from "./openai-oauth-fixture.ts";
+
+import { requestTarget, unexpectedRequest } from "./offline.ts";
 
 const dir = process.env.PI_CODING_AGENT_DIR;
 if (!dir || dir !== process.cwd() || dir !== process.env.HOME || dir !== process.env.WU_HOME)
@@ -27,7 +28,8 @@ if (process.env.WU_RELOAD_SESSION || process.env.WU_RELOAD_FRESH) {
 }
 
 globalThis.fetch = async (input, init) => {
-  const url = urlOf(input);
+  const { url, method } = requestTarget(input, init);
+  if (method !== "POST") unexpectedRequest();
   if (url === tokenUrl) {
     write("refresh");
     if (process.send) process.send("refresh");
@@ -48,10 +50,10 @@ globalThis.fetch = async (input, init) => {
       key !== `Bearer ${expiredOpenAI.access}` &&
       key !== "Bearer sk-fixture"
     )
-      throw Error("Unexpected route in fixture");
+      unexpectedRequest();
     return answer("Offline answer");
   }
   // Do not turn a failed fixture into retries or a live request.
   write("unexpected-network");
-  return new Response("Unexpected offline URL", { status: 400 });
+  unexpectedRequest();
 };
